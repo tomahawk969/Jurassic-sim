@@ -1,0 +1,130 @@
+.studio {
+  background: radial-gradient(ellipse at 50% 64%, #737e6d 0%, #4b5d53 36%, #263b36 76%, #1a302d 100%);
+  color: #fffbed;
+}
+.studio canvas {
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+.studio canvas:active {
+  cursor: grabbing;
+}
+.studio header,
+.studio section {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  pointer-events: none;
+}
+.studio header {
+  top: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: clamp(16px, 3.2vw, 52px);
+}
+.studio h1 {
+  font:
+    italic clamp(24px, 3.5vw, 58px) / 1.1 Georgia,
+    serif;
+  letter-spacing: -0.03em;
+  margin: 8px 0 4px;
+}
+.studio small {
+  color: #d6ebb9;
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  font-weight: 700;
+}
+.studio #period,
+.studio p {
+  font-size: 13px;
+  color: #e2ebdc;
+}
+.studio section {
+  bottom: max(18px, 4vh);
+  align-items: center;
+  flex-direction: column;
+}
+.studio nav {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 96%;
+}
+.studio button,
+.studio select,
+#to-models {
+  pointer-events: auto;
+  border-radius: 24px;
+  cursor: pointer;
+  background: #122922e8;
+  border: 1px solid #ffffff40;
+  padding: 9px 18px;
+  font: 600 14px var(--font-sans-thai);
+  color: #f8f8e8;
+  white-space: nowrap;
+}
+.studio select {
+  font-size: 16px;
+}
+.studio button:hover,
+.studio select:hover {
+  background: #375444;
+}
+.studio #prev,
+.studio #next {
+  font-size: 24px;
+  line-height: 1;
+  width: 44px;
+  padding: 4px;
+}
+.studio #forest,
+.studio #play {
+  color: #1b3227;
+  background: #deedb9;
+}
+#to-models {
+  position: fixed;
+  right: 12px;
+  top: 49%;
+  font-size: 12px;
+  padding: 6px 12px;
+  z-index: 12;
+}
+@media (max-width: 600px) {
+  .studio button,
+  .studio select {
+    padding: 8px 12px;
+  }
+  .studio nav {
+    max-width: 330px;
+  }
+  .studio header {
+    gap: 7px;
+  }
+  .studio #forest {
+    font-size: 12px;
+  }
+  .studio small {
+    font-size: 9px;
+  }
+}
+@media (max-height: 520px) {
+  .studio p,
+  .studio #period,
+  .studio small {
+    display: none;
+  }
+  .studio header {
+    padding: 12px 18px;
+  }
+  .studio h1 {
+    font-size: 22px;
+  }
+  .studio section {
+    bottom: 8px;
+  }
+}

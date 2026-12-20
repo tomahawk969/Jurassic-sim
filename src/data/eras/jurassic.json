@@ -1,0 +1,47 @@
+{
+  "id": "jurassic",
+  "nameKey": "era.jurassic.name",
+  "periodKey": "era.jurassic.period",
+  "descriptionKey": "era.jurassic.description",
+  "atmosphere": {
+    "skyTopColor": "#3c6878",
+    "skyHorizonColor": "#9ebaa8",
+    "fogColor": "#8ea897",
+    "fogDensity": 0.0045,
+    "sunColor": "#ffe9c2",
+    "ambientColor": "#63806d",
+    "humidity": 0.82,
+    "temperatureC": 27
+  },
+  "soilPalette": {
+    "waterbed": "#2d3326",
+    "shore": "#786c51",
+    "valleyLow": "#394b2a",
+    "valleyDry": "#4f4634",
+    "hill": "#524c3c",
+    "rock": "#65625a",
+    "volcano": "#2e2b2b",
+    "caldera": "#5c392a"
+  },
+  "rules": {
+    "allowGrass": false,
+    "allowFlowers": false,
+    "allowOpenGrasslands": false,
+    "allowMeteor": false
+  },
+  "floraSpeciesIds": [
+    "araucaria",
+    "tree-fern",
+    "cycad",
+    "ginkgo",
+    "ground-fern"
+  ],
+  "faunaSpeciesIds": [
+    "brachiosaurus",
+    "diplodocus",
+    "stegosaurus",
+    "allosaurus",
+    "compsognathus",
+    "pterosaur"
+  ]
+}

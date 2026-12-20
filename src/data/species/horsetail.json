@@ -1,0 +1,33 @@
+{
+  "id": "horsetail",
+  "archetype": "horsetail",
+  "nameKey": "species.flora.horsetail.name",
+  "descriptionKey": "species.flora.horsetail.description",
+  "scientificName": "Equisetites arenaceus",
+  "eras": ["triassic"],
+  "canopyLayer": "ground",
+  "minHeightM": 0.9,
+  "maxHeightM": 2.6,
+  "trunkRadiusM": 0.08,
+  "blocksMovement": false,
+  "preferredMoisture": [0.46, 1.0],
+  "preferredElevation": [6.05, 16.5],
+  "maxSlope": 0.38,
+  "lightRequirement": 0.25,
+  "canopyShade": 0.08,
+  "growthRatePerSec": 0.0032,
+  "maxAgeSeconds": 1200,
+  "dispersalMode": "water",
+  "dispersalRadiusM": 20.0,
+  "seedIntervalSeconds": 120,
+  "edibleNutrition": 0.58,
+  "recoveryRatePerSec": 0.014,
+  "targetWeight": 1400,
+  "colors": {
+    "trunk": "#4f6132",
+    "foliageYoung": "#82a349",
+    "foliageMature": "#567534",
+    "foliageOld": "#7b7a3c",
+    "dead": "#807052"
+  }
+}

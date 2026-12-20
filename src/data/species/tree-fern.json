@@ -1,0 +1,33 @@
+{
+  "id": "tree-fern",
+  "archetype": "tree-fern",
+  "nameKey": "species.flora.tree-fern.name",
+  "descriptionKey": "species.flora.tree-fern.description",
+  "scientificName": "Dicksonia sp.",
+  "eras": ["jurassic"],
+  "canopyLayer": "understory",
+  "minHeightM": 3.2,
+  "maxHeightM": 7.0,
+  "trunkRadiusM": 0.28,
+  "blocksMovement": true,
+  "preferredMoisture": [0.5, 0.96],
+  "preferredElevation": [6.3, 24.0],
+  "maxSlope": 0.42,
+  "lightRequirement": 0.28,
+  "canopyShade": 0.22,
+  "growthRatePerSec": 0.0022,
+  "maxAgeSeconds": 1900,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 24.0,
+  "seedIntervalSeconds": 180,
+  "edibleNutrition": 0.6,
+  "recoveryRatePerSec": 0.008,
+  "targetWeight": 750,
+  "colors": {
+    "trunk": "#4a3728",
+    "foliageYoung": "#6fa842",
+    "foliageMature": "#3f7a2f",
+    "foliageOld": "#52732b",
+    "dead": "#6e6149"
+  }
+}

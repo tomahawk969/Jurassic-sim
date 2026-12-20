@@ -1,0 +1,45 @@
+{
+  "id": "triassic",
+  "nameKey": "era.triassic.name",
+  "periodKey": "era.triassic.period",
+  "descriptionKey": "era.triassic.description",
+  "atmosphere": {
+    "skyTopColor": "#58708a",
+    "skyHorizonColor": "#dba870",
+    "fogColor": "#c99566",
+    "fogDensity": 0.0038,
+    "sunColor": "#ffdca0",
+    "ambientColor": "#8c6d52",
+    "humidity": 0.38,
+    "temperatureC": 34
+  },
+  "soilPalette": {
+    "waterbed": "#573222",
+    "shore": "#b86545",
+    "valleyLow": "#9a4e36",
+    "valleyDry": "#b35e40",
+    "hill": "#8d4834",
+    "rock": "#7a4435",
+    "volcano": "#3d2925",
+    "caldera": "#6e3222"
+  },
+  "rules": {
+    "allowGrass": false,
+    "allowFlowers": false,
+    "allowOpenGrasslands": false,
+    "allowMeteor": false
+  },
+  "floraSpeciesIds": [
+    "early-conifer",
+    "cycad",
+    "ground-fern",
+    "horsetail",
+    "ginkgo"
+  ],
+  "faunaSpeciesIds": [
+    "plateosaurus",
+    "coelophysis",
+    "herrerasaurus",
+    "postosuchus"
+  ]
+}

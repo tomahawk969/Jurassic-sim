@@ -1,0 +1,257 @@
+{
+  "brachiosaurus": {
+    "enabled": true,
+    "path": "./assets/models/brachiosaurus.glb",
+    "realWorldHeightM": 12.0,
+    "yOffset": 0,
+    "rotationYOffset": -1.5707963267948966,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "diplodocus": {
+    "enabled": false,
+    "path": "./assets/models/diplodocus.glb",
+    "realWorldHeightM": 6.2,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "stegosaurus": {
+    "enabled": true,
+    "path": "./assets/models/stegosaurus.glb",
+    "realWorldHeightM": 4.2,
+    "yOffset": 0,
+    "rotationYOffset": -1.5707963267948966,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "allosaurus": {
+    "enabled": true,
+    "path": "./assets/models/allosaurus.glb",
+    "realWorldHeightM": 3.4,
+    "yOffset": 0,
+    "rotationYOffset": -1.5707963267948966,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "compsognathus": {
+    "enabled": false,
+    "path": "./assets/models/compsognathus.glb",
+    "realWorldHeightM": 0.55,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "pterosaur": {
+    "enabled": false,
+    "path": "./assets/models/pterosaur.glb",
+    "realWorldHeightM": 1.2,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "plateosaurus": {
+    "enabled": false,
+    "path": "./assets/models/plateosaurus.glb",
+    "realWorldHeightM": 3.4,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "coelophysis": {
+    "enabled": false,
+    "path": "./assets/models/coelophysis.glb",
+    "realWorldHeightM": 1.1,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "herrerasaurus": {
+    "enabled": false,
+    "path": "./assets/models/herrerasaurus.glb",
+    "realWorldHeightM": 2.1,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "postosuchus": {
+    "enabled": false,
+    "path": "./assets/models/postosuchus.glb",
+    "realWorldHeightM": 1.7,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "tyrannosaurus": {
+    "enabled": false,
+    "path": "./assets/models/tyrannosaurus.glb",
+    "realWorldHeightM": 4.5,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "triceratops": {
+    "enabled": false,
+    "path": "./assets/models/triceratops.glb",
+    "realWorldHeightM": 3.2,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "edmontosaurus": {
+    "enabled": false,
+    "path": "./assets/models/edmontosaurus.glb",
+    "realWorldHeightM": 4.0,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "ankylosaurus": {
+    "enabled": false,
+    "path": "./assets/models/ankylosaurus.glb",
+    "realWorldHeightM": 2.2,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "parasaurolophus": {
+    "enabled": false,
+    "path": "./assets/models/parasaurolophus.glb",
+    "realWorldHeightM": 3.6,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  }
+}

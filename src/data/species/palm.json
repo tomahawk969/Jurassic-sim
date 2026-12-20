@@ -1,0 +1,33 @@
+{
+  "id": "palm",
+  "archetype": "palm",
+  "nameKey": "species.flora.palm.name",
+  "descriptionKey": "species.flora.palm.description",
+  "scientificName": "Sabalites sp.",
+  "eras": ["cretaceous"],
+  "canopyLayer": "understory",
+  "minHeightM": 4.0,
+  "maxHeightM": 10.5,
+  "trunkRadiusM": 0.32,
+  "blocksMovement": true,
+  "preferredMoisture": [0.42, 0.96],
+  "preferredElevation": [6.2, 22.0],
+  "maxSlope": 0.4,
+  "lightRequirement": 0.45,
+  "canopyShade": 0.2,
+  "growthRatePerSec": 0.0021,
+  "maxAgeSeconds": 2300,
+  "dispersalMode": "both",
+  "dispersalRadiusM": 24.0,
+  "seedIntervalSeconds": 200,
+  "edibleNutrition": 0.56,
+  "recoveryRatePerSec": 0.007,
+  "targetWeight": 540,
+  "colors": {
+    "trunk": "#705941",
+    "foliageYoung": "#76ab48",
+    "foliageMature": "#458235",
+    "foliageOld": "#687833",
+    "dead": "#7c6b52"
+  }
+}

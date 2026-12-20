@@ -1,0 +1,33 @@
+{
+  "id": "cycad",
+  "archetype": "cycad",
+  "nameKey": "species.flora.cycad.name",
+  "descriptionKey": "species.flora.cycad.description",
+  "scientificName": "Cycadeoidea",
+  "eras": ["triassic", "jurassic"],
+  "canopyLayer": "understory",
+  "minHeightM": 1.4,
+  "maxHeightM": 3.4,
+  "trunkRadiusM": 0.25,
+  "blocksMovement": false,
+  "preferredMoisture": [0.3, 0.78],
+  "preferredElevation": [6.8, 36.0],
+  "maxSlope": 0.46,
+  "lightRequirement": 0.38,
+  "canopyShade": 0.15,
+  "growthRatePerSec": 0.0019,
+  "maxAgeSeconds": 2200,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 18.0,
+  "seedIntervalSeconds": 210,
+  "edibleNutrition": 0.65,
+  "recoveryRatePerSec": 0.007,
+  "targetWeight": 650,
+  "colors": {
+    "trunk": "#594636",
+    "foliageYoung": "#6e9944",
+    "foliageMature": "#446e31",
+    "foliageOld": "#5c6b30",
+    "dead": "#73654e"
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "id": "cretaceous",
+  "nameKey": "era.cretaceous.name",
+  "periodKey": "era.cretaceous.period",
+  "descriptionKey": "era.cretaceous.description",
+  "atmosphere": {
+    "skyTopColor": "#2f78a8",
+    "skyHorizonColor": "#a8cde0",
+    "fogColor": "#9ebbc2",
+    "fogDensity": 0.0028,
+    "sunColor": "#fff4d9",
+    "ambientColor": "#6e8875",
+    "humidity": 0.66,
+    "temperatureC": 25
+  },
+  "soilPalette": {
+    "waterbed": "#32382b",
+    "shore": "#948466",
+    "valleyLow": "#4d6037",
+    "valleyDry": "#6e5a3e",
+    "hill": "#5d5840",
+    "rock": "#6b665c",
+    "volcano": "#332f2e",
+    "caldera": "#663c2a"
+  },
+  "rules": {
+    "allowGrass": false,
+    "allowFlowers": true,
+    "allowOpenGrasslands": false,
+    "allowMeteor": true
+  },
+  "floraSpeciesIds": [
+    "magnolia",
+    "flowering-shrub",
+    "araucaria",
+    "ground-fern",
+    "palm"
+  ],
+  "faunaSpeciesIds": [
+    "tyrannosaurus",
+    "triceratops",
+    "edmontosaurus",
+    "ankylosaurus",
+    "parasaurolophus"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "flowering-shrub",
+  "archetype": "flowering-shrub",
+  "nameKey": "species.flora.flowering-shrub.name",
+  "descriptionKey": "species.flora.flowering-shrub.description",
+  "scientificName": "Early Angiosperm Shrub",
+  "eras": ["cretaceous"],
+  "canopyLayer": "ground",
+  "minHeightM": 0.7,
+  "maxHeightM": 1.9,
+  "trunkRadiusM": 0.14,
+  "blocksMovement": false,
+  "preferredMoisture": [0.3, 0.9],
+  "preferredElevation": [6.3, 28.0],
+  "maxSlope": 0.46,
+  "lightRequirement": 0.32,
+  "canopyShade": 0.1,
+  "growthRatePerSec": 0.0028,
+  "maxAgeSeconds": 1500,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 18.0,
+  "seedIntervalSeconds": 150,
+  "edibleNutrition": 0.64,
+  "recoveryRatePerSec": 0.011,
+  "targetWeight": 1650,
+  "colors": {
+    "trunk": "#594838",
+    "foliageYoung": "#74ab4d",
+    "foliageMature": "#467d38",
+    "foliageOld": "#5f7036",
+    "dead": "#70624f"
+  }
+}

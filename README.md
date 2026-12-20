@@ -2,6 +2,22 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## Forest surfaces and plant models
+
+The active project uses the checked-in `src/` and `public/` directories. The original `src.zip` and `public.zip` are historical snapshots. Extracting them over the project would overwrite the current files.
+
+The terrain uses a seeded detail texture for soil, gravel, moss and rock strata. Slope, humidity and seasonal water level affect shading. Small stone clusters follow the visible terrain triangles. These are decorative and do not change collision or navigation heights.
+
+Each of the ten plant types has near and far geometry with curved sprays and a generated leaf silhouette. Wind and cutout shadows use the same shape. The textures and colors are visual interpretations. Run `node tools/check-forest.mjs` after installing dependencies to check both model resolutions and all three eras.
+
+## Animal viewer and offline edition
+
+Use Node 24. Run `npm ci`, then `npm run dev` and open `/#models` for the turntable. The root URL opens the forest. Drag to orbit, zoom with a mouse wheel or pinch, and use the pause control to inspect a pose. Use the forest button to enter the ecosystem.
+
+Run `npm run build` and then `node tools/offline.mjs` to generate `Jurassic-Sim.html`. The file contains the application, fonts and three GLBs. Open the downloaded file in a WebGL 2 browser with JavaScript enabled. It opens in the forest. Select **ดูโมเดล 3D** to inspect the animal models.
+
+The renderer projects a shared tile of simulated scales and pigmentation in rest space. This skin effect is applied in Three.js, so a separate GLB viewer will only show the base colors. The gait uses distance traveled to set stride phase. Terrestrial animals have separate stance and lift phases for each foot. Local slopes are approximated by torso pitch without per-foot terrain contact. Colors and locomotion are visual interpretations.
+
 ## Features (Phases 0–7 Complete)
 
 - **Three Switchable Mesozoic Eras:** Switch live between **Late Triassic** (`~228–201 Ma`, dry terracotta red-soil uplands with sharp monsoon rains), **Late Jurassic** (`~163–145 Ma`, humid misty conifer and fern forests), and **Late Cretaceous** (`~100–66 Ma`, sunlit coastal valleys with early flowering plants) via the header Era selector. Each switch plays a smooth fade-to-black veil, disposes all previous WebGL and simulation resources with zero leaks, and rebuilds the valley for the active era and seed while preserving weather mode, audio mute, random-disaster, and camera-shake settings.
@@ -47,7 +63,11 @@ A 3D web-based Mesozoic forest environment simulation focused on beauty, realism
 
 ## Swapping External `.glb` Models
 
-By default, all 15 fauna species render with built-in procedural articulated instanced rigs and make zero external `.glb` requests. To replace any species with a CC0 `.glb` model (such as Quaternius Animated LowPoly Dinosaurs converted to `.glb`):
+All 15 species use animated instanced rigs. Brachiosaurus, Stegosaurus and Allosaurus also use detailed GLB models at close range and in Follow mode. The switch distance scales with the quality preset. The source meshes are generated locally with Three.js. Skin colors and markings are artistic reconstructions.
+
+Run `node tools/check-fauna.mjs` to verify the meshes, foot heights and animation clips after installing dependencies. Run `node tools/fauna.mjs` after `npm ci` to regenerate the three bundled GLBs. Their forward axis is +X, so their manifest entries use a rotation of −π/2 about Y. The simulation uses +Z. Set an entry to `"enabled": false` to keep its procedural rig at every distance.
+
+To replace a species with another licensed model, follow these steps.
 
 1. Place the `.glb` file in `public/assets/models/<species-id>.glb` (for example, `plateosaurus.glb`, `brachiosaurus.glb`, `tyrannosaurus.glb`, `triceratops.glb`, `ankylosaurus.glb`, or `parasaurolophus.glb`).
 2. Open `public/assets/models/manifest.json` and set `"enabled": true` for that species.

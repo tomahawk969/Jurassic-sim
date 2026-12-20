@@ -1,0 +1,33 @@
+{
+  "id": "ground-fern",
+  "archetype": "ground-fern",
+  "nameKey": "species.flora.ground-fern.name",
+  "descriptionKey": "species.flora.ground-fern.description",
+  "scientificName": "Cladophlebis denticulata",
+  "eras": ["triassic", "jurassic", "cretaceous"],
+  "canopyLayer": "ground",
+  "minHeightM": 0.45,
+  "maxHeightM": 1.25,
+  "trunkRadiusM": 0.1,
+  "blocksMovement": false,
+  "preferredMoisture": [0.52, 1.0],
+  "preferredElevation": [6.1, 24.0],
+  "maxSlope": 0.45,
+  "lightRequirement": 0.15,
+  "canopyShade": 0.05,
+  "growthRatePerSec": 0.003,
+  "maxAgeSeconds": 1300,
+  "dispersalMode": "both",
+  "dispersalRadiusM": 16.0,
+  "seedIntervalSeconds": 130,
+  "edibleNutrition": 0.55,
+  "recoveryRatePerSec": 0.012,
+  "targetWeight": 2200,
+  "colors": {
+    "trunk": "#3f3526",
+    "foliageYoung": "#78b346",
+    "foliageMature": "#488732",
+    "foliageOld": "#617a31",
+    "dead": "#706449"
+  }
+}

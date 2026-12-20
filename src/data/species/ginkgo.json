@@ -1,0 +1,33 @@
+{
+  "id": "ginkgo",
+  "archetype": "ginkgo",
+  "nameKey": "species.flora.ginkgo.name",
+  "descriptionKey": "species.flora.ginkgo.description",
+  "scientificName": "Ginkgoites digitata",
+  "eras": ["triassic", "jurassic"],
+  "canopyLayer": "canopy",
+  "minHeightM": 10.0,
+  "maxHeightM": 19.0,
+  "trunkRadiusM": 0.55,
+  "blocksMovement": true,
+  "preferredMoisture": [0.42, 0.88],
+  "preferredElevation": [6.6, 26.0],
+  "maxSlope": 0.38,
+  "lightRequirement": 0.6,
+  "canopyShade": 0.34,
+  "growthRatePerSec": 0.0017,
+  "maxAgeSeconds": 2800,
+  "dispersalMode": "both",
+  "dispersalRadiusM": 22.0,
+  "seedIntervalSeconds": 240,
+  "edibleNutrition": 0.45,
+  "recoveryRatePerSec": 0.005,
+  "targetWeight": 400,
+  "colors": {
+    "trunk": "#695847",
+    "foliageYoung": "#7ca845",
+    "foliageMature": "#538234",
+    "foliageOld": "#b59835",
+    "dead": "#756754"
+  }
+}

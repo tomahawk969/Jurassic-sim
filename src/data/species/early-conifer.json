@@ -1,0 +1,33 @@
+{
+  "id": "early-conifer",
+  "archetype": "early-conifer",
+  "nameKey": "species.flora.early-conifer.name",
+  "descriptionKey": "species.flora.early-conifer.description",
+  "scientificName": "Voltzia coburgensis",
+  "eras": ["triassic"],
+  "canopyLayer": "canopy",
+  "minHeightM": 11.0,
+  "maxHeightM": 23.0,
+  "trunkRadiusM": 0.62,
+  "blocksMovement": true,
+  "preferredMoisture": [0.12, 0.72],
+  "preferredElevation": [6.8, 48.0],
+  "maxSlope": 0.54,
+  "lightRequirement": 0.68,
+  "canopyShade": 0.3,
+  "growthRatePerSec": 0.0015,
+  "maxAgeSeconds": 3000,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 30.0,
+  "seedIntervalSeconds": 260,
+  "edibleNutrition": 0.38,
+  "recoveryRatePerSec": 0.0045,
+  "targetWeight": 620,
+  "colors": {
+    "trunk": "#6e4c36",
+    "foliageYoung": "#6f8040",
+    "foliageMature": "#475931",
+    "foliageOld": "#665c34",
+    "dead": "#7a6450"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "id": "magnolia",
+  "archetype": "magnolia",
+  "nameKey": "species.flora.magnolia.name",
+  "descriptionKey": "species.flora.magnolia.description",
+  "scientificName": "Archaeanthus linnenbergeri",
+  "eras": ["cretaceous"],
+  "canopyLayer": "canopy",
+  "minHeightM": 9.0,
+  "maxHeightM": 18.0,
+  "trunkRadiusM": 0.52,
+  "blocksMovement": true,
+  "preferredMoisture": [0.35, 0.88],
+  "preferredElevation": [6.6, 30.0],
+  "maxSlope": 0.42,
+  "lightRequirement": 0.58,
+  "canopyShade": 0.36,
+  "growthRatePerSec": 0.0019,
+  "maxAgeSeconds": 2600,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 24.0,
+  "seedIntervalSeconds": 220,
+  "edibleNutrition": 0.52,
+  "recoveryRatePerSec": 0.006,
+  "targetWeight": 480,
+  "colors": {
+    "trunk": "#5e4e3f",
+    "foliageYoung": "#6ca346",
+    "foliageMature": "#3c7032",
+    "foliageOld": "#5a6e2e",
+    "dead": "#6e6152"
+  }
+}

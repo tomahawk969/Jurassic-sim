@@ -1,0 +1,33 @@
+{
+  "id": "araucaria",
+  "archetype": "araucaria",
+  "nameKey": "species.flora.araucaria.name",
+  "descriptionKey": "species.flora.araucaria.description",
+  "scientificName": "Araucaria mirabilis",
+  "eras": ["jurassic", "cretaceous"],
+  "canopyLayer": "canopy",
+  "minHeightM": 14.0,
+  "maxHeightM": 28.0,
+  "trunkRadiusM": 0.75,
+  "blocksMovement": true,
+  "preferredMoisture": [0.24, 0.78],
+  "preferredElevation": [7.5, 48.0],
+  "maxSlope": 0.52,
+  "lightRequirement": 0.65,
+  "canopyShade": 0.38,
+  "growthRatePerSec": 0.0014,
+  "maxAgeSeconds": 3200,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 28.0,
+  "seedIntervalSeconds": 280,
+  "edibleNutrition": 0.35,
+  "recoveryRatePerSec": 0.004,
+  "targetWeight": 650,
+  "colors": {
+    "trunk": "#5b4332",
+    "foliageYoung": "#5c8f43",
+    "foliageMature": "#325e2e",
+    "foliageOld": "#46582a",
+    "dead": "#6b5d4d"
+  }
+}
