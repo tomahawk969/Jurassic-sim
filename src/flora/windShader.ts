@@ -8,6 +8,9 @@ export interface WindUniforms {
   uWindTime: { value: number };
   uWindStrength: { value: number };
   uWindDir: { value: THREE.Vector2 };
+  uSunDir: { value: THREE.Vector3 };
+  uSunColor: { value: THREE.Color };
+  uSunIntensity: { value: number };
 }
 
 /**
@@ -106,6 +109,9 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
     uWindTime: { value: 0 },
     uWindStrength: { value: 0.35 },
     uWindDir: { value: new THREE.Vector2(0.85, 0.52).normalize() },
+    uSunDir: { value: new THREE.Vector3(0.45, 0.78, 0.42).normalize() },
+    uSunColor: { value: new THREE.Color('#ffe8c2') },
+    uSunIntensity: { value: 1.8 },
   };
   const amplitudeUniform = { value: options.windAmplitude };
 
@@ -132,18 +138,21 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
       .replace('#include <common>', WIND_SHADER_COMMON_INJECT)
       .replace('#include <begin_vertex>', WIND_BEGIN_VERTEX_PATCH);
   };
-  material.customProgramCacheKey = () => 'foliage-wind-v2';
+  material.customProgramCacheKey = () => 'foliage-wind-v3';
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = uniforms.uWindTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
     shader.uniforms.uWindDir = uniforms.uWindDir;
     shader.uniforms.uWindAmplitude = amplitudeUniform;
+    shader.uniforms.uSunDir = uniforms.uSunDir;
+    shader.uniforms.uSunColor = uniforms.uSunColor;
+    shader.uniforms.uSunIntensity = uniforms.uSunIntensity;
     shader.uniforms.uBarkType = {
       value: options.kind === 'cycad' ? 2 : ['palm', 'tree-fern'].includes(options.kind) ? 1 : 0,
     };
 
-    const varying = 'varying vec3 plantPoint; varying float leafMask;\n';
+    const varying = 'varying vec3 plantPoint; varying float leafMask; varying vec3 vFoliageWorldPos;\n';
     shader.vertexShader =
       varying +
       shader.vertexShader
@@ -151,17 +160,23 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
         .replace('#include <color_vertex>', WIND_COLOR_VERTEX_PATCH)
         .replace(
           '#include <begin_vertex>',
-          WIND_BEGIN_VERTEX_PATCH + '\nplantPoint=position;leafMask=aFoliageMask;',
+          WIND_BEGIN_VERTEX_PATCH +
+            `\nplantPoint=position;leafMask=aFoliageMask;
+#ifdef USE_INSTANCING
+  vFoliageWorldPos=(modelMatrix*instanceMatrix*vec4(transformed,1.0)).xyz;
+#else
+  vFoliageWorldPos=(modelMatrix*vec4(transformed,1.0)).xyz;
+#endif`,
         );
     shader.fragmentShader =
       varying +
-      'uniform float uBarkType;\n' +
+      'uniform float uBarkType;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform float uSunIntensity;\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
           `
       #include <color_fragment>
-      // Long bark fissures follow the trunk while light passes through leaf backs.
+      // Long bark fissures follow the trunk while canopy AO deepens lower foliage.
       vec3 p=plantPoint;
       float ridge=sin(p.x*503.+p.z*375.+sin(p.y*24.+p.z*105.)*1.9);
       float crease=sin(p.z*919.-p.x*654.+sin(p.y*61.+p.x*19.)*2.);
@@ -172,13 +187,25 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
       if(uBarkType>1.5) scar=.5*(sin(ring+p.x*140.)+sin(ring-p.x*140.+p.z*172.));
       float detail=1.-smoothstep(.65,3.1,fwidth(ring));
       if(uBarkType>.5) bark=mix(bark,.98+.25*scar-.35*smoothstep(.5,.93,scar)+.08*ridge,detail);
-      diffuseColor.rgb*=mix(vec3(bark),vec3(1.02,1.07,1.),smoothstep(.0,.1,leafMask));
+      float canopyAO=mix(0.76,1.06,clamp(plantPoint.y,0.0,1.0));
+      diffuseColor.rgb*=mix(vec3(bark),vec3(1.02,1.07,1.)*canopyAO,smoothstep(.0,.1,leafMask));
     `,
         )
         .replace(
           '#include <opaque_fragment>',
           `
-      outgoingLight += diffuseColor.rgb * leafMask * (gl_FrontFacing ? .055 : .14);
+      // View-dependent sun translucency: warm golden-emerald glow when backlit, soft bounce front-lit.
+      vec3 sunDirNorm = length(uSunDir) > 0.0001 ? normalize(uSunDir) : vec3(0.45, 0.78, 0.42);
+      vec3 viewToLeaf = normalize(vFoliageWorldPos - cameraPosition);
+      float sunScale = clamp(uSunIntensity / 2.1, 0.0, 1.15);
+      float backScatter = pow(max(dot(viewToLeaf, sunDirNorm), 0.0), 3.0);
+      float backFaceBoost = gl_FrontFacing ? 0.45 : 1.0;
+      vec3 transTint = mix(vec3(0.68, 1.02, 0.52), uSunColor, 0.50);
+      float ambientBounce = (gl_FrontFacing ? 0.032 : 0.072) * (0.14 + 0.86 * sunScale);
+      outgoingLight += diffuseColor.rgb * leafMask * (
+        transTint * backScatter * backFaceBoost * 0.38 * sunScale +
+        vec3(ambientBounce)
+      );
       #include <opaque_fragment>
     `,
         );

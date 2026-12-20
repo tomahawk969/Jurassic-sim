@@ -96,6 +96,15 @@ export class FaunaRenderer {
   private readonly raycaster = new THREE.Raycaster();
   private readonly tempHitPoint = new THREE.Vector3();
 
+  // Pre-allocated per-pool-slot animation history for zero-allocation smoothing.
+  private readonly slotAnimalId: Int32Array;
+  private readonly slotInitialized: Uint8Array;
+  private readonly prevHeading: Float32Array;
+  private readonly smoothedTurnRate: Float32Array;
+  private readonly prevY: Float32Array;
+  private readonly smoothedClimbRate: Float32Array;
+  private readonly smoothedGlide: Float32Array;
+
   private readonly hide = makeHide();
   private quality: QualityPresetConfig;
   private previousSimTime: number | null = null;
@@ -110,6 +119,14 @@ export class FaunaRenderer {
     this.simulation = simulation;
     this.quality = quality;
     this.capacity = Math.max(1, simulation.getPoolCapacity());
+    this.slotAnimalId = new Int32Array(this.capacity);
+    this.slotAnimalId.fill(-1);
+    this.slotInitialized = new Uint8Array(this.capacity);
+    this.prevHeading = new Float32Array(this.capacity);
+    this.smoothedTurnRate = new Float32Array(this.capacity);
+    this.prevY = new Float32Array(this.capacity);
+    this.smoothedClimbRate = new Float32Array(this.capacity);
+    this.smoothedGlide = new Float32Array(this.capacity);
     this.group.name = 'fauna-layer';
 
     const speciesList = getFaunaSpeciesForEra(era);
@@ -310,8 +327,14 @@ export class FaunaRenderer {
         }
       }
       if (!record.active) {
+        if (i < this.capacity) {
+          this.slotInitialized[i] = 0;
+          this.slotAnimalId[i] = -1;
+        }
         continue;
       }
+
+      this.updateSlotMotionHistory(i, record, safeDelta);
 
       const bucket = this.bucketBySpeciesId.get(record.speciesId);
       if (!bucket) {
@@ -364,7 +387,7 @@ export class FaunaRenderer {
       }
 
       this.hideGltfSlotInBucket(bucket, i);
-      this.updateProceduralInstance(bucket, record, renderScale, simTimeSeconds);
+      this.updateProceduralInstance(bucket, i, record, renderScale, simTimeSeconds, safeDelta);
       visibleTotal += 1;
     }
 
@@ -399,11 +422,55 @@ export class FaunaRenderer {
     this.totalVisibleCount = visibleTotal;
   }
 
+  private updateSlotMotionHistory(
+    slotIndex: number,
+    record: FaunaRecord,
+    safeDelta: number,
+  ): void {
+    if (slotIndex < 0 || slotIndex >= this.capacity) {
+      return;
+    }
+
+    if (this.slotInitialized[slotIndex] === 0 || this.slotAnimalId[slotIndex] !== record.id) {
+      this.slotInitialized[slotIndex] = 1;
+      this.slotAnimalId[slotIndex] = record.id;
+      this.prevHeading[slotIndex] = record.heading;
+      this.smoothedTurnRate[slotIndex] = 0;
+      this.prevY[slotIndex] = record.y;
+      this.smoothedClimbRate[slotIndex] = 0;
+      this.smoothedGlide[slotIndex] = 0;
+      return;
+    }
+
+    if (safeDelta > 1e-4) {
+      const dt = Math.max(safeDelta, 1 / 120);
+      const twoPi = Math.PI * 2;
+      let deltaHeading = (record.heading - this.prevHeading[slotIndex] + Math.PI) % twoPi;
+      if (deltaHeading < 0) deltaHeading += twoPi;
+      deltaHeading -= Math.PI;
+
+      const rawTurnRate = Math.max(-4, Math.min(4, deltaHeading / dt));
+      const turnAlpha = Math.min(1, safeDelta * 6.5);
+      this.smoothedTurnRate[slotIndex] +=
+        (rawTurnRate - this.smoothedTurnRate[slotIndex]) * turnAlpha;
+
+      const rawClimbRate = Math.max(-12, Math.min(12, (record.y - this.prevY[slotIndex]) / dt));
+      const climbAlpha = Math.min(1, safeDelta * 5.0);
+      this.smoothedClimbRate[slotIndex] +=
+        (rawClimbRate - this.smoothedClimbRate[slotIndex]) * climbAlpha;
+    }
+
+    this.prevHeading[slotIndex] = record.heading;
+    this.prevY[slotIndex] = record.y;
+  }
+
   private updateProceduralInstance(
     bucket: SpeciesRenderBucket,
+    poolIndex: number,
     record: FaunaRecord,
     renderScale: number,
     simTimeSeconds: number,
+    safeDelta: number,
   ): void {
     const slot = bucket.visibleCount;
     if (slot >= this.capacity) {
@@ -414,6 +481,9 @@ export class FaunaRenderer {
     const pivots = bucket.parts.pivots;
     const speed = Math.hypot(record.vx, record.vz);
     const moveFactor = Math.min(1.0, speed / Math.max(0.5, bucket.species.walkSpeedMps));
+    const hasHistory = poolIndex >= 0 && poolIndex < this.capacity;
+    const turnRate = hasHistory ? this.smoothedTurnRate[poolIndex] : 0;
+    const lookYaw = Math.max(-0.36, Math.min(0.36, turnRate * 0.28));
 
     let bodyLiftY = 0;
     let bodyPitch = record.pitch;
@@ -434,16 +504,56 @@ export class FaunaRenderer {
         case 'wander':
         case 'hunt':
         case 'flee': {
-          const isGliding = Math.sin(phase * 0.22 + record.id) > 0.35 && record.state === 'wander';
-          const flapAmp = record.state === 'flee' || record.state === 'hunt' ? 0.68 : 0.48;
-          const flap = isGliding
-            ? Math.sin(phase * 0.5) * 0.08 + 0.06
-            : Math.sin(phase * 2.1) * flapAmp;
-          wingLeftRoll = -flap;
-          wingRightRoll = flap;
-          bodyLiftY += Math.sin(phase * 2.1 - 0.6) * (isGliding ? 0.04 : 0.18);
-          tailPitch = Math.sin(phase * 2.1) * 0.08;
-          neckPitch = record.state === 'hunt' ? 0.16 : 0.02;
+          const climbRate = hasHistory ? this.smoothedClimbRate[poolIndex] : 0;
+          const slowFlight = speed < bucket.species.walkSpeedMps * 0.75 ? 1.0 : 0.0;
+          const climbing = Math.max(0, Math.min(1, (climbRate - 0.05) / 0.8));
+          const descending = Math.max(0, Math.min(1, (-climbRate - 0.08) / 0.9));
+          const cruiseWave = Math.sin(phase * 0.22 + record.id * 1.37);
+
+          let targetGlide = 0;
+          if (record.state === 'wander') {
+            if (climbing > 0.35 || slowFlight > 0.5) {
+              targetGlide = 0;
+            } else {
+              const cruiseBias = cruiseWave > -0.1 ? 1.0 : 0.2;
+              targetGlide = Math.max(descending, cruiseBias * (1.0 - climbing));
+            }
+          } else {
+            // Pursuit and evasion only glide during brisk dives.
+            targetGlide = descending > 0.35 && slowFlight < 0.5 ? descending * 0.85 : 0;
+          }
+
+          let glide = targetGlide;
+          if (hasHistory) {
+            const glideAlpha = safeDelta > 1e-4 ? Math.min(1, safeDelta * 3.5) : 0;
+            glide =
+              this.smoothedGlide[poolIndex] +
+              (targetGlide - this.smoothedGlide[poolIndex]) * glideAlpha;
+            this.smoothedGlide[poolIndex] = glide;
+          }
+
+          const flapFreq =
+            (record.state === 'flee' || record.state === 'hunt' ? 2.6 : 2.1) + climbing * 0.9;
+          const flapAmp =
+            (record.state === 'flee' || record.state === 'hunt' ? 0.68 : 0.52) +
+            climbing * 0.2 +
+            slowFlight * 0.14;
+          const flapAngle = Math.sin(phase * flapFreq) * flapAmp;
+          const tipTremor =
+            Math.sin(simTimeSeconds * 11.5 + record.id * 2.1) * 0.025 +
+            Math.sin(simTimeSeconds * 5.2 + record.id) * 0.018;
+          const glideWing = 0.09 + tipTremor;
+          const wingAngle = flapAngle * (1.0 - glide) + glideWing * glide;
+
+          wingLeftRoll = -wingAngle;
+          wingRightRoll = wingAngle;
+          bodyLiftY += Math.sin(phase * flapFreq - 0.6) * (0.2 * (1.0 - glide) + 0.03 * glide);
+          bodyPitch -= climbing * 0.08 - descending * 0.06;
+          tailPitch =
+            Math.sin(phase * flapFreq) * (0.08 * (1.0 - glide) + 0.02 * glide) -
+            Math.max(-0.2, Math.min(0.2, climbRate * 0.08));
+          neckPitch = record.state === 'hunt' ? 0.16 : 0.02 - climbing * 0.08;
+          neckYaw = lookYaw;
           break;
         }
         case 'graze':
@@ -452,6 +562,7 @@ export class FaunaRenderer {
           wingLeftRoll = -swoopFlap;
           wingRightRoll = swoopFlap;
           neckPitch = 0.42 + Math.sin(phase * 3.8) * 0.1;
+          neckYaw = lookYaw * 0.5;
           bodyPitch += 0.12;
           break;
         }
@@ -470,7 +581,7 @@ export class FaunaRenderer {
           wingLeftRoll = -flap;
           wingRightRoll = flap;
           neckPitch = -0.18 + Math.sin(phase * 2.8) * 0.12;
-          neckYaw = Math.sin(phase * 1.4) * 0.22;
+          neckYaw = Math.sin(phase * 1.4) * 0.22 + lookYaw;
           break;
         }
         case 'die': {
@@ -484,6 +595,15 @@ export class FaunaRenderer {
         }
       }
     } else {
+      const isArmoredOrGiantHerbivore =
+        bucket.species.diet === 'herbivore' &&
+        (bucket.species.archetype === 'ankylosaurus' ||
+          bucket.species.archetype === 'stegosaurus' ||
+          bucket.species.archetype === 'triceratops' ||
+          bucket.species.archetype === 'brachiosaurus' ||
+          bucket.species.archetype === 'diplodocus' ||
+          bucket.species.bodyLengthM >= 7.5);
+
       // Terrestrial quadruped & biped state animations.
       switch (record.state) {
         case 'wander':
@@ -495,9 +615,28 @@ export class FaunaRenderer {
           tailYaw = Math.sin(cycle - 0.6) * 0.095 * step;
           tailPitch = Math.sin(phase * 0.62) * 0.026;
           neckPitch = Math.sin(2 * cycle + 0.48) * 0.036 * step + (sprint ? 0.08 : 0);
-          neckYaw = Math.sin(phase * 0.53) * 0.05;
+          neckYaw = Math.sin(phase * 0.53) * 0.05 + lookYaw;
           bodyLiftY =
             (0.5 - 0.5 * Math.cos(2 * cycle)) * step * bucket.parts.pivots.limbsB[1] * 0.028;
+
+          if (record.state === 'wander' && moveFactor < 0.45) {
+            // Subtle ribcage breathing while idling or wandering slowly.
+            const idleBreathBlend = 1.0 - moveFactor / 0.45;
+            breathY =
+              1.0 + Math.sin(simTimeSeconds * 1.9 + record.id * 1.13) * 0.016 * idleBreathBlend;
+          } else if (
+            record.state === 'flee' &&
+            isArmoredOrGiantHerbivore &&
+            moveFactor < 0.35
+          ) {
+            // Alert head-raised defensive stand when nearly stationary under threat.
+            const standFactor = 1.0 - moveFactor / 0.35;
+            neckPitch -= standFactor * 0.24;
+            neckYaw += Math.sin(simTimeSeconds * 2.2 + record.id) * 0.14 * standFactor;
+            bodyPitch -= standFactor * 0.04;
+            breathY =
+              1.0 + Math.sin(simTimeSeconds * 2.6 + record.id * 1.13) * 0.02 * standFactor;
+          }
           break;
         }
         case 'graze':
@@ -521,8 +660,11 @@ export class FaunaRenderer {
                   : 0.62;
           const chewBob = Math.sin(phase * 3.1) * (isLowHeaded ? 0.05 : 0.08);
           neckPitch = dipTarget + chewBob;
-          neckYaw = Math.sin(phase * 1.2) * 0.16;
+          neckYaw = Math.sin(phase * 1.2) * 0.16 + lookYaw * 0.5;
           tailYaw = Math.sin(phase * 0.7) * 0.09;
+          if (record.state === 'graze') {
+            breathY = 1.0 + Math.sin(simTimeSeconds * 1.7 + record.id * 1.13) * 0.018;
+          }
           break;
         }
         case 'sleep': {
@@ -539,7 +681,7 @@ export class FaunaRenderer {
         }
         case 'reproduce': {
           neckPitch = -0.22 + Math.sin(phase * 2.6) * 0.12;
-          neckYaw = Math.sin(phase * 1.8) * 0.22;
+          neckYaw = Math.sin(phase * 1.8) * 0.22 + lookYaw;
           tailYaw = Math.sin(phase * 2.1) * 0.2;
           bodyLiftY = Math.abs(Math.sin(phase * 1.4)) * 0.06;
           break;
@@ -730,28 +872,54 @@ export class FaunaRenderer {
     const speed = Math.hypot(record.vx, record.vz);
     const state =
       record.state === 'wander' && speed < 0.03 && inst.actions.idle ? 'idle' : record.state;
+    const isMovingState = state === 'wander' || state === 'hunt' || state === 'flee';
+    const nextActionCandidate = inst.actions[state];
+
+    let targetTimeScale = 1;
+    if (
+      nextActionCandidate &&
+      isMovingState &&
+      !bucket.isFlying &&
+      nextActionCandidate !== inst.actions.idle
+    ) {
+      const stride = Math.max(
+        0.25,
+        strideMetres(record.speciesId, bucket.species.bodyHeightM, bucket.isBiped) * renderScale,
+      );
+      const clipDuration = Math.max(0.05, nextActionCandidate.getClip().duration);
+      targetTimeScale = Math.max(0.15, Math.min(4.0, (speed / stride) * clipDuration));
+    }
+
     if (inst.activeState !== state) {
       const prevAction = inst.activeState ? inst.actions[inst.activeState] : undefined;
-      const nextAction = inst.actions[state];
+      const nextAction = nextActionCandidate;
       if (nextAction && nextAction !== prevAction) {
-        nextAction.reset().play();
-        if (prevAction) nextAction.fadeIn(0.25);
-        if (state !== 'die') {
-          nextAction.time = ((record.animPhase / (Math.PI * 2)) % 1) * nextAction.getClip().duration;
+        nextAction.reset();
+        nextAction.enabled = true;
+        if (state === 'die') {
+          nextAction.setLoop(THREE.LoopOnce, 1);
+          nextAction.clampWhenFinished = true;
+        } else {
+          const clipDuration = nextAction.getClip().duration;
+          if (clipDuration > 0) {
+            const normalized = (((record.animPhase / (Math.PI * 2)) % 1) + 1) % 1;
+            nextAction.time = normalized * clipDuration;
+          }
         }
+        nextAction.setEffectiveTimeScale(targetTimeScale);
+        nextAction.setEffectiveWeight(1);
+        nextAction.play();
         if (prevAction) {
-          prevAction.fadeOut(0.25);
+          // Cross-fade smoothly between clips; avoid warping into the one-shot death clip.
+          prevAction.crossFadeTo(nextAction, 0.35, state !== 'die');
         }
       }
       inst.activeState = state;
     }
 
-    const action = inst.actions[state];
+    const action = nextActionCandidate;
     if (action) {
-      const moving = state === 'wander' || state === 'hunt' || state === 'flee';
-      const sync = moving && !bucket.isFlying && action !== inst.actions.idle;
-      action.timeScale = sync ? 0 : 1;
-      if (sync) action.time = record.stridePhase * action.getClip().duration;
+      action.timeScale = targetTimeScale;
     }
     inst.mixer.update(simDeltaSeconds);
   }
@@ -917,6 +1085,13 @@ export class FaunaRenderer {
 
     this.selectionRingGeometry.dispose();
     this.selectionRingMaterial.dispose();
+    this.slotAnimalId.fill(-1);
+    this.slotInitialized.fill(0);
+    this.prevHeading.fill(0);
+    this.smoothedTurnRate.fill(0);
+    this.prevY.fill(0);
+    this.smoothedClimbRate.fill(0);
+    this.smoothedGlide.fill(0);
     this.buckets.length = 0;
     this.bucketBySpeciesId.clear();
     this.totalVisibleCount = 0;

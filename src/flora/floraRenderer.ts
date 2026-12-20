@@ -261,6 +261,11 @@ export class FloraRenderer {
     camera: THREE.PerspectiveCamera,
     env: FloraEnvironmentState,
     selectedPlantId?: number | null,
+    atmosphere?: {
+      sunDirection: THREE.Vector3;
+      sunColor: THREE.Color;
+      sunIntensity: number;
+    },
   ): void {
     if (this.disposed) {
       return;
@@ -277,6 +282,11 @@ export class FloraRenderer {
         env.windDirectionX,
         env.windDirectionZ,
       );
+      if (atmosphere !== undefined) {
+        bucket.uniforms.uSunDir.value.copy(atmosphere.sunDirection);
+        bucket.uniforms.uSunColor.value.copy(atmosphere.sunColor);
+        bucket.uniforms.uSunIntensity.value = atmosphere.sunIntensity;
+      }
     }
 
     camera.updateMatrixWorld();

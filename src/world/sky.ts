@@ -31,6 +31,15 @@ const CLOUD_COUNT_BY_QUALITY: Record<QualityLevel, number> = {
   high: 340,
 };
 
+const MAX_MIST_RIBBONS = 44;
+const VALLEY_WATER_BASE_Y = 6.0;
+
+const MIST_COUNT_BY_QUALITY: Record<QualityLevel, number> = {
+  low: 24,
+  medium: 34,
+  high: 44,
+};
+
 /**
  * Per-frame atmospheric, celestial, and lighting state produced by `SkySystem`
  * for consumption by `WaterSystem`, `WeatherSystem`, `FloraSimulation`, and `main.ts`.
@@ -72,6 +81,18 @@ interface PlumeWispRecord {
   swirlPhase: number;
   driftMultiplier: number;
   cycleDuration: number;
+}
+
+interface MistRibbonRecord {
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  scaleX: number;
+  scaleZ: number;
+  rotY: number;
+  driftSpeed: number;
+  bobPhase: number;
+  bobAmp: number;
 }
 
 const DEFAULT_INIT_WEATHER: WeatherState = {
@@ -131,13 +152,22 @@ export class SkySystem {
   private readonly hemiLight: THREE.HemisphereLight;
 
   private readonly cloudGeometry: THREE.IcosahedronGeometry;
-  private readonly cloudMaterial: THREE.MeshLambertMaterial;
+  private readonly cloudMaterial: THREE.ShaderMaterial;
   private readonly cloudMesh: THREE.InstancedMesh;
   private readonly cloudPuffs: CloudPuffRecord[] = [];
   private baseCloudCount = MAX_CLOUD_PUFFS;
   private cloudDriftX = 0;
   private cloudDriftZ = 0;
   private lastSimTime = 0;
+
+  private readonly mistGeometry: THREE.PlaneGeometry;
+  private readonly mistMaterial: THREE.ShaderMaterial;
+  private readonly mistMesh: THREE.InstancedMesh;
+  private readonly mistRibbons: MistRibbonRecord[] = [];
+  private activeMistCount = MAX_MIST_RIBBONS;
+  private mistDriftX = 0;
+  private mistDriftZ = 0;
+  private readonly eraHumidity: number;
 
   private readonly plumeGeometry: THREE.IcosahedronGeometry;
   private readonly plumeMaterial: THREE.ShaderMaterial;
@@ -228,6 +258,7 @@ export class SkySystem {
     this.eraFogDensity = era.atmosphere.fogDensity;
     this.eraSunColor = new THREE.Color(era.atmosphere.sunColor);
     this.eraAmbientColor = new THREE.Color(era.atmosphere.ambientColor);
+    this.eraHumidity = THREE.MathUtils.clamp(era.atmosphere.humidity, 0, 1);
 
     this.output = {
       dayPhase: 'dawn',
@@ -312,15 +343,9 @@ export class SkySystem {
     this.group.add(this.sunLight);
     this.group.add(this.sunLight.target);
 
-    // 4. World-space 3D cloud clusters (single InstancedMesh draw call).
+    // 4. World-space 3D backlit cloud clusters (single InstancedMesh draw call).
     this.cloudGeometry = new THREE.IcosahedronGeometry(1, 1);
-    this.cloudMaterial = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: true,
-      fog: true,
-    });
+    this.cloudMaterial = createCloudMaterial(era);
     this.cloudMesh = new THREE.InstancedMesh(
       this.cloudGeometry,
       this.cloudMaterial,
@@ -330,8 +355,26 @@ export class SkySystem {
     this.cloudMesh.frustumCulled = false;
     this.cloudMesh.castShadow = false;
     this.cloudMesh.receiveShadow = false;
+    this.cloudMesh.renderOrder = -1;
     this.buildCloudData(rng);
     this.group.add(this.cloudMesh);
+
+    // 4b. Low valley morning mist ribbons (single InstancedMesh draw call).
+    this.mistGeometry = new THREE.PlaneGeometry(1, 1, 1, 1);
+    this.mistGeometry.rotateX(-Math.PI / 2);
+    this.mistMaterial = createMistMaterial(era);
+    this.mistMesh = new THREE.InstancedMesh(
+      this.mistGeometry,
+      this.mistMaterial,
+      MAX_MIST_RIBBONS,
+    );
+    this.mistMesh.name = 'ValleyMorningMist';
+    this.mistMesh.frustumCulled = false;
+    this.mistMesh.castShadow = false;
+    this.mistMesh.receiveShadow = false;
+    this.mistMesh.renderOrder = 2;
+    this.buildMistData(rng.fork('valleyMist'), volcanoAzimuth);
+    this.group.add(this.mistMesh);
 
     // 5. Volcano steam/smoke plume (single InstancedMesh draw call).
     this.plumeGeometry = new THREE.IcosahedronGeometry(1, 1);
@@ -668,10 +711,24 @@ export class SkySystem {
       simTimeSeconds,
       dt,
       weather,
+      out,
       twilightWeight,
       nightWeight,
       effectiveDarkening,
       effectiveFlash,
+      dWarm,
+      dFlash,
+    );
+    this.updateMist(
+      simTimeSeconds,
+      dt,
+      wrappedDay,
+      sunElevation,
+      dayPhase,
+      weather,
+      season,
+      out,
+      nightWeight,
     );
     this.updatePlume(
       simTimeSeconds,
@@ -709,6 +766,8 @@ export class SkySystem {
     }
 
     this.baseCloudCount = CLOUD_COUNT_BY_QUALITY[quality.level];
+    this.activeMistCount = MIST_COUNT_BY_QUALITY[quality.level];
+    this.mistMesh.count = this.activeMistCount;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     this.starsMaterial.uniforms.uPixelRatio.value = Math.min(
       dpr,
@@ -731,6 +790,8 @@ export class SkySystem {
     this.starsMaterial.dispose();
     this.cloudGeometry.dispose();
     this.cloudMaterial.dispose();
+    this.mistGeometry.dispose();
+    this.mistMaterial.dispose();
     this.plumeGeometry.dispose();
     this.plumeMaterial.dispose();
 
@@ -855,10 +916,13 @@ export class SkySystem {
     simTimeSeconds: number,
     dt: number,
     weather: WeatherState,
+    atmosphere: SkyAtmosphereOutput,
     twilightWeight: number,
     nightWeight: number,
     storm: number,
     flash: number,
+    disasterWarm: number,
+    disasterFlash: number,
   ): void {
     const cover = THREE.MathUtils.clamp(weather.cloudCover, 0, 1);
     const activeCount = Math.min(
@@ -871,16 +935,37 @@ export class SkySystem {
       return;
     }
 
-    // Tint clouds dynamically across day, twilight, night, storm, and lightning.
+    // Tint clouds dynamically across day, twilight, night, storm, lightning, and disasters.
     this.tempCloudTint.setRGB(1, 1, 1);
-    this.tempCloudTint.lerp(this.tempCloudWarm, twilightWeight * 0.58);
-    this.tempCloudTint.lerp(this.tempCloudNight, nightWeight * 0.85);
+    this.tempCloudTint.lerp(this.tempCloudWarm, twilightWeight * 0.52);
+    this.tempCloudTint.lerp(this.tempCloudNight, nightWeight * 0.82);
     this.tempCloudTint.lerp(this.tempCloudStorm, storm * 0.72);
+    if (disasterWarm > 0.001) {
+      this.tempCloudTint.lerp(this.disasterWarmTint, disasterWarm * 0.42);
+    }
     if (flash > 0.001) {
       this.tempCloudTint.lerp(this.lightningTint, flash * 0.55);
     }
-    this.cloudMaterial.color.copy(this.tempCloudTint);
-    this.cloudMaterial.opacity = THREE.MathUtils.lerp(0.74, 0.94, Math.max(cover, storm));
+    if (disasterFlash > 0.001) {
+      this.tempCloudTint.lerp(this.disasterFlashTint, disasterFlash * 0.75);
+    }
+
+    const cloudUniforms = this.cloudMaterial.uniforms;
+    (cloudUniforms.uCloudTint.value as THREE.Color).copy(this.tempCloudTint);
+    cloudUniforms.uOpacity.value = THREE.MathUtils.lerp(0.76, 0.94, Math.max(cover, storm));
+    (cloudUniforms.uSunDirection.value as THREE.Vector3).copy(this.sunDirection);
+    (cloudUniforms.uSunColor.value as THREE.Color).copy(atmosphere.sunColor);
+    cloudUniforms.uSunIntensity.value = atmosphere.sunIntensity;
+    (cloudUniforms.uMoonDirection.value as THREE.Vector3).copy(this.moonDirection);
+    cloudUniforms.uMoonIntensity.value = atmosphere.moonIntensity;
+    (cloudUniforms.uSkyTopColor.value as THREE.Color).copy(atmosphere.skyTopColor);
+    (cloudUniforms.uSkyHorizonColor.value as THREE.Color).copy(atmosphere.skyHorizonColor);
+    (cloudUniforms.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
+    cloudUniforms.uFogDensity.value = atmosphere.fogDensity;
+    cloudUniforms.uStormDarkening.value = storm;
+    cloudUniforms.uLightningFlash.value = flash;
+    cloudUniforms.uTwilightWeight.value = twilightWeight;
+    cloudUniforms.uNightWeight.value = nightWeight;
 
     const windSpeed = 1.2 + weather.windStrength * 3.4;
     this.cloudDriftX += weather.windDirectionX * windSpeed * dt;
@@ -922,6 +1007,179 @@ export class SkySystem {
     }
 
     this.cloudMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private buildMistData(rng: SeededRandom, volcanoAzimuth: number): void {
+    const phases = new Float32Array(MAX_MIST_RIBBONS);
+    // Align a loose river corridor opposite the volcano so mist hugs lake & lowland banks.
+    const corridorAngle = volcanoAzimuth + Math.PI + rng.range(-0.55, 0.55);
+    const dirX = Math.cos(corridorAngle);
+    const dirZ = Math.sin(corridorAngle);
+    const perpX = -dirZ;
+    const perpZ = dirX;
+
+    for (let i = 0; i < MAX_MIST_RIBBONS; i += 1) {
+      const zone = i % 3;
+      let baseX: number;
+      let baseZ: number;
+      let baseY: number;
+      let scaleX: number;
+      let scaleZ: number;
+
+      if (zone === 0) {
+        // Central lake mist blankets hovering just above the water.
+        const r = Math.sqrt(rng.range(0, 1)) * 56;
+        const a = rng.range(0, Math.PI * 2);
+        baseX = Math.cos(a) * r;
+        baseZ = Math.sin(a) * r;
+        baseY = VALLEY_WATER_BASE_Y + rng.range(1.5, 5.2);
+        scaleX = rng.range(36, 68);
+        scaleZ = rng.range(24, 46);
+      } else if (zone === 1) {
+        // River corridor drifting wisps away from the volcano cone.
+        const along = rng.range(-125, 130);
+        const across = rng.range(-28, 28) + Math.sin(along * 0.032) * 18;
+        baseX = dirX * along + perpX * across;
+        baseZ = dirZ * along + perpZ * across;
+        baseY = VALLEY_WATER_BASE_Y + rng.range(2.0, 6.8);
+        scaleX = rng.range(32, 62);
+        scaleZ = rng.range(18, 34);
+      } else {
+        // Broad low valley floor mist banks.
+        const r = rng.range(48, 130);
+        let a = rng.range(0, Math.PI * 2);
+        // Push away from the volcano quadrant so ribbons never clip its upper cone.
+        const angleDiff = Math.atan2(Math.sin(a - volcanoAzimuth), Math.cos(a - volcanoAzimuth));
+        if (Math.abs(angleDiff) < 0.72) {
+          a = volcanoAzimuth + Math.PI + rng.range(-1.1, 1.1);
+        }
+        baseX = Math.cos(a) * r;
+        baseZ = Math.sin(a) * r;
+        baseY = VALLEY_WATER_BASE_Y + rng.range(3.5, 9.0);
+        scaleX = rng.range(40, 74);
+        scaleZ = rng.range(24, 48);
+      }
+
+      this.mistRibbons.push({
+        baseX,
+        baseY,
+        baseZ,
+        scaleX,
+        scaleZ,
+        rotY: zone === 1 ? corridorAngle + rng.range(-0.45, 0.45) : rng.range(0, Math.PI * 2),
+        driftSpeed: rng.range(0.55, 1.35),
+        bobPhase: rng.range(0, Math.PI * 2),
+        bobAmp: rng.range(0.25, 0.7),
+      });
+      phases[i] = rng.range(0, Math.PI * 2);
+    }
+
+    const phaseAttr = new THREE.InstancedBufferAttribute(phases, 1);
+    this.mistGeometry.setAttribute('aMistPhase', phaseAttr);
+  }
+
+  private updateMist(
+    simTimeSeconds: number,
+    dt: number,
+    wrappedDay: number,
+    sunElevation: number,
+    dayPhase: DayPhase,
+    weather: WeatherState,
+    season: SeasonState,
+    atmosphere: SkyAtmosphereOutput,
+    nightWeight: number,
+  ): void {
+    // Humidity baseline: humid Jurassic lingers, dry Triassic clears fast under bright sun.
+    const humidityFactor = THREE.MathUtils.lerp(
+      0.24,
+      1.0,
+      smoothstep(0.32, 0.85, this.eraHumidity),
+    );
+
+    // Morning / dawn coolness peak, gentle evening linger, fade gently in bright midday.
+    const isMorning = wrappedDay < 0.52;
+    const morningPeak = isMorning
+      ? smoothstep(-0.14, 0.04, sunElevation) * (1.0 - smoothstep(0.16, 0.54, sunElevation))
+      : 0.0;
+    const dawnBonus = dayPhase === 'dawn' ? 0.35 : 0.0;
+    const twilightLinger = (1.0 - smoothstep(0.18, 0.48, sunElevation)) * 0.28;
+    const coolnessFactor = THREE.MathUtils.clamp(
+      0.1 + morningPeak * 0.88 + dawnBonus + twilightLinger,
+      0.06,
+      1.0,
+    );
+
+    // Weather fog and wet season boost low valley mist.
+    const isFogWeather =
+      weather.current === 'fog' || weather.target === 'fog';
+    const fogBoost = THREE.MathUtils.clamp(
+      (weather.fogMultiplier - 1.0) * 0.65 + (isFogWeather ? 0.55 : 0.0),
+      0.0,
+      0.85,
+    );
+    const wetBoost = 0.65 + THREE.MathUtils.clamp(season.wetness, 0, 1) * 0.55;
+    const rainMist = weather.rainIntensity * 0.28;
+
+    // Fade gently to near-zero during bright dry afternoon/midday.
+    const dryClearFade =
+      smoothstep(0.35, 0.72, sunElevation) *
+      (1.0 - this.eraHumidity * 0.7) *
+      (1.0 - Math.min(1.0, fogBoost * 1.4 + rainMist));
+
+    const intensity = THREE.MathUtils.clamp(
+      (humidityFactor * coolnessFactor * wetBoost + fogBoost + rainMist) *
+        (1.0 - dryClearFade * 0.88) *
+        THREE.MathUtils.lerp(1.0, 0.62, nightWeight),
+      0,
+      1,
+    );
+
+    this.mistMesh.visible = intensity > 0.015 && this.activeMistCount > 0;
+    if (!this.mistMesh.visible) {
+      return;
+    }
+
+    const driftRate = 0.65 + weather.windStrength * 1.4;
+    this.mistDriftX += weather.windDirectionX * driftRate * dt;
+    this.mistDriftZ += weather.windDirectionZ * driftRate * dt;
+
+    const span = 240;
+    const minCoord = -120;
+    for (let i = 0; i < this.activeMistCount; i += 1) {
+      const ribbon = this.mistRibbons[i];
+      const x = wrapCoord(ribbon.baseX + this.mistDriftX * ribbon.driftSpeed, minCoord, span);
+      const z = wrapCoord(ribbon.baseZ + this.mistDriftZ * ribbon.driftSpeed, minCoord, span);
+      const y = ribbon.baseY + Math.sin(simTimeSeconds * 0.22 + ribbon.bobPhase) * ribbon.bobAmp;
+
+      // Softly shrink ribbons near the outer wrap edge to prevent popping.
+      const edgeFadeX = smoothstep(0, 32, Math.abs(minCoord) - Math.abs(x));
+      const edgeFadeZ = smoothstep(0, 32, Math.abs(minCoord) - Math.abs(z));
+      const edgeScale = 0.35 + 0.65 * edgeFadeX * edgeFadeZ;
+
+      this.tempPos.set(x, y, z);
+      this.tempEuler.set(0, ribbon.rotY, 0);
+      this.tempQuat.setFromEuler(this.tempEuler);
+      this.tempScale.set(
+        ribbon.scaleX * edgeScale,
+        1,
+        ribbon.scaleZ * edgeScale,
+      );
+      this.tempMatrix.compose(this.tempPos, this.tempQuat, this.tempScale);
+      this.mistMesh.setMatrixAt(i, this.tempMatrix);
+    }
+
+    this.mistMesh.count = this.activeMistCount;
+    this.mistMesh.instanceMatrix.needsUpdate = true;
+
+    const mistUniforms = this.mistMaterial.uniforms;
+    mistUniforms.uTime.value = simTimeSeconds;
+    mistUniforms.uMistIntensity.value = intensity;
+    (mistUniforms.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
+    mistUniforms.uFogDensity.value = atmosphere.fogDensity;
+    (mistUniforms.uSkyHorizonColor.value as THREE.Color).copy(atmosphere.skyHorizonColor);
+    (mistUniforms.uSunColor.value as THREE.Color).copy(atmosphere.sunColor);
+    (mistUniforms.uSunDirection.value as THREE.Vector3).copy(this.sunDirection);
+    mistUniforms.uSunIntensity.value = atmosphere.sunIntensity;
   }
 
   private buildPlumeData(rng: SeededRandom): void {
@@ -1272,6 +1530,248 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
         skyColor += vec3(0.76, 0.85, 1.0) * uLightningFlash * (0.18 + 0.34 * (1.0 - zenithBlend));
 
         gl_FragColor = vec4(skyColor, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uCloudTint: { value: new THREE.Color(1, 1, 1) },
+      uOpacity: { value: 0.85 },
+      uSunDirection: { value: new THREE.Vector3(0.5, 0.5, 0.5).normalize() },
+      uSunColor: { value: new THREE.Color(era.atmosphere.sunColor) },
+      uSunIntensity: { value: 1.5 },
+      uMoonDirection: { value: new THREE.Vector3(-0.5, 0.5, -0.5).normalize() },
+      uMoonIntensity: { value: 0.0 },
+      uSkyTopColor: { value: new THREE.Color(era.atmosphere.skyTopColor) },
+      uSkyHorizonColor: { value: new THREE.Color(era.atmosphere.skyHorizonColor) },
+      uFogColor: { value: new THREE.Color(era.atmosphere.fogColor) },
+      uFogDensity: { value: era.atmosphere.fogDensity },
+      uStormDarkening: { value: 0.0 },
+      uLightningFlash: { value: 0.0 },
+      uTwilightWeight: { value: 0.0 },
+      uNightWeight: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vFogDepth;
+      varying vec3 vInstanceColor;
+
+      void main() {
+        #ifdef USE_INSTANCING_COLOR
+          vInstanceColor = instanceColor;
+        #else
+          vInstanceColor = vec3(1.0);
+        #endif
+
+        mat4 instMat = modelMatrix * instanceMatrix;
+        vec4 worldPos = instMat * vec4(position, 1.0);
+        vWorldPos = worldPos.xyz;
+
+        // Compute smooth ellipsoidal normal via analytical inverse-transpose so
+        // low-poly icosahedron puffs look soft and volumetric rather than faceted.
+        vec3 localN = normalize(position);
+        vec3 c0 = instMat[0].xyz;
+        vec3 c1 = instMat[1].xyz;
+        vec3 c2 = instMat[2].xyz;
+        vWorldNormal = normalize(
+          c0 * (localN.x / max(dot(c0, c0), 1e-4)) +
+          c1 * (localN.y / max(dot(c1, c1), 1e-4)) +
+          c2 * (localN.z / max(dot(c2, c2), 1e-4))
+        );
+
+        vec4 mvPosition = viewMatrix * worldPos;
+        vFogDepth = -mvPosition.z;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uCloudTint;
+      uniform float uOpacity;
+      uniform vec3 uSunDirection;
+      uniform vec3 uSunColor;
+      uniform float uSunIntensity;
+      uniform vec3 uMoonDirection;
+      uniform float uMoonIntensity;
+      uniform vec3 uSkyTopColor;
+      uniform vec3 uSkyHorizonColor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      uniform float uStormDarkening;
+      uniform float uLightningFlash;
+      uniform float uTwilightWeight;
+      uniform float uNightWeight;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vFogDepth;
+      varying vec3 vInstanceColor;
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 viewToCloud = normalize(vWorldPos - cameraPosition);
+        vec3 V = -viewToCloud;
+
+        // Soft Fresnel edge feathering gives puffs a wispy volumetric silhouette.
+        float ndotv = clamp(dot(N, V), 0.0, 1.0);
+        float edgeFeather = smoothstep(0.06, 0.66, ndotv);
+        float alpha = uOpacity * edgeFeather;
+        if (alpha <= 0.004) {
+          discard;
+        }
+
+        vec3 sunDir = normalize(uSunDirection);
+        vec3 moonDir = normalize(uMoonDirection);
+        float sunStrength = clamp(uSunIntensity / 2.1, 0.0, 1.15);
+        float moonStrength = clamp(uMoonIntensity / 0.4, 0.0, 1.15);
+
+        // Directional sun/moon wrap lighting: warm sunlit crowns, cool shadowed undersides.
+        float crownLift = smoothstep(-0.62, 0.72, N.y);
+        float sunWrap = smoothstep(-0.35, 0.92, dot(N, sunDir));
+        float moonWrap = smoothstep(-0.35, 0.92, dot(N, moonDir));
+
+        vec3 coolShadow = mix(uSkyTopColor * 0.62, uFogColor * 0.92, 0.42);
+        vec3 warmCrown = mix(vec3(1.0, 0.98, 0.94), uSunColor * 1.18, 0.42 + uTwilightWeight * 0.34);
+        vec3 nightCrown = mix(vec3(0.42, 0.50, 0.66), uSkyHorizonColor * 1.35, 0.5);
+
+        float litFactor = clamp(crownLift * 0.48 + sunWrap * 0.52, 0.0, 1.0);
+        vec3 dayLit = mix(coolShadow, warmCrown, litFactor);
+        vec3 nightLit = mix(coolShadow * 0.78, nightCrown, clamp(crownLift * 0.5 + moonWrap * 0.5, 0.0, 1.0));
+        vec3 baseLit = mix(dayLit, nightLit, uNightWeight);
+
+        // Mie forward-scattering silver lining when looking toward the sun (or moon at night).
+        float sunForward = pow(max(dot(viewToCloud, sunDir), 0.0), 4.0);
+        float rimThinness = 0.28 + 0.72 * pow(1.0 - ndotv, 1.45);
+        float silverAtten = mix(1.0, 0.38, uStormDarkening);
+        vec3 sunSilver = uSunColor * sunForward * rimThinness * (0.45 + 0.55 * sunStrength) * (0.42 + uTwilightWeight * 0.42) * silverAtten;
+
+        float moonForward = pow(max(dot(viewToCloud, moonDir), 0.0), 4.0);
+        vec3 moonSilver = vec3(0.72, 0.84, 1.0) * moonForward * rimThinness * moonStrength * uNightWeight * 0.28 * silverAtten;
+
+        vec3 litCloud = baseLit * vInstanceColor * uCloudTint + sunSilver + moonSilver;
+        litCloud += vec3(0.76, 0.86, 1.0) * uLightningFlash * (0.28 + 0.38 * (1.0 - crownLift));
+
+        // Exponential distance fog matching scene.fog (FogExp2).
+        float dist = max(0.0, vFogDepth);
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+        vec3 finalColor = mix(litCloud, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(finalColor, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createMistMaterial(era: EraConfig): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0.0 },
+      uMistIntensity: { value: 0.0 },
+      uFogColor: { value: new THREE.Color(era.atmosphere.fogColor) },
+      uFogDensity: { value: era.atmosphere.fogDensity },
+      uSkyHorizonColor: { value: new THREE.Color(era.atmosphere.skyHorizonColor) },
+      uSunColor: { value: new THREE.Color(era.atmosphere.sunColor) },
+      uSunDirection: { value: new THREE.Vector3(0.5, 0.5, 0.5).normalize() },
+      uSunIntensity: { value: 1.5 },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aMistPhase;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vFogDepth;
+      varying float vPhase;
+
+      void main() {
+        vUv = uv;
+        vPhase = aMistPhase;
+        vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWorldPos = worldPos.xyz;
+        vec4 mvPosition = viewMatrix * worldPos;
+        vFogDepth = -mvPosition.z;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uMistIntensity;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      uniform vec3 uSkyHorizonColor;
+      uniform vec3 uSunColor;
+      uniform vec3 uSunDirection;
+      uniform float uSunIntensity;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vFogDepth;
+      varying float vPhase;
+
+      float mistHash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.12);
+        return fract(p.x * p.y);
+      }
+
+      float mistNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mistHash(i), mistHash(i + vec2(1.0, 0.0)), u.x),
+          mix(mistHash(i + vec2(0.0, 1.0)), mistHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        // Soft radial alpha falloff so horizontal ribbons blend seamlessly into terrain/water.
+        vec2 centered = (vUv - 0.5) * 2.0;
+        float rSq = dot(centered, centered);
+        if (rSq >= 1.0) {
+          discard;
+        }
+        float radial = pow(1.0 - rSq, 1.9);
+
+        // Organic scrolling wispy breakup.
+        vec2 wispUv = vUv * vec2(3.2, 2.4) + vec2(uTime * 0.032 + vPhase, -uTime * 0.018);
+        float wisp = mistNoise(wispUv) * 0.65 + mistNoise(wispUv * 2.15 - vec2(uTime * 0.025)) * 0.35;
+        float breath = 0.85 + 0.15 * sin(uTime * 0.28 + vPhase);
+
+        // Gently fade mist very close to camera to avoid hard plane slicing.
+        float nearFade = smoothstep(5.0, 18.0, vFogDepth);
+        float alpha = radial * (0.48 + 0.52 * wisp) * breath * nearFade * uMistIntensity * 0.34;
+        if (alpha <= 0.004) {
+          discard;
+        }
+
+        // Subtle forward warm scatter when backlit by low morning sun.
+        vec3 viewToMist = normalize(vWorldPos - cameraPosition);
+        vec3 sunDir = normalize(uSunDirection);
+        float sunScatter = pow(max(dot(viewToMist, sunDir), 0.0), 3.0) * clamp(uSunIntensity / 2.1, 0.0, 1.0);
+        vec3 baseMist = mix(uFogColor, uSkyHorizonColor, 0.38);
+        vec3 mistColor = baseMist + uSunColor * sunScatter * 0.28;
+
+        // Exponential distance fog matching scene.fog (FogExp2).
+        float dist = max(0.0, vFogDepth);
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+        vec3 finalColor = mix(mistColor, uFogColor, clamp(fogFactor * 0.85, 0.0, 1.0));
+
+        gl_FragColor = vec4(finalColor, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }

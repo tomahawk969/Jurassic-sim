@@ -386,6 +386,12 @@ function bootstrap(): void {
   let weatherState: WeatherState = weatherSystem.getState();
   terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
 
+  const floraAtmosphereScratch = {
+    sunDirection: sky.sunDirection,
+    sunColor: new THREE.Color(),
+    sunIntensity: 1.0,
+  };
+
   const floraEnv: FloraEnvironmentState = {
     seasonMoistureMultiplier: seasonState.moistureMultiplier,
     seasonGrowthMultiplier: seasonState.growthMultiplier,
@@ -761,11 +767,15 @@ function bootstrap(): void {
       weatherState,
       seasonState.waterLevelOffset,
     );
+    floraAtmosphereScratch.sunDirection = sky.sunDirection;
+    floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
+    floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
     floraRenderer.update(
       simTime,
       cameraManager.camera,
       floraEnv,
       selectedPlantId,
+      floraAtmosphereScratch,
     );
     faunaRenderer.update(simTime, 0, cameraManager.camera, null);
   };
@@ -1044,11 +1054,15 @@ function bootstrap(): void {
         weatherState,
         seasonState.waterLevelOffset,
       );
+      floraAtmosphereScratch.sunDirection = sky.sunDirection;
+      floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
+      floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
       floraRenderer.update(
         simTime,
         cameraManager.camera,
         floraEnv,
         selectedPlantId,
+        floraAtmosphereScratch,
       );
       faunaRenderer.update(
         simTime,

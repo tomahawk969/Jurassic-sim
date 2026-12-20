@@ -305,6 +305,34 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         return baseH;
       }
 
+      // Dual-layer sunlit caustic web advected with dual-phase flow so long runs never stretch.
+      float causticLayer(vec2 p) {
+        float a = valueNoise(p);
+        float b = valueNoise(p * 1.63 + vec2(5.7, -3.9));
+        float ridge = 1.0 - abs((a * 0.6 + b * 0.4) * 2.0 - 1.0);
+        return pow(clamp(ridge, 0.0, 1.0), 4.0);
+      }
+
+      float causticPattern(vec2 xz, vec2 flow, float time) {
+        vec2 flowOffset = flow * 1.35;
+        float phase0 = fract(time * 0.14);
+        float phase1 = fract(time * 0.14 + 0.5);
+        float phaseBlend = abs(phase0 * 2.0 - 1.0);
+
+        vec2 driftA = vec2(time * 0.34, -time * 0.27);
+        vec2 driftB = vec2(-time * 0.28, time * 0.31);
+
+        vec2 p0 = xz * 1.35 - flowOffset * phase0 + driftA;
+        vec2 p1 = xz * 1.35 - flowOffset * phase1 + driftA + vec2(11.3, 6.7);
+        float cA = mix(causticLayer(p0), causticLayer(p1), phaseBlend);
+
+        vec2 q0 = xz * 2.15 - flowOffset * phase0 * 0.75 + driftB + vec2(3.1, 8.9);
+        vec2 q1 = xz * 2.15 - flowOffset * phase1 * 0.75 + driftB + vec2(14.8, 2.4);
+        float cB = mix(causticLayer(q0), causticLayer(q1), phaseBlend);
+
+        return clamp(cA * 0.65 + cB * 0.65, 0.0, 1.2);
+      }
+
       void main() {
         // Discard dry land pixels cleanly to prevent z-fighting on terrain slopes.
         if (vDepth <= -0.15) {
@@ -337,12 +365,20 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float ambientScale = clamp(0.16 + uSunIntensity * 0.42 + uMoonIntensity * 0.35, 0.16, 1.0);
         baseWater *= ambientScale;
 
-        // Subtle sunlit subsurface scattering in shallow clear water.
+        // Subtle sunlit subsurface scattering and dual-layer caustics in shallow clear water.
         vec3 L = normalize(uSunDirection);
         vec3 V = normalize(cameraPosition - vWorldPos);
         float sunStrength = clamp(uSunIntensity / 2.1, 0.0, 1.15);
         float shallowScatter = (1.0 - smoothstep(0.15, 1.4, waterDepth)) * max(L.y, 0.0) * sunStrength;
         baseWater += vec3(0.035, 0.055, 0.025) * shallowScatter;
+
+        float causticDepth = smoothstep(0.02, 0.14, waterDepth) * (1.0 - smoothstep(0.25, 1.35, waterDepth));
+        float causticMask = causticDepth * max(L.y, 0.0) * sunStrength;
+        if (causticMask > 0.005) {
+          float caustics = causticPattern(vWorldPos.xz, vFlow, uTime);
+          vec3 causticTint = mix(vec3(0.12, 0.22, 0.15), uSunColor * 0.28, 0.55);
+          baseWater += causticTint * caustics * causticMask;
+        }
 
         // Schlick Fresnel sky reflection (reflects dawn/day/dusk/night sky seamlessly).
         float ndotv = clamp(dot(N, V), 0.0, 1.0);
@@ -380,13 +416,41 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float shoreBand = smoothstep(-0.04, 0.04, vDepth) * (1.0 - smoothstep(0.05, 0.30, vDepth));
         float foamNoise = valueNoise(vWorldPos.xz * 1.8 - vFlow * uTime * 0.6 + vec2(uTime * 0.12));
         float foam = shoreBand * smoothstep(0.42, 0.78, foamNoise) * (0.28 + 0.22 * clamp(flowSpeed, 0.0, 1.0));
+
+        // Subtle flow-aligned river rapids whitewater streaks where flowSpeed is elevated.
+        float rapidsMask = smoothstep(0.45, 0.95, flowSpeed) * smoothstep(0.02, 0.18, vDepth);
+        float rapidsFoam = 0.0;
+        if (rapidsMask > 0.004) {
+          vec2 flowDir = vFlow / max(flowSpeed, 0.0001);
+          vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
+          float along = dot(vWorldPos.xz, flowDir);
+          float across = dot(vWorldPos.xz, flowPerp);
+
+          float rPhase0 = fract(uTime * 0.32);
+          float rPhase1 = fract(uTime * 0.32 + 0.5);
+          float rBlend = abs(rPhase0 * 2.0 - 1.0);
+          float adv = flowSpeed * 5.2;
+
+          vec2 rp0 = vec2(along * 0.42 - adv * rPhase0, across * 2.2);
+          vec2 rp1 = vec2(along * 0.42 - adv * rPhase1 + 9.4, across * 2.2 + 4.7);
+          float streakA = mix(valueNoise(rp0), valueNoise(rp1), rBlend);
+
+          vec2 rq0 = vec2(along * 0.78 - adv * rPhase0 * 1.25 + 3.2, across * 3.8);
+          vec2 rq1 = vec2(along * 0.78 - adv * rPhase1 * 1.25 + 12.6, across * 3.8 + 7.1);
+          float streakB = mix(valueNoise(rq0), valueNoise(rq1), rBlend);
+
+          float streak = smoothstep(0.54, 0.86, streakA * 0.6 + streakB * 0.4);
+          rapidsFoam = rapidsMask * streak * 0.52;
+        }
+
+        float totalFoam = clamp(foam + rapidsFoam, 0.0, 0.88);
         vec3 foamColor = mix(uSkyHorizonColor, vec3(0.88, 0.90, 0.86) * ambientScale, 0.65);
-        surfaceColor = mix(surfaceColor, foamColor, foam);
+        surfaceColor = mix(surfaceColor, foamColor, totalFoam);
 
         // Smooth shoreline alpha feathering + deeper opacity inland.
         float shoreAlpha = smoothstep(-0.08, 0.24, vDepth);
         float depthAlpha = mix(0.38, 0.93, smoothstep(0.0, 2.0, waterDepth));
-        float alpha = clamp(shoreAlpha * depthAlpha + foam * 0.25, 0.0, 0.96);
+        float alpha = clamp(shoreAlpha * depthAlpha + totalFoam * 0.25, 0.0, 0.96);
 
         // Exponential distance fog matching scene.fog (FogExp2).
         float dist = max(0.0, vFogDepth);

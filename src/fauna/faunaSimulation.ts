@@ -79,17 +79,26 @@ export class FaunaSimulation {
 
   private readonly slotSpeciesIdx = new Int16Array(POOL_CAPACITY);
   private readonly slotAlertTimer = new Float32Array(POOL_CAPACITY);
+  private readonly slotDefenseTimer = new Float32Array(POOL_CAPACITY);
+  private readonly slotDefenseCooldown = new Float32Array(POOL_CAPACITY);
+  private readonly slotDeterredTargetId = new Int16Array(POOL_CAPACITY);
+  private readonly slotDeterredTimer = new Float32Array(POOL_CAPACITY);
+  private readonly slotStalking = new Uint8Array(POOL_CAPACITY);
+  private readonly slotThermalPhase = new Float32Array(POOL_CAPACITY);
+  private readonly slotThermalDir = new Int8Array(POOL_CAPACITY);
+  private readonly slotThermalIndex = new Int8Array(POOL_CAPACITY);
   private readonly speciesLivingCounts: Int32Array;
   private readonly speciesActiveCounts: Int32Array;
   private readonly speciesMigrationCooldown: Float32Array;
   private readonly speciesTargetCounts: Int32Array;
   private readonly herdHomes = new Map<number, { x: number; z: number }>();
 
-  // Precomputed shoreline drinking spots, lake air spots, and dry roosting ridges.
+  // Precomputed shoreline drinking spots, lake air spots, dry roosting ridges, and thermal updrafts.
   private readonly waterSpots: WaterSpot[] = [];
   private readonly flightWaterSpots: FlightSpot[] = [];
   private readonly roostSpots: FlightSpot[] = [];
   private readonly edgePassSpots: FlightSpot[] = [];
+  private readonly thermalSpots: FlightSpot[] = [];
 
   private readonly lakeX: number;
   private readonly lakeZ: number;
@@ -154,6 +163,8 @@ export class FaunaSimulation {
       this.freeStack[i] = POOL_CAPACITY - 1 - i;
       this.activePos[i] = -1;
       this.slotSpeciesIdx[i] = -1;
+      this.slotDeterredTargetId[i] = -1;
+      this.slotThermalDir[i] = 1;
     }
 
     this.precomputeNavigationSpots();
@@ -392,6 +403,14 @@ export class FaunaSimulation {
       this.activePos[i] = -1;
       this.slotSpeciesIdx[i] = -1;
       this.slotAlertTimer[i] = 0;
+      this.slotDefenseTimer[i] = 0;
+      this.slotDefenseCooldown[i] = 0;
+      this.slotDeterredTargetId[i] = -1;
+      this.slotDeterredTimer[i] = 0;
+      this.slotStalking[i] = 0;
+      this.slotThermalPhase[i] = 0;
+      this.slotThermalDir[i] = 1;
+      this.slotThermalIndex[i] = 0;
       this.freeStack[i] = POOL_CAPACITY - 1 - i;
     }
     this.freeCount = POOL_CAPACITY;
@@ -467,6 +486,18 @@ export class FaunaSimulation {
       if (this.slotAlertTimer[slotId] > 0) {
         this.slotAlertTimer[slotId] = Math.max(0, this.slotAlertTimer[slotId] - dt);
       }
+      if (this.slotDefenseTimer[slotId] > 0) {
+        this.slotDefenseTimer[slotId] = Math.max(0, this.slotDefenseTimer[slotId] - dt);
+      }
+      if (this.slotDefenseCooldown[slotId] > 0) {
+        this.slotDefenseCooldown[slotId] = Math.max(0, this.slotDefenseCooldown[slotId] - dt);
+      }
+      if (this.slotDeterredTimer[slotId] > 0) {
+        this.slotDeterredTimer[slotId] = Math.max(0, this.slotDeterredTimer[slotId] - dt);
+        if (this.slotDeterredTimer[slotId] === 0) {
+          this.slotDeterredTargetId[slotId] = -1;
+        }
+      }
 
       // Advance age and life stage transitions.
       record.ageSeconds += dt;
@@ -477,9 +508,18 @@ export class FaunaSimulation {
         continue;
       }
 
-      // Advance metabolic needs.
+      // Advance metabolic needs (stalking predators and standing defenders conserve energy).
+      const isDefending = record.state === 'flee' && this.slotDefenseTimer[slotId] > 0;
+      const isStalking = record.state === 'hunt' && this.slotStalking[slotId] === 1;
       const sleepMult = record.state === 'sleep' ? 0.35 : 1.0;
-      const runMult = record.state === 'flee' || record.state === 'hunt' ? 1.55 : 1.0;
+      const runMult =
+        isDefending
+          ? 1.0
+          : isStalking
+            ? 1.05
+            : record.state === 'flee' || record.state === 'hunt'
+              ? 1.55
+              : 1.0;
       const thirstMult = Math.max(0.65, env.thirstRateMultiplier);
       record.hunger = clamp01(record.hunger + species.hungerRatePerSec * sleepMult * runMult * dt);
       record.thirst = clamp01(
@@ -490,11 +530,15 @@ export class FaunaSimulation {
         record.energy = clamp01(record.energy + 0.045 * dt);
       } else {
         const energyMult =
-          record.state === 'flee' || record.state === 'hunt'
-            ? 2.2
-            : record.state === 'graze' || record.state === 'drink'
-              ? 0.5
-              : 1.0;
+          isDefending
+            ? 0.7
+            : isStalking
+              ? 0.85
+              : record.state === 'flee' || record.state === 'hunt'
+                ? 2.2
+                : record.state === 'graze' || record.state === 'drink'
+                  ? 0.5
+                  : 1.0;
         record.energy = clamp01(record.energy - species.energyDrainPerSec * energyMult * dt);
       }
 
@@ -575,7 +619,16 @@ export class FaunaSimulation {
       ) {
         const threat = this.findNearestPredator(record, species, sightScale);
         if (threat !== null) {
-          this.enterFlee(record, threat, species);
+          const threatDist = Math.hypot(threat.x - record.x, threat.z - record.z);
+          if (
+            isDefensiveHerbivore(record) &&
+            threatDist < 14 &&
+            this.slotDefenseCooldown[slotId] <= 0
+          ) {
+            this.enterDefensiveStand(record, threat);
+          } else {
+            this.enterFlee(record, threat, species);
+          }
           this.alertHerdMembers(record, threat);
         }
       }
@@ -631,8 +684,7 @@ export class FaunaSimulation {
   ): void {
     const isCarnivore = species.diet === 'carnivore';
     const isHerbivore = species.diet === 'herbivore';
-    const isSmallPackCarnivore =
-      species.id === 'compsognathus' || species.id === 'coelophysis';
+    const isPackCarnivore = isSmallPackCarnivore(species.id);
 
     // Flee state.
     if (record.state === 'flee') {
@@ -645,6 +697,33 @@ export class FaunaSimulation {
         const dx = record.x - threat.x;
         const dz = record.z - threat.z;
         const dist = Math.hypot(dx, dz);
+
+        // Large armored/giant adults hold ground briefly and face close predators.
+        if (isDefensiveHerbivore(record)) {
+          if (
+            this.slotDefenseTimer[record.id] <= 0 &&
+            this.slotDefenseCooldown[record.id] <= 0 &&
+            dist < 14
+          ) {
+            this.slotDefenseTimer[record.id] = this.rng.range(3.5, 6.0);
+            this.slotDefenseCooldown[record.id] = 14.0;
+            record.stateTimer = Math.max(record.stateTimer, 4.5);
+          }
+
+          if (this.slotDefenseTimer[record.id] > 0 && dist < 16) {
+            const faceHeading = Math.atan2(threat.x - record.x, threat.z - record.z);
+            const faceDiff = wrapAngle(faceHeading - record.heading);
+            const maxTurn = species.turnSpeedRadps * 1.25 * dt;
+            record.heading = wrapAngle(record.heading + clamp(faceDiff, -maxTurn, maxTurn));
+            record.vx = 0;
+            record.vz = 0;
+            record.bank = lerp(record.bank, 0, Math.min(1, dt * 5));
+            record.y = this.terrain.getHeightAt(record.x, record.z);
+            record.pitch = lerp(record.pitch, 0, Math.min(1, dt * 4));
+            return;
+          }
+        }
+
         if (dist > species.sightRangeM * 1.15 && record.stateTimer < 4) {
           safe = true;
         } else {
@@ -756,7 +835,7 @@ export class FaunaSimulation {
 
     // Graze state (herbivore browsing + small pack carnivore foraging/scavenging).
     if (record.state === 'graze') {
-      if (isSmallPackCarnivore) {
+      if (isPackCarnivore) {
         const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
         if (dist <= 2.2) {
           record.vx = 0;
@@ -827,7 +906,7 @@ export class FaunaSimulation {
     if (record.state === 'hunt') {
       const target = this.getAnimalById(record.targetAnimalId);
       if (target === undefined || record.stateTimer <= 0) {
-        if (isSmallPackCarnivore && allowHeavyQuery) {
+        if (isPackCarnivore && allowHeavyQuery) {
           this.enterForage(record, species);
         } else {
           this.enterWander(record, species);
@@ -842,6 +921,7 @@ export class FaunaSimulation {
 
       // Scavenge an already-dying carcass (non-violent).
       if (target.state === 'die') {
+        this.slotStalking[record.id] = 0;
         if (dist <= species.bodyRadiusM + targetRadius + 1.8) {
           record.hunger = 0;
           record.energy = clamp01(record.energy + 0.14);
@@ -864,6 +944,7 @@ export class FaunaSimulation {
 
       // Live pursuit takedown.
       if (dist <= species.bodyRadiusM + targetRadius + 1.45) {
+        this.slotStalking[record.id] = 0;
         this.transitionToDie(target, targetSpeciesIdx);
         record.hunger = 0;
         record.energy = clamp01(record.energy - 0.12);
@@ -875,17 +956,78 @@ export class FaunaSimulation {
 
       // Give prey a chance to outrun the predator cleanly.
       if (dist > species.sightRangeM * 1.35) {
+        this.slotStalking[record.id] = 0;
         this.enterWander(record, species);
         return;
       }
 
+      // Non-desperate predators break off against armored/giant adults holding a defensive stand.
+      if (
+        isDefensiveHerbivore(target) &&
+        dist < 14 &&
+        record.hunger < 0.78 &&
+        (this.slotDefenseTimer[target.id] > 0 ||
+          (target.state === 'flee' &&
+            target.targetAnimalId === record.id &&
+            Math.hypot(target.vx, target.vz) < 0.5))
+      ) {
+        this.slotStalking[record.id] = 0;
+        this.slotDeterredTargetId[record.id] = target.id;
+        this.slotDeterredTimer[record.id] = 18.0;
+        const altPrey = this.findNearestPrey(record, species, sightScale, target.id);
+        if (altPrey !== null) {
+          record.targetAnimalId = altPrey.id;
+          record.targetX = altPrey.x;
+          record.targetZ = altPrey.z;
+          record.stateTimer = this.rng.range(16, 26);
+        } else {
+          const invDist = 1 / Math.max(0.01, dist);
+          const backX = clamp(
+            record.x - (target.x - record.x) * invDist * 28,
+            -EDGE_LIMIT + 12,
+            EDGE_LIMIT - 12,
+          );
+          const backZ = clamp(
+            record.z - (target.z - record.z) * invDist * 28,
+            -EDGE_LIMIT + 12,
+            EDGE_LIMIT - 12,
+          );
+          this.enterWander(record, species);
+          record.targetX = backX;
+          record.targetZ = backZ;
+          record.stateTimer = this.rng.range(6, 11);
+        }
+        return;
+      }
+
+      // Stalk-to-sprint ambush pacing and clamped predictive intercept for major predators.
+      const isAmbush = isAmbushPredator(species.id);
+      const preyFleeingMe = target.state === 'flee' && target.targetAnimalId === record.id;
+      const stalking = isAmbush && dist > 22 && !preyFleeingMe;
+      this.slotStalking[record.id] = stalking ? 1 : 0;
+
       const chaseSpeed =
-        species.runSpeedMps * rainSlow * (record.energy < 0.16 ? 0.72 : 1.0);
+        (stalking ? species.walkSpeedMps * 1.15 : species.runSpeedMps) *
+        rainSlow *
+        (record.energy < 0.16 ? 0.72 : 1.0);
+
+      let aimX = target.x;
+      let aimZ = target.z;
+      if (isAmbush) {
+        const preySpeed = Math.hypot(target.vx, target.vz);
+        if (preySpeed > 0.35) {
+          const closingSpeed = Math.max(species.walkSpeedMps, chaseSpeed);
+          const leadTime = Math.min(1.8, dist / Math.max(1.0, closingSpeed));
+          aimX = clamp(target.x + target.vx * leadTime, -EDGE_LIMIT + 4, EDGE_LIMIT - 4);
+          aimZ = clamp(target.z + target.vz * leadTime, -EDGE_LIMIT + 4, EDGE_LIMIT - 4);
+        }
+      }
+
       this.moveTerrestrialToward(
         record,
         species,
-        target.x,
-        target.z,
+        aimX,
+        aimZ,
         chaseSpeed,
         dt,
         env.waterLevel,
@@ -940,7 +1082,7 @@ export class FaunaSimulation {
           return;
         }
         // Small pack carnivore foraging fallback (compsognathus, coelophysis) so packs stay balanced when prey is scarce.
-        if (isSmallPackCarnivore) {
+        if (isPackCarnivore) {
           this.enterForage(record, species);
           return;
         }
@@ -1159,9 +1301,39 @@ export class FaunaSimulation {
       this.pickFlightWanderTarget(record, env.waterLevel);
     }
 
-    const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
-    if (dist < 14) {
-      this.pickFlightWanderTarget(record, env.waterLevel);
+    // Circle gentle thermal updrafts with smooth climb/glide altitude waves.
+    if (this.thermalSpots.length > 0) {
+      this.slotThermalPhase[record.id] =
+        (this.slotThermalPhase[record.id] + dt * 0.42) % (Math.PI * 2);
+      const tIdx =
+        ((this.slotThermalIndex[record.id] % this.thermalSpots.length) +
+          this.thermalSpots.length) %
+        this.thermalSpots.length;
+      const thermal = this.thermalSpots[tIdx];
+      const ang = Math.atan2(record.x - thermal.x, record.z - thermal.z);
+      const dir = this.slotThermalDir[record.id] >= 0 ? 1 : -1;
+      const nextAng = ang + dir * 0.72;
+      const orbitRadius = 26 + (record.id % 4) * 5;
+      const tx = clamp(
+        thermal.x + Math.sin(nextAng) * orbitRadius,
+        -EDGE_LIMIT + 18,
+        EDGE_LIMIT - 18,
+      );
+      const tz = clamp(
+        thermal.z + Math.cos(nextAng) * orbitRadius,
+        -EDGE_LIMIT + 18,
+        EDGE_LIMIT - 18,
+      );
+      const base = Math.max(this.terrain.getHeightAt(tx, tz), env.waterLevel);
+      const wave = Math.sin(this.slotThermalPhase[record.id]);
+      record.targetX = tx;
+      record.targetZ = tz;
+      record.targetY = base + 21 + wave * 7.5;
+    } else {
+      const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+      if (dist < 14) {
+        this.pickFlightWanderTarget(record, env.waterLevel);
+      }
     }
 
     this.moveFlyingToward(
@@ -1197,11 +1369,31 @@ export class FaunaSimulation {
       dz = Math.cos(record.heading);
     }
 
-    // Soft separation from other terrestrial animals to prevent overlapping piles.
+    // Single zero-allocation pass for separation, boid herd alignment/cohesion, pack coordination, and juvenile protection.
     let sepX = 0;
     let sepZ = 0;
+    let alignX = 0;
+    let alignZ = 0;
+    let cohX = 0;
+    let cohZ = 0;
+    let mateCount = 0;
+    let nearestAdultX = 0;
+    let nearestAdultZ = 0;
+    let nearestAdultDistSq = 85 * 85;
+    let foundAdult = false;
+
     const sepRadius = Math.max(2.8, species.bodyRadiusM * 2.4);
     const sepRadiusSq = sepRadius * sepRadius;
+    const isPackSpecies = isSmallPackCarnivore(species.id);
+    const useBoids =
+      (species.socialMode === 'herd' || isPackSpecies) &&
+      (record.state === 'wander' ||
+        record.state === 'flee' ||
+        (isPackSpecies && record.state === 'graze'));
+    const boidRadiusSq = isPackSpecies ? 36 * 36 : 42 * 42;
+    const protectJuvenile =
+      record.ageStage === 'juvenile' &&
+      (record.state === 'wander' || record.state === 'flee');
 
     for (let i = 0; i < this.activeCount; i += 1) {
       const otherId = this.activeIndices[i];
@@ -1225,6 +1417,33 @@ export class FaunaSimulation {
         sepX += (ox / d) * weight;
         sepZ += (oz / d) * weight;
       }
+
+      if (other.speciesId === record.speciesId) {
+        if (
+          useBoids &&
+          dSq < boidRadiusSq &&
+          (other.herdId === record.herdId || isPackSpecies)
+        ) {
+          if (other.state !== 'sleep') {
+            alignX += Math.sin(other.heading);
+            alignZ += Math.cos(other.heading);
+          }
+          cohX += other.x;
+          cohZ += other.z;
+          mateCount += 1;
+        }
+
+        if (protectJuvenile && other.ageStage === 'adult') {
+          // Slightly prefer same-herd adults when choosing a protector.
+          const biasSq = other.herdId === record.herdId ? dSq * 0.72 : dSq;
+          if (biasSq < nearestAdultDistSq) {
+            nearestAdultDistSq = biasSq;
+            nearestAdultX = other.x;
+            nearestAdultZ = other.z;
+            foundAdult = true;
+          }
+        }
+      }
     }
 
     // Inward pull if approaching playable valley edges.
@@ -1232,6 +1451,47 @@ export class FaunaSimulation {
       const toCenterLen = Math.hypot(record.x, record.z) || 1;
       dx += (-record.x / toCenterLen) * 1.4;
       dz += (-record.z / toCenterLen) * 1.4;
+    }
+
+    if (mateCount > 0) {
+      const alignLen = Math.hypot(alignX, alignZ);
+      const aX = alignLen > 0.01 ? alignX / alignLen : 0;
+      const aZ = alignLen > 0.01 ? alignZ / alignLen : 0;
+
+      const avgX = cohX / mateCount - record.x;
+      const avgZ = cohZ / mateCount - record.z;
+      const cohDist = Math.hypot(avgX, avgZ);
+      const cohMinDist = isPackSpecies ? 5.5 : 10.0;
+      let cX = 0;
+      let cZ = 0;
+      if (cohDist > cohMinDist) {
+        const cohFactor = Math.min(1, (cohDist - cohMinDist) / 14);
+        cX = (avgX / cohDist) * cohFactor;
+        cZ = (avgZ / cohDist) * cohFactor;
+      }
+
+      if (record.state === 'wander') {
+        dx += aX * (isPackSpecies ? 0.48 : 0.55) + cX * (isPackSpecies ? 0.52 : 0.35);
+        dz += aZ * (isPackSpecies ? 0.48 : 0.55) + cZ * (isPackSpecies ? 0.52 : 0.35);
+      } else if (record.state === 'flee') {
+        dx += aX * 0.42 + cX * 0.25;
+        dz += aZ * 0.42 + cZ * 0.25;
+      } else {
+        // Coordinated pack foraging movement.
+        dx += aX * 0.24 + cX * 0.38;
+        dz += aZ * 0.24 + cZ * 0.38;
+      }
+    }
+
+    if (foundAdult) {
+      const ax = nearestAdultX - record.x;
+      const az = nearestAdultZ - record.z;
+      const aDist = Math.hypot(ax, az);
+      if (aDist > 6.0) {
+        const pull = (record.state === 'flee' ? 0.85 : 1.15) * Math.min(1, (aDist - 6.0) / 12);
+        dx += (ax / aDist) * pull;
+        dz += (az / aDist) * pull;
+      }
     }
 
     dx += sepX * 0.9;
@@ -1245,46 +1505,75 @@ export class FaunaSimulation {
 
     const stepDist = speed * dt;
     const lookAhead = Math.max(stepDist, Math.min(3.5, species.bodyRadiusM * 1.15));
-    let moved = false;
+    let hasWalkableDirection = false;
     let chosenHeading = desiredHeading;
-    let nextX = record.x;
-    let nextZ = record.z;
 
     for (let k = 0; k < STEER_OFFSETS.length; k += 1) {
       const testHeading = desiredHeading + STEER_OFFSETS[k];
       const sinH = Math.sin(testHeading);
       const cosH = Math.cos(testHeading);
-      const candX = clamp(record.x + sinH * stepDist, -EDGE_LIMIT, EDGE_LIMIT);
-      const candZ = clamp(record.z + cosH * stepDist, -EDGE_LIMIT, EDGE_LIMIT);
-      const probeX = clamp(record.x + sinH * lookAhead, -EDGE_LIMIT, EDGE_LIMIT);
-      const probeZ = clamp(record.z + cosH * lookAhead, -EDGE_LIMIT, EDGE_LIMIT);
+      const candX = record.x + sinH * stepDist;
+      const candZ = record.z + cosH * stepDist;
+      const probeX = record.x + sinH * lookAhead;
+      const probeZ = record.z + cosH * lookAhead;
 
       if (
         this.isTerrestrialWalkable(candX, candZ, species, waterLevel, maxWaterAllowed) &&
         (k >= 6 || this.isTerrestrialWalkable(probeX, probeZ, species, waterLevel, maxWaterAllowed))
       ) {
         chosenHeading = testHeading;
-        nextX = candX;
-        nextZ = candZ;
-        moved = true;
+        hasWalkableDirection = true;
         break;
       }
     }
 
-    // Smoothly turn toward chosen heading.
+    // Smoothly turn toward chosen heading and advance along actual heading (no crab-walking).
     const angleDiff = wrapAngle(chosenHeading - record.heading);
     const maxTurn = species.turnSpeedRadps * dt;
     const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
     record.heading = wrapAngle(record.heading + appliedTurn);
-    record.bank = lerp(record.bank, clamp(-appliedTurn / Math.max(0.01, dt) * 0.08, -0.18, 0.18), Math.min(1, dt * 6));
+    record.bank = lerp(
+      record.bank,
+      clamp((-appliedTurn / Math.max(0.01, dt)) * 0.08, -0.18, 0.18),
+      Math.min(1, dt * 6),
+    );
 
-    if (moved) {
+    if (hasWalkableDirection) {
+      const turnSpeedScale = Math.max(0.28, Math.cos(angleDiff));
+      const forwardStep = stepDist * turnSpeedScale;
+      const moveSin = Math.sin(record.heading);
+      const moveCos = Math.cos(record.heading);
       const oldX = record.x;
       const oldZ = record.z;
-      record.x = nextX;
-      record.z = nextZ;
-      record.vx = (record.x - oldX) / Math.max(0.001, dt);
-      record.vz = (record.z - oldZ) / Math.max(0.001, dt);
+      const actualX = oldX + moveSin * forwardStep;
+      const actualZ = oldZ + moveCos * forwardStep;
+
+      if (this.isTerrestrialWalkable(actualX, actualZ, species, waterLevel, maxWaterAllowed)) {
+        record.x = actualX;
+        record.z = actualZ;
+        record.vx = (record.x - oldX) / Math.max(0.001, dt);
+        record.vz = (record.z - oldZ) / Math.max(0.001, dt);
+      } else {
+        const shortStep = forwardStep * 0.4;
+        const shortX = oldX + moveSin * shortStep;
+        const shortZ = oldZ + moveCos * shortStep;
+        if (this.isTerrestrialWalkable(shortX, shortZ, species, waterLevel, maxWaterAllowed)) {
+          record.x = shortX;
+          record.z = shortZ;
+          record.vx = (record.x - oldX) / Math.max(0.001, dt);
+          record.vz = (record.z - oldZ) / Math.max(0.001, dt);
+        } else {
+          // Pivot briskly in place while turning away from shoreline/trunk/edge obstacles.
+          const extraTurn = clamp(
+            wrapAngle(chosenHeading - record.heading),
+            -maxTurn * 0.35,
+            maxTurn * 0.35,
+          );
+          record.heading = wrapAngle(record.heading + extraTurn);
+          record.vx = 0;
+          record.vz = 0;
+        }
+      }
     } else {
       // Gentle escape nudge toward valley center if boxed in.
       const toCenterLen = Math.hypot(record.x, record.z) || 1;
@@ -1326,9 +1615,11 @@ export class FaunaSimulation {
     let dx = targetX - record.x;
     let dz = targetZ - record.z;
 
-    // Gentle flock cohesion and separation with nearby pterosaurs.
+    // Gentle flock cohesion, heading alignment, and separation with nearby pterosaurs.
     let cohX = 0;
     let cohZ = 0;
+    let alignX = 0;
+    let alignZ = 0;
     let cohCount = 0;
     let sepX = 0;
     let sepZ = 0;
@@ -1350,13 +1641,22 @@ export class FaunaSimulation {
       } else if (d < 52 && other.herdId === record.herdId) {
         cohX += other.x;
         cohZ += other.z;
+        if (other.state !== 'sleep') {
+          alignX += Math.sin(other.heading);
+          alignZ += Math.cos(other.heading);
+        }
         cohCount += 1;
       }
     }
 
     if (cohCount > 0 && record.state === 'wander') {
-      dx += (cohX / cohCount - record.x) * 0.28;
-      dz += (cohZ / cohCount - record.z) * 0.28;
+      dx += (cohX / cohCount - record.x) * 0.22;
+      dz += (cohZ / cohCount - record.z) * 0.22;
+      const alignLen = Math.hypot(alignX, alignZ);
+      if (alignLen > 0.01) {
+        dx += (alignX / alignLen) * 6.0;
+        dz += (alignZ / alignLen) * 6.0;
+      }
     }
     dx += sepX * 14;
     dz += sepZ * 14;
@@ -1370,12 +1670,15 @@ export class FaunaSimulation {
     const turnRate = appliedTurn / Math.max(0.001, dt);
     record.bank = lerp(record.bank, clamp(-turnRate * 0.42, -0.58, 0.58), Math.min(1, dt * 4));
 
+    // Slightly slower during thermal climbs and slightly faster while gliding downhill.
+    const climbDelta = targetY - record.y;
+    const airSpeed = speed * clamp(1 - climbDelta * 0.016, 0.86, 1.18);
     const sinH = Math.sin(record.heading);
     const cosH = Math.cos(record.heading);
-    record.x = clamp(record.x + sinH * speed * dt, -EDGE_LIMIT, EDGE_LIMIT);
-    record.z = clamp(record.z + cosH * speed * dt, -EDGE_LIMIT, EDGE_LIMIT);
-    record.vx = sinH * speed;
-    record.vz = cosH * speed;
+    record.x = clamp(record.x + sinH * airSpeed * dt, -EDGE_LIMIT, EDGE_LIMIT);
+    record.z = clamp(record.z + cosH * airSpeed * dt, -EDGE_LIMIT, EDGE_LIMIT);
+    record.vx = sinH * airSpeed;
+    record.vz = cosH * airSpeed;
 
     const groundOrWater = Math.max(this.terrain.getHeightAt(record.x, record.z), waterLevel);
     const minAlt = record.state === 'graze' || record.state === 'drink' ? groundOrWater + 1.3 : groundOrWater + 12;
@@ -1386,7 +1689,7 @@ export class FaunaSimulation {
     record.y = clamp(record.y, minAlt - 0.3, maxAlt + 4);
 
     const vy = (record.y - prevY) / Math.max(0.001, dt);
-    const desiredPitch = clamp(-Math.atan2(vy, Math.max(1, speed)), -0.42, 0.42);
+    const desiredPitch = clamp(-Math.atan2(vy, Math.max(1, airSpeed)), -0.42, 0.42);
     record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 4));
   }
 
@@ -1475,14 +1778,17 @@ export class FaunaSimulation {
     record: FaunaRecord,
     species: FaunaSpeciesConfig,
     sightScale: number,
+    excludeId = -1,
   ): FaunaRecord | null {
     const range = Math.max(species.sightRangeM * sightScale, species.hearingRangeM);
+    const deterredId =
+      this.slotDeterredTimer[record.id] > 0 ? this.slotDeterredTargetId[record.id] : -1;
     let best: FaunaRecord | null = null;
     let bestScore = Infinity;
 
     for (let i = 0; i < this.activeCount; i += 1) {
       const otherId = this.activeIndices[i];
-      if (otherId === record.id) {
+      if (otherId === record.id || otherId === excludeId || otherId === deterredId) {
         continue;
       }
       const other = this.pool[otherId];
@@ -1498,9 +1804,15 @@ export class FaunaSimulation {
       if (dist > range) {
         continue;
       }
-      // Slightly prefer wounded, sleeping, or juvenile prey.
+      // Slightly prefer wounded, sleeping, or juvenile prey; mildly avoid healthy armored adults.
       const vulnBias =
-        other.ageStage === 'juvenile' ? 0.8 : other.state === 'sleep' ? 0.85 : 1.0;
+        other.ageStage === 'juvenile'
+          ? 0.8
+          : other.state === 'sleep'
+            ? 0.85
+            : isDefensiveHerbivore(other)
+              ? 1.25
+              : 1.0;
       const score = dist * vulnBias;
       if (score < bestScore) {
         bestScore = score;
@@ -1639,6 +1951,22 @@ export class FaunaSimulation {
     return this.rng.pick(this.roostSpots);
   }
 
+  private enterDefensiveStand(record: FaunaRecord, threat: FaunaRecord): void {
+    record.state = 'flee';
+    record.targetAnimalId = threat.id;
+    record.targetX = threat.x;
+    record.targetZ = threat.z;
+    record.stateTimer = this.rng.range(4.5, 7.5);
+    record.targetPlantId = -1;
+    record.vx = 0;
+    record.vz = 0;
+    this.slotDefenseTimer[record.id] = this.rng.range(3.5, 6.0);
+    this.slotDefenseCooldown[record.id] = 14.0;
+    this.slotAlertTimer[record.id] = 6.0;
+    this.slotStalking[record.id] = 0;
+    this.fleesTriggered += 1;
+  }
+
   private enterFlee(
     record: FaunaRecord,
     threat: FaunaRecord,
@@ -1654,6 +1982,8 @@ export class FaunaSimulation {
     record.stateTimer = this.rng.range(6.5, 11.5);
     record.targetPlantId = -1;
     this.slotAlertTimer[record.id] = 6.0;
+    this.slotDefenseTimer[record.id] = 0;
+    this.slotStalking[record.id] = 0;
     this.fleesTriggered += 1;
 
     // Slight adrenaline boost if herd-bound.
@@ -1688,6 +2018,8 @@ export class FaunaSimulation {
     record.state = 'flee';
     record.targetAnimalId = -1;
     record.targetPlantId = -1;
+    this.slotDefenseTimer[record.id] = 0;
+    this.slotStalking[record.id] = 0;
     record.targetX = clamp(record.x + dirX * 56, -EDGE_LIMIT, EDGE_LIMIT);
     record.targetZ = clamp(record.z + dirZ * 56, -EDGE_LIMIT, EDGE_LIMIT);
     if (species.locomotion === 'flying') {
@@ -1721,8 +2053,17 @@ export class FaunaSimulation {
         (other.x - source.x) * (other.x - source.x) +
         (other.z - source.z) * (other.z - source.z);
       if (distSq <= 32 * 32) {
-        const otherSpec = this.speciesList[this.slotSpeciesIdx[otherId]];
-        this.enterFlee(other, threat, otherSpec);
+        const threatDist = Math.hypot(threat.x - other.x, threat.z - other.z);
+        if (
+          isDefensiveHerbivore(other) &&
+          threatDist < 14 &&
+          this.slotDefenseCooldown[otherId] <= 0
+        ) {
+          this.enterDefensiveStand(other, threat);
+        } else {
+          const otherSpec = this.speciesList[this.slotSpeciesIdx[otherId]];
+          this.enterFlee(other, threat, otherSpec);
+        }
       }
     }
   }
@@ -1732,6 +2073,8 @@ export class FaunaSimulation {
     record.targetAnimalId = -1;
     record.targetPlantId = -1;
     record.stateTimer = this.rng.range(3.5, 8.5);
+    this.slotDefenseTimer[record.id] = 0;
+    this.slotStalking[record.id] = 0;
     if (species.locomotion === 'flying') {
       this.pickFlightWanderTarget(record, this.terrain.getEffectiveWaterLevel());
     }
@@ -1741,13 +2084,54 @@ export class FaunaSimulation {
     record.state = 'sleep';
     record.targetAnimalId = -1;
     record.targetPlantId = -1;
+    this.slotDefenseTimer[record.id] = 0;
+    this.slotStalking[record.id] = 0;
     record.stateTimer = isNight ? this.rng.range(16, 30) : this.rng.range(10, 20);
   }
 
   private enterForage(record: FaunaRecord, species: FaunaSpeciesConfig): void {
-    const plant = this.findPreferredPlant(record, species);
+    this.slotStalking[record.id] = 0;
     record.state = 'graze';
     record.targetPlantId = -1;
+
+    // Coordinate foraging with a nearby packmate when available.
+    if (isSmallPackCarnivore(species.id)) {
+      let bestDistSq = 42 * 42;
+      let packTargetX = 0;
+      let packTargetZ = 0;
+      let foundPackmate = false;
+      for (let i = 0; i < this.activeCount; i += 1) {
+        const otherId = this.activeIndices[i];
+        if (otherId === record.id) {
+          continue;
+        }
+        const other = this.pool[otherId];
+        if (
+          !other.active ||
+          other.state !== 'graze' ||
+          other.speciesId !== record.speciesId
+        ) {
+          continue;
+        }
+        const dx = other.x - record.x;
+        const dz = other.z - record.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          packTargetX = other.targetX;
+          packTargetZ = other.targetZ;
+          foundPackmate = true;
+        }
+      }
+      if (foundPackmate) {
+        record.targetX = clamp(packTargetX + this.rng.range(-5.5, 5.5), -EDGE_LIMIT, EDGE_LIMIT);
+        record.targetZ = clamp(packTargetZ + this.rng.range(-5.5, 5.5), -EDGE_LIMIT, EDGE_LIMIT);
+        record.stateTimer = this.rng.range(1.8, 3.2);
+        return;
+      }
+    }
+
+    const plant = this.findPreferredPlant(record, species);
     if (plant !== null) {
       record.targetX = plant.x + this.rng.range(-2.5, 2.5);
       record.targetZ = plant.z + this.rng.range(-2.5, 2.5);
@@ -1822,6 +2206,27 @@ export class FaunaSimulation {
   }
 
   private pickFlightWanderTarget(record: FaunaRecord, waterLevel: number): void {
+    if (this.thermalSpots.length > 0) {
+      const currentIdx = this.slotThermalIndex[record.id];
+      const step = this.thermalSpots.length > 1 ? Math.floor(this.rng.range(1, this.thermalSpots.length)) : 0;
+      const nextIdx = (currentIdx + step) % this.thermalSpots.length;
+      this.slotThermalIndex[record.id] = nextIdx;
+      if (this.rng.chance(0.35)) {
+        this.slotThermalDir[record.id] = this.slotThermalDir[record.id] >= 0 ? -1 : 1;
+      }
+      const thermal = this.thermalSpots[nextIdx];
+      const ang = this.rng.range(0, Math.PI * 2);
+      const orbitRadius = 26 + (record.id % 4) * 5;
+      const tx = clamp(thermal.x + Math.sin(ang) * orbitRadius, -EDGE_LIMIT + 18, EDGE_LIMIT - 18);
+      const tz = clamp(thermal.z + Math.cos(ang) * orbitRadius, -EDGE_LIMIT + 18, EDGE_LIMIT - 18);
+      const base = Math.max(this.terrain.getHeightAt(tx, tz), waterLevel);
+      record.targetX = tx;
+      record.targetZ = tz;
+      record.targetY = base + 21 + Math.sin(this.slotThermalPhase[record.id]) * 7.5;
+      record.stateTimer = this.rng.range(12, 24);
+      return;
+    }
+
     const angle = this.rng.range(0, Math.PI * 2);
     const radius = this.rng.range(24, Math.max(70, this.lakeRadius * 2.5));
     const tx = clamp(this.lakeX + Math.cos(angle) * radius, -EDGE_LIMIT + 18, EDGE_LIMIT - 18);
@@ -1913,6 +2318,11 @@ export class FaunaSimulation {
     record.vz = 0;
     record.targetAnimalId = -1;
     record.targetPlantId = -1;
+    this.slotDefenseTimer[record.id] = 0;
+    this.slotDefenseCooldown[record.id] = 0;
+    this.slotDeterredTargetId[record.id] = -1;
+    this.slotDeterredTimer[record.id] = 0;
+    this.slotStalking[record.id] = 0;
     if (speciesIdx >= 0) {
       this.speciesLivingCounts[speciesIdx] = Math.max(
         0,
@@ -2077,6 +2487,26 @@ export class FaunaSimulation {
     if (this.edgePassSpots.length === 0) {
       this.edgePassSpots.push({ x: -180, z: -160, groundY: this.terrain.getHeightAt(-180, -160) });
       this.edgePassSpots.push({ x: 180, z: -160, groundY: this.terrain.getHeightAt(180, -160) });
+    }
+
+    // 5. Gentle thermal updraft centers over sun-warmed lake rims and valley ridges.
+    const thermalCount = 7;
+    for (let i = 0; i < thermalCount; i += 1) {
+      const angle = (i / thermalCount) * Math.PI * 2 + 0.3;
+      const dist = i % 2 === 0 ? Math.max(46, this.lakeRadius * 1.45) : Math.max(88, this.lakeRadius * 2.2);
+      const tx = clamp(this.lakeX + Math.cos(angle) * dist, -EDGE_LIMIT + 44, EDGE_LIMIT - 44);
+      const tz = clamp(this.lakeZ + Math.sin(angle) * dist, -EDGE_LIMIT + 44, EDGE_LIMIT - 44);
+      if (Math.hypot(tx - this.volcanoX, tz - this.volcanoZ) < 42) {
+        continue;
+      }
+      this.thermalSpots.push({ x: tx, z: tz, groundY: this.terrain.getHeightAt(tx, tz) });
+    }
+    if (this.thermalSpots.length === 0) {
+      this.thermalSpots.push({
+        x: this.lakeX,
+        z: this.lakeZ,
+        groundY: Math.max(waterLevel, this.terrain.getHeightAt(this.lakeX, this.lakeZ)),
+      });
     }
   }
 
@@ -2302,6 +2732,17 @@ export class FaunaSimulation {
 
     this.slotSpeciesIdx[slotId] = speciesIdx;
     this.slotAlertTimer[slotId] = 0;
+    this.slotDefenseTimer[slotId] = 0;
+    this.slotDefenseCooldown[slotId] = 0;
+    this.slotDeterredTargetId[slotId] = -1;
+    this.slotDeterredTimer[slotId] = 0;
+    this.slotStalking[slotId] = 0;
+    this.slotThermalPhase[slotId] = this.rng.range(0, Math.PI * 2);
+    this.slotThermalDir[slotId] = this.rng.chance(0.5) ? 1 : -1;
+    this.slotThermalIndex[slotId] =
+      this.thermalSpots.length > 0
+        ? Math.floor(this.rng.range(0, this.thermalSpots.length))
+        : 0;
 
     const pos = this.activeCount;
     this.activeIndices[pos] = slotId;
@@ -2349,6 +2790,14 @@ export class FaunaSimulation {
     record.active = false;
     this.slotSpeciesIdx[slotId] = -1;
     this.slotAlertTimer[slotId] = 0;
+    this.slotDefenseTimer[slotId] = 0;
+    this.slotDefenseCooldown[slotId] = 0;
+    this.slotDeterredTargetId[slotId] = -1;
+    this.slotDeterredTimer[slotId] = 0;
+    this.slotStalking[slotId] = 0;
+    this.slotThermalPhase[slotId] = 0;
+    this.slotThermalDir[slotId] = 1;
+    this.slotThermalIndex[slotId] = 0;
 
     this.freeStack[this.freeCount] = slotId;
     this.freeCount += 1;
@@ -2415,4 +2864,31 @@ function wrapAngle(angle: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
+}
+
+function isAmbushPredator(speciesId: string): boolean {
+  return (
+    speciesId === 'allosaurus' ||
+    speciesId === 'tyrannosaurus' ||
+    speciesId === 'herrerasaurus' ||
+    speciesId === 'postosuchus'
+  );
+}
+
+function isSmallPackCarnivore(speciesId: string): boolean {
+  return speciesId === 'compsognathus' || speciesId === 'coelophysis';
+}
+
+function isDefensiveHerbivore(record: FaunaRecord): boolean {
+  if (record.health <= 0.65) {
+    return false;
+  }
+  const id = record.speciesId;
+  if (id === 'ankylosaurus' || id === 'triceratops' || id === 'stegosaurus') {
+    return record.ageStage !== 'juvenile';
+  }
+  if (id === 'brachiosaurus') {
+    return record.ageStage === 'adult';
+  }
+  return false;
 }
