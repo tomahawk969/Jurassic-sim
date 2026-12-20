@@ -4,6 +4,8 @@ A 3D web-based Mesozoic forest environment simulation focused on beauty, realism
 
 ## V4 forest light and understory
 
+When a browser cannot create a WebGL 2 context, it displays six labeled stills captured from the simulation. The gallery offers lake and forest views in each era. It is bundled into the offline HTML file.
+
 The opening view looks across the lake at about 07:06. Press `V` to descend to eye level, drag to look around, or use the First-Person camera control. Toggle **Debug** for the rendering statistics. Choose **Rain** and then **Clear** to see the ground and leaves dry over time.
 
 - Forest-floor detail is generated in 10 m tiles around the camera. Fern colonies favor sheltered banks. Cycads occur in Triassic and Jurassic scenes and flowering shrubs in Cretaceous scenes. These decorative instances, roots, fallen wood and leaf litter do not add food, collision obstacles or entries to population statistics.

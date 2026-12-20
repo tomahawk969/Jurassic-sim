@@ -1,3 +1,4 @@
+import { showForestPreview } from './ui/forestPreview';
 import { showModels } from './modelViewer';
 import './style.css';
 import * as THREE from 'three';
@@ -295,10 +296,14 @@ function bootstrap(): void {
   const qualityManager = new QualityManager();
   const adaptiveQuality = new AdaptiveQuality();
   const clock = new SimulationClock(1 / 30, SimulationClock.FOREST_START);
-  const rendererManager = new RendererManager(
-    canvasHost,
-    qualityManager.getConfig(),
-  );
+  let rendererManager: RendererManager;
+  try {
+    rendererManager = new RendererManager(canvasHost, qualityManager.getConfig());
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes('creating WebGL context')) throw error;
+    showForestPreview(appRoot, i18n);
+    return;
+  }
 
   const scene = new THREE.Scene();
   const fogColor = new THREE.Color(currentEra.atmosphere.fogColor);
@@ -1316,7 +1321,7 @@ if (location.hash === '#models') {
   showModels();
 } else {
   bootstrap();
-  if(localPreview) {
+  if (localPreview && !document.querySelector('.forest-plates')) {
     const back = document.createElement('button');
     back.id = 'to-models';
     back.textContent = 'ดูโมเดล 3D';

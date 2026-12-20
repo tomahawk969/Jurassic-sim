@@ -1,4 +1,9 @@
 {
+  "preview.caption": "Simulation stills",
+  "preview.lake": "Lake view",
+  "preview.forest": "Forest floor",
+  "preview.webgl": "WebGL 2 is unavailable. Explore the stills here or open this page in a WebGL 2 browser for the live simulation.",
+  "preview.retry": "Try again",
   "app.title": "Dinosaur Era Forest Simulator",
   "app.subtitle": "Mesozoic Forest Ecosystem Simulation",
   "era.label": "Era",
