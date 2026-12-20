@@ -74,6 +74,21 @@ To replace a species with another licensed model, follow these steps.
 3. Adjust `realWorldHeightM`, `yOffset`, `rotationYOffset`, and animation clip names (`idle`, `walk`, `run`, `eat`, `drink`, `attack`, `sleep`, `die`) to match your `.glb`.
 4. Reload or rebuild — the renderer loads enabled `.glb` models via `GLTFLoader` and automatically falls back to the procedural rig if a file fails to load.
 
+## Automatic quality and graphics recovery
+
+- **Automatic quality:** if the average frame rate stays below 24 FPS for 3 seconds (after a 4-second warm-up), quality drops one level (High → Medium → Low). It never raises quality by itself, waits 10 seconds between changes, and pauses while the simulation runs at 10x or 100x because graphics settings cannot fix that. The change is not saved, so the next visit starts from the detected level again. Choosing a level in the HUD turns automatic changes off for that session. Logic: `src/core/adaptiveQuality.ts`.
+- **Lost graphics context:** Three.js already restores the WebGL context. The app also shows a short notice when it is lost and restored, and lowers quality if it is lost twice within a minute.
+
+## Tests
+
+```bash
+npm test           # unit tests (vitest): adaptive quality, clock, seeded random, era data, locales
+npm run check      # model and forest checks in tools/
+npm run verify     # typecheck + tests + build + checks (the same steps CI runs)
+```
+
+The tests cannot run WebGL, so frame rate, visuals, touch controls, and memory use across era switches still need a manual check in a real browser.
+
 ## Performance Budgets
 
 Rendering uses instanced meshes, distance LOD, frustum culling, pooled simulation records, and strict DPR clamping (capped at `1.5` on mobile/coarse-pointer devices and `2.0` on desktop) to stay comfortably within target budgets even during active disasters:

@@ -230,5 +230,9 @@
   "infoCard.dispersal.both": "ลมและน้ำ",
   "infoCard.diet.herbivore": "กินพืช",
   "infoCard.diet.carnivore": "กินเนื้อ",
-  "infoCard.diet.piscivore": "กินปลา"
+  "infoCard.diet.piscivore": "กินปลา",
+  "toast.qualityLowered": "เฟรมเรตต่ำ จึงลดคุณภาพกราฟิกเป็น {level} โดยอัตโนมัติ",
+  "toast.contextLost": "กราฟิกหยุดชะงัก กำลังรอให้เบราว์เซอร์กู้คืน…",
+  "toast.contextRestored": "กู้คืนกราฟิกแล้ว",
+  "toast.contextLostRepeated": "กราฟิกหยุดชะงักซ้ำ จึงลดคุณภาพเป็น {level}"
 }

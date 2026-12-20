@@ -100,12 +100,18 @@ export class QualityManager {
     return QUALITY_PRESETS[this.level];
   }
 
-  setLevel(level: QualityLevel): void {
+  /**
+   * Changes the preset. Pass `persist: false` for automatic changes so a
+   * temporary slowdown does not become the saved choice.
+   */
+  setLevel(level: QualityLevel, options: { persist?: boolean } = {}): void {
     if (this.level === level) {
       return;
     }
     this.level = level;
-    saveStoredQuality(level);
+    if (options.persist !== false) {
+      saveStoredQuality(level);
+    }
     const config = this.getConfig();
     for (const listener of this.listeners) {
       listener(config);

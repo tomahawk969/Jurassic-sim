@@ -15,6 +15,9 @@ export class RendererManager {
   private height = 1;
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
+  private contextLost = false;
+  private readonly contextLostListeners = new Set<() => void>();
+  private readonly contextRestoredListeners = new Set<() => void>();
   private lastStats: RenderStats = {
     drawCalls: 0,
     triangles: 0,
@@ -52,6 +55,34 @@ export class RendererManager {
       this.resizeObserver.observe(this.container);
     }
     window.addEventListener('resize', this.handleWindowResize);
+    // Three.js already calls preventDefault() and rebuilds its own state.
+    // These listeners only tell the app so it can inform the user.
+    this.domElement.addEventListener(
+      'webglcontextlost',
+      this.handleContextLost,
+    );
+    this.domElement.addEventListener(
+      'webglcontextrestored',
+      this.handleContextRestored,
+    );
+  }
+
+  isContextLost(): boolean {
+    return this.contextLost;
+  }
+
+  onContextLost(cb: () => void): () => void {
+    this.contextLostListeners.add(cb);
+    return () => {
+      this.contextLostListeners.delete(cb);
+    };
+  }
+
+  onContextRestored(cb: () => void): () => void {
+    this.contextRestoredListeners.add(cb);
+    return () => {
+      this.contextRestoredListeners.delete(cb);
+    };
   }
 
   applyQuality(quality: QualityPresetConfig): void {
@@ -117,7 +148,7 @@ export class RendererManager {
   }
 
   render(scene: THREE.Scene, camera: THREE.Camera): void {
-    if (this.disposed) {
+    if (this.disposed || this.contextLost) {
       return;
     }
     this.renderer.render(scene, camera);
@@ -147,6 +178,16 @@ export class RendererManager {
     }
     this.disposed = true;
     window.removeEventListener('resize', this.handleWindowResize);
+    this.domElement.removeEventListener(
+      'webglcontextlost',
+      this.handleContextLost,
+    );
+    this.domElement.removeEventListener(
+      'webglcontextrestored',
+      this.handleContextRestored,
+    );
+    this.contextLostListeners.clear();
+    this.contextRestoredListeners.clear();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -159,5 +200,21 @@ export class RendererManager {
 
   private readonly handleWindowResize = (): void => {
     this.resize();
+  };
+
+  private readonly handleContextLost = (): void => {
+    this.contextLost = true;
+    for (const listener of this.contextLostListeners) {
+      listener();
+    }
+  };
+
+  private readonly handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.resize();
+    for (const listener of this.contextRestoredListeners) {
+      listener();
+    }
   };
 }

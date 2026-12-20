@@ -5,6 +5,7 @@ import { CameraManager } from './camera/cameraManager';
 import { ExplorationInput } from './camera/inputState';
 import { GameLoop } from './core/gameLoop';
 import { SoundscapeManager } from './core/audio';
+import { AdaptiveQuality } from './core/adaptiveQuality';
 import { QualityManager } from './core/quality';
 import { RendererManager } from './core/renderer';
 import { SimulationClock } from './core/time';
@@ -20,6 +21,7 @@ import type {
   FollowTargetPose,
   InfoCardData,
   PlantInfoCardData,
+  QualityLevel,
   QualityPresetConfig,
   SeasonState,
   WeatherState,
@@ -289,6 +291,7 @@ function bootstrap(): void {
   const i18n = new I18n();
   const soundscape = new SoundscapeManager();
   const qualityManager = new QualityManager();
+  const adaptiveQuality = new AdaptiveQuality();
   const clock = new SimulationClock(1 / 30);
   const rendererManager = new RendererManager(
     canvasHost,
@@ -778,6 +781,7 @@ function bootstrap(): void {
       floraAtmosphereScratch,
     );
     faunaRenderer.update(simTime, 0, cameraManager.camera, null);
+    adaptiveQuality.reset();
   };
 
   const regenerateWorld = (nextSeed: string): void => {
@@ -866,6 +870,8 @@ function bootstrap(): void {
         pushHudTelemetry();
       },
       onSelectQuality: (level) => {
+        // A manual choice always wins over automatic adjustment.
+        adaptiveQuality.disable();
         qualityManager.setLevel(level);
       },
       onSelectCameraMode: (mode) => {
@@ -1103,12 +1109,47 @@ function bootstrap(): void {
 
       rendererManager.render(scene, cameraManager.camera);
 
+      if (!rendererManager.isContextLost()) {
+        const lowered = adaptiveQuality.update(
+          realDeltaSeconds,
+          qualityManager.getLevel(),
+          clock.getTimeScale() <= 1,
+        );
+        if (lowered) {
+          lowerQualityAutomatically(lowered, 'toast.qualityLowered');
+        }
+      }
+
       const nowMs = performance.now();
       if (nowMs - lastHudSyncMs >= 100) {
         lastHudSyncMs = nowMs;
         pushHudTelemetry();
       }
     },
+  });
+
+  const lowerQualityAutomatically = (
+    level: QualityLevel,
+    toastKey: string,
+  ): void => {
+    qualityManager.setLevel(level, { persist: false });
+    hud.showToast(i18n.t(toastKey, { level: i18n.t(`quality.${level}`) }));
+  };
+
+  const unsubscribeContextLost = rendererManager.onContextLost(() => {
+    hud.showToast(i18n.t('toast.contextLost'));
+  });
+  const unsubscribeContextRestored = rendererManager.onContextRestored(() => {
+    const lowered = adaptiveQuality.registerContextLoss(
+      performance.now() / 1000,
+      qualityManager.getLevel(),
+    );
+    if (lowered) {
+      lowerQualityAutomatically(lowered, 'toast.contextLostRepeated');
+    } else {
+      hud.showToast(i18n.t('toast.contextRestored'));
+    }
+    adaptiveQuality.reset();
   });
 
   const unsubscribeQuality = qualityManager.onChange((nextQuality) => {
@@ -1225,6 +1266,8 @@ function bootstrap(): void {
     window.removeEventListener('keydown', handleKeyDown);
     unsubscribeMute();
     unsubscribeQuality();
+    unsubscribeContextLost();
+    unsubscribeContextRestored();
     unsubscribeCameraMode();
     tapUnsubscribe();
     gameLoop?.stop();

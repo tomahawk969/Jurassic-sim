@@ -230,5 +230,9 @@
   "infoCard.dispersal.both": "ລົມ ແລະ ນ້ຳ",
   "infoCard.diet.herbivore": "ກິນພືດ",
   "infoCard.diet.carnivore": "ກິນຊີ້ນ",
-  "infoCard.diet.piscivore": "ກິນປາ"
+  "infoCard.diet.piscivore": "ກິນປາ",
+  "toast.qualityLowered": "ອັດຕາເຟຣມຕ່ຳ ຈຶ່ງຫຼຸດຄຸນນະພາບກຣາຟິກເປັນ {level} ອັດຕະໂນມັດ",
+  "toast.contextLost": "ກຣາຟິກຢຸດຊະງັກ ກຳລັງລໍຖ້າໃຫ້ບຣາວເຊີກູ້ຄືນ…",
+  "toast.contextRestored": "ກູ້ຄືນກຣາຟິກແລ້ວ",
+  "toast.contextLostRepeated": "ກຣາຟິກຢຸດຊະງັກຊ້ຳ ຈຶ່ງຫຼຸດຄຸນນະພາບເປັນ {level}"
 }

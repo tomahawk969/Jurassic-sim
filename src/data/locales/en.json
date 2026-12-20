@@ -230,5 +230,9 @@
   "infoCard.dispersal.both": "Wind & Water",
   "infoCard.diet.herbivore": "Herbivore",
   "infoCard.diet.carnivore": "Carnivore",
-  "infoCard.diet.piscivore": "Piscivore"
+  "infoCard.diet.piscivore": "Piscivore",
+  "toast.qualityLowered": "Frame rate was low, so graphics quality was set to {level}.",
+  "toast.contextLost": "Graphics were interrupted. Waiting for the browser to restore them…",
+  "toast.contextRestored": "Graphics restored.",
+  "toast.contextLostRepeated": "Graphics were interrupted again, so quality was set to {level}."
 }
