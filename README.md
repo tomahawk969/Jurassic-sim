@@ -1,0 +1,95 @@
+# Dinosaur-Era Forest Simulation
+
+A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
+
+## Features (Phases 0–7 Complete)
+
+- **Three Switchable Mesozoic Eras:** Switch live between **Late Triassic** (`~228–201 Ma`, dry terracotta red-soil uplands with sharp monsoon rains), **Late Jurassic** (`~163–145 Ma`, humid misty conifer and fern forests), and **Late Cretaceous** (`~100–66 Ma`, sunlit coastal valleys with early flowering plants) via the header Era selector. Each switch plays a smooth fade-to-black veil, disposes all previous WebGL and simulation resources with zero leaks, and rebuilds the valley for the active era and seed while preserving weather mode, audio mute, random-disaster, and camera-shake settings.
+- **10 Era-Specific Flora Species & 5-Stage Lifecycle:** Fixed-timestep plant simulation (`seed` → `sapling` → `mature` → `old` → `dead`) with instanced 2-LOD wind-animated rendering and wind/water dispersal:
+  - **Late Triassic:** `early-conifer`, `cycad`, `ground-fern`, `horsetail`, `ginkgo`
+  - **Late Jurassic:** `araucaria`, `tree-fern`, `cycad`, `ginkgo`, `ground-fern`
+  - **Late Cretaceous:** `magnolia`, `flowering-shrub`, `araucaria`, `ground-fern`, `palm`
+- **15 Era-Specific Fauna Species & Autonomous AI:** Fixed-timestep ecosystem simulation with 8-state AI (`wander`, `graze`, `drink`, `hunt`, `flee`, `sleep`, `reproduce`, `die`), age stages (`juvenile`, `adult`, `elder`), herd/pack cohesion, territorial hunting, peaceful non-violent predation, and anti-extinction valley migration:
+  - **Late Triassic:** `plateosaurus`, `coelophysis`, `herrerasaurus`, `postosuchus` *(rauisuchian archosaur — not a dinosaur)*
+  - **Late Jurassic:** `brachiosaurus`, `diplodocus`, `stegosaurus`, `allosaurus`, `compsognathus`, `pterosaur` *(flying reptile — not a dinosaur)*
+  - **Late Cretaceous:** `tyrannosaurus`, `triceratops`, `edmontosaurus`, `ankylosaurus`, `parasaurolophus`
+- **Dynamic Sky, Seasons & 5 Weather States:** Full 24-hour diurnal sun and opposing moon arcs with dynamic exposure adjustment, twinkling starfield, era-shaped Wet/Dry annual seasons (varying lake/river water levels, soil moisture, growth rates, and foliage dryness), and `Auto` or manual weather across `Clear`, `Cloudy`, `Rain`, `Thunderstorm`, and `Fog` with 3D clouds, wind-tilted rain streaks, ripples, and lightning flashes.
+- **Natural Disasters & Forest Recovery:** Compact **Disasters** popover (with optional **Random Events** and **Camera Shake** toggles):
+  - **Volcanic Eruption:** Full eruption cycle with drifting instanced ash plume, falling ash, downhill molten lava channels, sky darkening, camera shake, scorching, and wildfire ignition.
+  - **Wildfire:** 50 × 50 cell wind- and dryness-driven spread (also triggered by dry lightning or lava). Rivers and the central lake act as hard **water firebreaks**, rain extinguishes active fires cleanly, charred terrain regenerates via pioneer seeding, and wildlife flees active fronts.
+  - **Chicxulub-Scale Meteor Impact *(Late Cretaceous only)*:** Blazing approach, impact flash, expanding 3D shockwave ring, darkened impact-winter sky, and aftermath **Reset World** banner.
+- **Procedural Web Audio Soundscape:** Synthesized entirely in real time with the Web Audio API (zero external audio files, zero 404s). Unlocks cleanly on the first user interaction and provides layered wind gusts, rain and thunder rumbles, stream/lake wash near water, humid forest insect ambience, distance-attenuated periodic calls per creature archetype, volcanic rumble, wildfire crackle, and meteor impact boom. Mute/unmute from the header button or `M` hotkey (persisted in `localStorage`).
+- **Interactive Species Info Cards:** Click or tap any living animal or plant in the 3D scene to inspect a glassmorphic Info Card with its localized name, italic scientific name, accurate taxonomic badge (`Dinosaur` / `Flying Reptile` / `Non-Dinosaur Reptile` / `Plant`), ecological traits (layer, dispersal, diet, size), live condition bars, and species description. Selecting a plant renders a subtle pulsing ground highlight ring; selecting an animal enters **Follow** mode with live telemetry sync. Press `Escape` or click empty sky/ground to close.
+- **Multilingual UI (EN / TH / LO):** Instant live switching between **English**, **Thai (`ไทย`)**, and **Lao (`ລາວ`)** with bundled offline Noto Sans fonts (`@fontsource/noto-sans`, `@fontsource/noto-sans-thai`, `@fontsource/noto-sans-lao`), zero hardcoded UI text, and generous line-height so Thai/Lao diacritics never clip.
+- **Seeded 500 × 500 m Valley & Triple Cameras:** Deterministic era-tinted terrain with cratered volcano, river, and central lake; smooth **Drone**, **First-Person**, and **Follow** cameras with trunk/cliff/water collision; screenshot export (`PNG`); hide/show UI mode; and responsive touch controls for mobile portrait and landscape screens.
+
+## Controls
+
+- **Desktop:**
+  - `WASD` / `Arrow Keys`: Move (Drone flight or First-Person walk)
+  - `Q` / `E`: Descend / Ascend (Drone mode)
+  - `Shift`: Boost / Run
+  - `Click + Drag` or `Double-Click` (pointer lock, `Esc` to release): Look around
+  - `Click` on animal: Enter Follow camera mode and open the live Animal Info Card
+  - `Click` on plant: Highlight the plant and open the Plant Info Card
+  - `Drag` / `Scroll` (Follow mode): Orbit and zoom around the followed creature
+  - `V`: Toggle Drone / First-Person camera mode (or exit Follow back to Drone)
+  - `M`: Mute / Unmute procedural Web Audio soundscape
+  - `H`: Hide / Show HUD
+  - `Space`: Pause / Resume simulation clock
+  - `Escape`: Close open Info Card or Disasters popover (or release pointer lock)
+- **Touch / Mobile:**
+  - Left virtual joystick: Move
+  - Right touch pad: Drag to look around
+  - `Up` / `Down` (Drone) or `Run` toggle (First-Person): Vertical flight / sprint
+  - `Tap` animal / plant: Open Info Card (and enter Follow mode for animals)
+  - `Drag` / `Pinch` (Follow mode): Orbit and zoom around the followed creature
+
+## Swapping External `.glb` Models
+
+By default, all 15 fauna species render with built-in procedural articulated instanced rigs and make zero external `.glb` requests. To replace any species with a CC0 `.glb` model (such as Quaternius Animated LowPoly Dinosaurs converted to `.glb`):
+
+1. Place the `.glb` file in `public/assets/models/<species-id>.glb` (for example, `plateosaurus.glb`, `brachiosaurus.glb`, `tyrannosaurus.glb`, `triceratops.glb`, `ankylosaurus.glb`, or `parasaurolophus.glb`).
+2. Open `public/assets/models/manifest.json` and set `"enabled": true` for that species.
+3. Adjust `realWorldHeightM`, `yOffset`, `rotationYOffset`, and animation clip names (`idle`, `walk`, `run`, `eat`, `drink`, `attack`, `sleep`, `die`) to match your `.glb`.
+4. Reload or rebuild — the renderer loads enabled `.glb` models via `GLTFLoader` and automatically falls back to the procedural rig if a file fails to load.
+
+## Performance Budgets
+
+Rendering uses instanced meshes, distance LOD, frustum culling, pooled simulation records, and strict DPR clamping (capped at `1.5` on mobile/coarse-pointer devices and `2.0` on desktop) to stay comfortably within target budgets even during active disasters:
+
+| Preset | Draw Calls Target | Triangles Target |
+| --- | --- | --- |
+| **Low** | `< 150` | `< 500,000` |
+| **Medium** | `< 300` | `< 1,200,000` |
+| **High** | `< 500` | `< 2,000,000` |
+
+## Tech Stack
+
+- **Vite** — fast static build tooling and dev server (`base: "./"` for portable static hosting)
+- **TypeScript** — strict static typing across simulation, rendering, audio, and UI
+- **Three.js (`WebGLRenderer`)** — broad desktop and mobile WebGL2/WebGL compatibility with zero backend dependencies
+- **Web Audio API** — real-time procedural soundscape synthesis with zero external audio assets
+- **Bundled Fonts** — `@fontsource/noto-sans`, `@fontsource/noto-sans-thai`, and `@fontsource/noto-sans-lao` for 100% offline English, Thai, and Lao rendering
+
+## Commands
+
+```bash
+npm run dev        # Start local Vite development server
+npm run typecheck  # Run strict TypeScript type checking (tsc --noEmit)
+npm run build      # Typecheck and build static production bundle into dist/
+npm run preview    # Preview the production build locally
+```
+
+## World & Simulation Design
+
+- **Map Layout (~500 × 500 m Valley):** Bounded valley surrounded by hills and ridges, with a volcano on one side and a meandering river feeding a central lake.
+- **Deterministic Seeded Generation:** Terrain, flora, fauna, weather schedules, and disaster randomness derive from the active seed string for reproducible worlds.
+- **Fixed-Timestep Simulation:** Decoupled from rendering via `SimulationClock` with pause and `1x` / `10x` / `100x` speed multipliers.
+- **Multilingual UI (EN / TH / LO):** Reactive `I18n` controller with persisted locale preference and zero hardcoded UI text.
+
+## Scientific Accuracy Disclaimer
+
+- Era flora and fauna rules follow broad paleobotanical boundaries: Late Triassic and Late Jurassic ecosystems exclude true grasses and flowering plants, while Late Cretaceous introduces early flowering plants (`magnolia`, `flowering-shrub`) while still excluding true grasses and wide open grasslands.
+- Not every prehistoric reptile featured is a dinosaur: **Postosuchus** (Late Triassic) is a crocodile-line rauisuchian archosaur, and **Pterosaurs** (Late Jurassic) are flying reptiles. Info Cards label each group accurately.
+- **Combined Assemblages Note:** Across all three eras (Late Triassic, Late Jurassic, and Late Cretaceous), featured flora and fauna species originate from different geographic regions (such as North America, Europe, South America, and Asia) or slightly different geological time spans within their broader era, and are combined inside this single valley for educational display and interactive ecosystem simulation.
