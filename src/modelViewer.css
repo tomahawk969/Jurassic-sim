@@ -88,7 +88,7 @@
 }
 #to-models {
   position: fixed;
-  right: 12px;
+  left: max(12px, env(safe-area-inset-left));
   top: 49%;
   font-size: 12px;
   padding: 6px 12px;
