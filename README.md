@@ -4,7 +4,7 @@ A 3D web-based Mesozoic forest environment simulation focused on beauty, realism
 
 ## Forest surfaces and plant models
 
-The active project uses the checked-in `src/` and `public/` directories. The original `src.zip` and `public.zip` are historical snapshots. Extracting them over the project would overwrite the current files.
+The active project uses the checked-in `src/` and `public/` directories.
 
 The terrain uses a seeded detail texture for soil, gravel, moss and rock strata. Slope, humidity and seasonal water level affect shading. Small stone clusters follow the visible terrain triangles. These are decorative and do not change collision or navigation heights.
 
