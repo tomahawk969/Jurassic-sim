@@ -3,5 +3,25 @@ dist/
 .vite/
 *.local
 .DS_Store
+Thumbs.db
 
 /Jurassic-Sim.html
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Archives & logs
+*.zip
+*.tar
+*.tar.gz
+*.7z
+*.log
+
+# Test artifacts
+coverage/
