@@ -58,6 +58,13 @@ try {
       assert(stones.count > 0 && stones.instanceMatrix.array.every(Number.isFinite));
       const chunks = world.group.children.filter(child => child.name.startsWith('TerrainChunk_'));
       assert.equal(chunks.length, 16);
+      // Sample both world edges and a shared chunk boundary at every resolution.
+      for (const corner of [-250, 0, 250]) {
+        const site = world.sampleSurface(corner, corner);
+        assert(Number.isFinite(site.h));
+        assert(site.moisture >= 0 && site.moisture <= 1);
+        assert(Math.abs(site.h - world.getHeightAt(corner, corner)) < 1e-4);
+      }
       assert.equal(world.group.children.length, 17);
       for (const chunk of chunks) {
         const { aDamp, position } = chunk.geometry.attributes;

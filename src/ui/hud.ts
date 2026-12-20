@@ -1,3 +1,4 @@
+import {SimulationClock} from '../core/time';
 import { ERA_ORDER, getEraConfig } from '../data/eras/eraRegistry';
 import type {
   CameraMode,
@@ -295,10 +296,7 @@ export class HudController {
     this.seed = options.seed;
     this.callbacks = options.callbacks;
     this.lastTelemetry = options.initialTelemetry;
-    this.debugVisible =
-      typeof window !== 'undefined'
-        ? window.innerWidth >= 768 && window.innerHeight >= 500
-        : true;
+    this.debugVisible = false;
 
     this.root = document.createElement('div');
     this.root.className = 'hud-overlay';
@@ -1802,8 +1800,8 @@ function formatSimulationDayTime(
   simTimeSeconds: number,
   dayProgress: number,
 ): string {
-  const dayDurationSeconds = 600;
-  const initialMorningOffset = dayDurationSeconds * 0.25;
+  const dayDurationSeconds = SimulationClock.DAY_DURATION_SECONDS;
+  const initialMorningOffset = dayDurationSeconds * SimulationClock.FOREST_START;
   const day =
     Math.floor((simTimeSeconds + initialMorningOffset) / dayDurationSeconds) + 1;
   const totalMinutes = Math.floor(dayProgress * 24 * 60) % (24 * 60);

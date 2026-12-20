@@ -1,3 +1,4 @@
+import {computeStageHeightFactor} from './growth';
 import { leafMap } from './leafMap';
 import * as THREE from 'three';
 import type {
@@ -64,40 +65,13 @@ interface SpeciesRenderBucket {
 }
 
 /**
- * Computes a continuous height multiplier [0.08..1.05] from plant life stage,
- * growthProgress, and decayProgress without sudden pops across transitions.
- */
-function computeStageHeightFactor(plant: PlantRecord): number {
-  const g = plant.growthProgress;
-  let baseFactor: number;
-
-  if (g < 0.15) {
-    // Seed sprout: 0.08 -> 0.14
-    baseFactor = 0.08 + (g / 0.15) * 0.06;
-  } else if (g < 0.45) {
-    // Sapling: 0.14 -> 0.62
-    baseFactor = 0.14 + ((g - 0.15) / 0.3) * 0.48;
-  } else if (g < 0.88) {
-    // Mature: 0.62 -> 1.00
-    baseFactor = 0.62 + ((g - 0.45) / 0.43) * 0.38;
-  } else {
-    // Old: 1.00 -> 1.05
-    baseFactor = 1.0 + ((g - 0.88) / 0.12) * 0.05;
-  }
-
-  if (plant.stage === 'dead') {
-    return baseFactor * Math.max(0.55, 1 - plant.decayProgress * 0.35);
-  }
-  return baseFactor;
-}
-
-/**
  * Renders the simulated flora ecosystem with up to 10 InstancedMesh draw calls
  * (1 near + 1 far LOD per species), per-instance frustum culling, GPU wind
  * sway, and stage/health-driven foliage tinting.
  */
 export class FloraRenderer {
   readonly group = new THREE.Group();
+  rainFilm=0;
 
   private readonly simulation: FloraSimulation;
   private readonly buckets: SpeciesRenderBucket[] = [];
@@ -276,6 +250,7 @@ export class FloraRenderer {
       const bucket = this.buckets[i];
       bucket.nearCount = 0;
       bucket.farCount = 0;
+      bucket.uniforms.uRainFilm.value = this.rainFilm;
       bucket.uniforms.uWindTime.value = simTimeSeconds;
       bucket.uniforms.uWindStrength.value = env.windStrength;
       bucket.uniforms.uWindDir.value.set(
@@ -383,7 +358,8 @@ export class FloraRenderer {
         widthFactor *= Math.max(0.55, 1 - plant.decayProgress * 0.28);
       }
 
-      this.tempScale.set(widthFactor, worldHeight, widthFactor);
+      const spread=1+.12*Math.sin(plant.rotationY*5+plant.x);
+      this.tempScale.set(widthFactor*spread,worldHeight,widthFactor*(2-spread));
       this.tempMatrix.compose(this.tempPos, this.tempQuat, this.tempScale);
       targetMesh.setMatrixAt(writeIdx, this.tempMatrix);
 

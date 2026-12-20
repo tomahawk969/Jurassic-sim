@@ -2,6 +2,17 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## V4 forest light and understory
+
+The opening view looks across the lake at about 07:06. Press `V` to descend to eye level, drag to look around, or use the First-Person camera control. Toggle **Debug** for the rendering statistics. Choose **Rain** and then **Clear** to see the ground and leaves dry over time.
+
+- Forest-floor detail is generated in 10 m tiles around the camera. Fern colonies favor sheltered banks. Cycads occur in Triassic and Jurassic scenes and flowering shrubs in Cretaceous scenes. These decorative instances, roots, fallen wood and leaf litter do not add food, collision obstacles or entries to population statistics.
+- The renderer uses the existing plant pool to estimate shade and position root flares. A local texture provides soft contact shading below trunks and terrestrial animals. Simulated rain changes leaf and soil reflectance. Solar intensity controls drying.
+- The sky uses a wind-driven cloud layer, backlit cloud clusters and low mist that keeps its depth at eye level. Light shafts use translucent geometry and sample the directional shadow map. Airborne spores drift with the wind. These are visual approximations.
+- Low, Medium and High use 26, 44 and 62 m detail radii. Low omits light shafts and uses simplified fern meshes. The same seed and quality reproduce the initial layout.
+
+Run `npm run verify` with Node 24 after `npm ci` to run the unit tests, production build and model checks.
+
 ## Forest surfaces and plant models
 
 The active project uses the checked-in `src/` and `public/` directories.

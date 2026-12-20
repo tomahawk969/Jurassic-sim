@@ -30,6 +30,8 @@ import { DisasterManager } from './disasters/disasterManager';
 import { getFaunaSpecies } from './fauna/faunaRegistry';
 import { FaunaRenderer } from './fauna/faunaRenderer';
 import { FaunaSimulation } from './fauna/faunaSimulation';
+import { CanopyAir } from './world/canopyAir';
+import { ForestFloor } from './flora/forestFloor';
 import { FloraRenderer } from './flora/floraRenderer';
 import { FloraSimulation } from './flora/floraSimulation';
 import { getFloraSpecies } from './flora/speciesRegistry';
@@ -292,7 +294,7 @@ function bootstrap(): void {
   const soundscape = new SoundscapeManager();
   const qualityManager = new QualityManager();
   const adaptiveQuality = new AdaptiveQuality();
-  const clock = new SimulationClock(1 / 30);
+  const clock = new SimulationClock(1 / 30, SimulationClock.FOREST_START);
   const rendererManager = new RendererManager(
     canvasHost,
     qualityManager.getConfig(),
@@ -313,6 +315,8 @@ function bootstrap(): void {
     qualityManager.getConfig(),
     currentEra,
   );
+  let forestFloor = new ForestFloor(terrain,currentEra,qualityManager.getLevel());
+  let canopy = new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
   let water = new WaterSystem(terrain, currentEra, qualityManager.getConfig());
   let sky = new SkySystem(
     currentEra,
@@ -419,7 +423,7 @@ function bootstrap(): void {
     cameraZ: 0,
   };
 
-  scene.add(terrain.group);
+  scene.add(terrain.group,forestFloor.group,canopy.group);
   scene.add(water.mesh);
   scene.add(sky.group);
   scene.add(weatherSystem.group);
@@ -652,6 +656,8 @@ function bootstrap(): void {
     floraRenderer.dispose();
     floraSimulation.dispose();
     weatherSystem.dispose();
+    forestFloor.dispose();
+    canopy.dispose();
     terrain.dispose();
     water.dispose();
     sky.dispose();
@@ -661,6 +667,8 @@ function bootstrap(): void {
     currentSeed = nextSeed;
 
     terrain = new TerrainSystem(currentSeed, activeQuality, currentEra);
+    forestFloor=new ForestFloor(terrain,currentEra,activeQuality.level);
+    canopy=new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
     water = new WaterSystem(terrain, currentEra, activeQuality);
     sky = new SkySystem(
       currentEra,
@@ -706,7 +714,7 @@ function bootstrap(): void {
     disasterManager.setCameraShakeEnabled(preservedCameraShake);
     cameraManager.setShakeEnabled(preservedCameraShake);
 
-    scene.add(terrain.group);
+    scene.add(terrain.group,forestFloor.group,canopy.group);
     scene.add(water.mesh);
     scene.add(sky.group);
     scene.add(weatherSystem.group);
@@ -1063,6 +1071,11 @@ function bootstrap(): void {
       floraAtmosphereScratch.sunDirection = sky.sunDirection;
       floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
       floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
+      const camera = cameraManager.camera;
+      const plants = floraSimulation.getPool();
+      terrain.forestLight.update(simTime,camera.position,weatherState.rainIntensity,
+        lastAtmosphere.sunlightLevel,plants,faunaSimulation.getPool());
+      floraRenderer.rainFilm=terrain.forestLight.film.value;
       floraRenderer.update(
         simTime,
         cameraManager.camera,
@@ -1070,6 +1083,9 @@ function bootstrap(): void {
         selectedPlantId,
         floraAtmosphereScratch,
       );
+      forestFloor.update(simTime,camera,plants,floraEnv,lastAtmosphere,sky.sunDirection);
+      canopy.update(simTime,camera.position,qualityManager.getLevel(),plants,sky.sunDirection,
+        lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h);
       faunaRenderer.update(
         simTime,
         realDeltaSeconds,
@@ -1155,6 +1171,7 @@ function bootstrap(): void {
   const unsubscribeQuality = qualityManager.onChange((nextQuality) => {
     rendererManager.applyQuality(nextQuality);
     terrain.applyQuality(nextQuality);
+    forestFloor.applyQuality(nextQuality.level);
     water.applyQuality(nextQuality);
     sky.applyQuality(nextQuality);
     weatherSystem.applyQuality(nextQuality);
@@ -1279,6 +1296,8 @@ function bootstrap(): void {
     cameraManager.setFollowTargetProvider(null);
     cameraManager.dispose();
     input.dispose();
+    forestFloor.dispose();
+    canopy.dispose();
     terrain.dispose();
     water.dispose();
     sky.dispose();
