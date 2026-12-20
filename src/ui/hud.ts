@@ -167,6 +167,7 @@ export class HudController {
   private showUiLabelEl!: HTMLSpanElement;
   private toastEl!: HTMLDivElement;
 
+  private studyBtn!: HTMLButtonElement;
   private debugToggleBtn!: HTMLButtonElement;
   private debugToggleLabelEl!: HTMLSpanElement;
 
@@ -217,6 +218,7 @@ export class HudController {
   private followEnergyLabelEl!: HTMLSpanElement;
   private followEnergyValEl!: HTMLSpanElement;
   private followEnergyFillEl!: HTMLDivElement;
+  private stressBar!: ReturnType<typeof createFollowBarRow>;
   private followHealthLabelEl!: HTMLSpanElement;
   private followHealthValEl!: HTMLSpanElement;
   private followHealthFillEl!: HTMLDivElement;
@@ -839,7 +841,12 @@ export class HudController {
       this.setDebugVisible(!this.debugVisible);
     });
 
+    this.studyBtn = document.createElement('button');
+    this.studyBtn.type = 'button';
+    this.studyBtn.className = 'hud-btn';
+    this.studyBtn.onclick = () => window.open('#ecology', '_blank', 'noopener');
     actionCluster.append(
+      this.studyBtn,
       this.disasterMenuAnchorEl,
       this.muteBtn,
       this.screenshotBtn,
@@ -941,11 +948,13 @@ export class HudController {
     this.followHealthValEl = healthBar.value;
     this.followHealthFillEl = healthBar.fill;
 
+    this.stressBar = createFollowBarRow('stress');
     this.followBarsEl.append(
       hungerBar.row,
       thirstBar.row,
       energyBar.row,
       healthBar.row,
+      this.stressBar.row,
     );
     this.followBodyEl.append(
       this.followSpeciesEl,
@@ -1295,6 +1304,7 @@ export class HudController {
     const t = (key: string, params?: Record<string, string | number>) =>
       this.i18n.t(key, params);
 
+    this.studyBtn.textContent = t('study.title');
     this.titleEl.textContent = t('app.title');
     this.subtitleEl.textContent = t('app.subtitle');
 
@@ -1411,6 +1421,7 @@ export class HudController {
     this.followHungerLabelEl.textContent = t('follow.hunger');
     this.followThirstLabelEl.textContent = t('follow.thirst');
     this.followEnergyLabelEl.textContent = t('follow.energy');
+    this.stressBar.label.textContent = t('study.stress');
     this.followHealthLabelEl.textContent = t('follow.health');
     this.followEmptyTitleEl.textContent = t('follow.noneSelected');
     this.followEmptyHintEl.textContent = t('follow.clickHint');
@@ -1680,7 +1691,7 @@ export class HudController {
           `ageStage.${target.ageStage}`,
         );
         this.followStateBadgeEl.textContent = this.i18n.t(
-          `faunaState.${target.state}`,
+          target.activityKey,
         );
         this.followStateBadgeEl.dataset.state = target.state;
 
@@ -1705,6 +1716,7 @@ export class HudController {
           false,
           this.i18n,
         );
+        updateFollowBar(this.stressBar.fill, this.stressBar.value, target.stress, true, this.i18n);
         updateFollowBar(
           this.followHealthFillEl,
           this.followHealthValEl,

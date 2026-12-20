@@ -2,9 +2,21 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
-## V4 forest light and understory
+## V5 animal behavior and ecosystem
 
-When a browser cannot create a WebGL 2 context, it displays six labeled stills captured from the simulation. The gallery offers lake and forest views in each era. It is bundled into the offline HTML file.
+Open `/#ecology` or choose **Ecosystem map** in the 3D view. Browsers without WebGL 2 open the live map automatically. Tap an animal or use the arrows to follow individuals. The trail shows recent movement, dashes connect the selected animal to its goal, and circles mark remembered water, food and danger. The water gauge shows meters above or below the baseline. The gallery at `/#gallery` contains six previously captured views of the forest. All views are included in the offline HTML.
+
+The map runs its own seeded experiment with the same terrain, animal, plant, weather and season systems. It uses medium quality, quarter-second steps, simplified daylight and no disasters. Changing era or restarting resets the experiment. The 3D scene has a separate clock and population. In the map, compare seasonal conditions with the drought and rain presets at 1×, 5× or 20×. Water levels change gradually. The simulation may advance more slowly on busy devices.
+
+- Animals differ in caution. Stress affects energy and vigilance, fades with rest, and recent threats influence where individuals choose to eat, drink or wander. During dry periods a herd can shift its range toward a still-wet bank remembered by a member.
+- Terrestrial animals must reach a resource and stop to feed or drink. If progress stalls they can search locally for a detour. Food and water memories expire. Juveniles favor a familiar adult and nearby healthy adults can deter predators.
+- Browsing damages individual plants. Invertebrates are a renewable resource per 20 m cell and fish use a shared renewable stock. Predators and scavengers share a limited amount of meat. Decomposed remains temporarily boost local plant recovery and growth.
+- The ledger separates births, deaths and arrivals. Existing immigration rules allow one arrival per species every 42 simulation seconds when numbers are at or below the species minimum. This is an open population. The rates, memory spans and protective behaviors are illustrative modeling assumptions.
+- In 3D, **Follow** shows stress and current activity. Walking and feeding use separate poses. Wet ground records passing feet and shallow water ripples near animals. These visual traces are local to the camera.
+
+Run `npm run check:ecology` for a simulated year in each era with drought, rain and a return to seasonal weather. It checks population accounting, vital ranges and resource use and reports causes of mortality. To produce the offline file, run `npm run build` followed by `node tools/offline.mjs`.
+
+## V4 forest light and understory
 
 The opening view looks across the lake at about 07:06. Press `V` to descend to eye level, drag to look around, or use the First-Person camera control. Toggle **Debug** for the rendering statistics. Choose **Rain** and then **Clear** to see the ground and leaves dry over time.
 
@@ -96,6 +108,7 @@ To replace a species with another licensed model, follow these steps.
 
 ```bash
 npm test           # unit tests (vitest): adaptive quality, clock, seeded random, era data, locales
+npm run check:ecology  # extended three-era population test
 npm run check      # model and forest checks in tools/
 npm run verify     # typecheck + tests + build + checks (the same steps CI runs)
 ```

@@ -18,7 +18,7 @@ export function showForestPreview(root: HTMLElement, i18n: I18n) {
     <header>
       <strong><svg width="34" height="34" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
       <path d="M4 31L29 5M11 24Q1 8 30 4Q30 31 11 24ZM11 24L11 14M17 18L17 9M17 18L25 18M22 13L28 13"/></svg>
-      JURASSIC SIM <small>V4</small></strong>
+      JURASSIC SIM <small>V5</small></strong>
       <select id="plate-lang"><option value="en">English</option><option value="th">ไทย</option><option value="lo">ລາວ</option></select>
     </header>
     <section aria-live="polite">
@@ -50,14 +50,14 @@ export function showForestPreview(root: HTMLElement, i18n: I18n) {
       button.textContent = t('preview.' + button.dataset.view);
       button.setAttribute('aria-pressed', String(button.dataset.view === view));
     });
-    root.querySelector('footer span')!.textContent = t('preview.webgl');
-    retry.textContent = t('preview.retry');
+    root.querySelector('footer span')!.textContent = t('preview.caption');
+    retry.textContent = t('study.title');
   }
   language.onchange = () => {
     i18n.setLocale(language.value as LocaleCode);
     render();
   };
-  retry.onclick = () => location.reload();
+  retry.onclick = () => {location.hash='ecology';location.reload();};
   root.querySelectorAll<HTMLButtonElement>('[data-era],[data-view]').forEach((button) => {
     button.onclick = () => {
       if (button.dataset.era) era = button.dataset.era as EraId;

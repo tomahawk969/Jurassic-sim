@@ -1,3 +1,5 @@
+import { AnimalTraces } from './world/animalTraces';
+import { showStudy } from './ui/study';
 import { showForestPreview } from './ui/forestPreview';
 import { showModels } from './modelViewer';
 import './style.css';
@@ -37,7 +39,7 @@ import { FloraRenderer } from './flora/floraRenderer';
 import { FloraSimulation } from './flora/floraSimulation';
 import { getFloraSpecies } from './flora/speciesRegistry';
 import { HudController } from './ui/hud';
-import { I18n } from './ui/i18n';
+import { I18n, loadStoredLocale } from './ui/i18n';
 import { InfoCardController } from './ui/infoCard';
 import { TouchControls } from './ui/touchControls';
 import { SeasonSystem } from './world/season';
@@ -301,7 +303,7 @@ function bootstrap(): void {
     rendererManager = new RendererManager(canvasHost, qualityManager.getConfig());
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes('creating WebGL context')) throw error;
-    showForestPreview(appRoot, i18n);
+    showStudy(appRoot, true);
     return;
   }
 
@@ -321,6 +323,7 @@ function bootstrap(): void {
     currentEra,
   );
   let forestFloor = new ForestFloor(terrain,currentEra,qualityManager.getLevel());
+  let traces=new AnimalTraces();
   let canopy = new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
   let water = new WaterSystem(terrain, currentEra, qualityManager.getConfig());
   let sky = new SkySystem(
@@ -428,7 +431,7 @@ function bootstrap(): void {
     cameraZ: 0,
   };
 
-  scene.add(terrain.group,forestFloor.group,canopy.group);
+  scene.add(terrain.group,forestFloor.group,canopy.group,traces.group);
   scene.add(water.mesh);
   scene.add(sky.group);
   scene.add(weatherSystem.group);
@@ -663,6 +666,7 @@ function bootstrap(): void {
     weatherSystem.dispose();
     forestFloor.dispose();
     canopy.dispose();
+    traces.dispose();
     terrain.dispose();
     water.dispose();
     sky.dispose();
@@ -673,6 +677,7 @@ function bootstrap(): void {
 
     terrain = new TerrainSystem(currentSeed, activeQuality, currentEra);
     forestFloor=new ForestFloor(terrain,currentEra,activeQuality.level);
+    traces=new AnimalTraces();
     canopy=new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
     water = new WaterSystem(terrain, currentEra, activeQuality);
     sky = new SkySystem(
@@ -719,7 +724,7 @@ function bootstrap(): void {
     disasterManager.setCameraShakeEnabled(preservedCameraShake);
     cameraManager.setShakeEnabled(preservedCameraShake);
 
-    scene.add(terrain.group,forestFloor.group,canopy.group);
+    scene.add(terrain.group,forestFloor.group,canopy.group,traces.group);
     scene.add(water.mesh);
     scene.add(sky.group);
     scene.add(weatherSystem.group);
@@ -1088,6 +1093,7 @@ function bootstrap(): void {
         selectedPlantId,
         floraAtmosphereScratch,
       );
+      traces.update(simTime,terrain,faunaSimulation,camera.position);
       forestFloor.update(simTime,camera,plants,floraEnv,lastAtmosphere,sky.sunDirection);
       canopy.update(simTime,camera.position,qualityManager.getLevel(),plants,sky.sunDirection,
         lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h);
@@ -1303,6 +1309,7 @@ function bootstrap(): void {
     input.dispose();
     forestFloor.dispose();
     canopy.dispose();
+    traces.dispose();
     terrain.dispose();
     water.dispose();
     sky.dispose();
@@ -1317,11 +1324,15 @@ function bootstrap(): void {
 }
 
 const localPreview = Boolean(document.getElementById('embedded-models'));
-if (location.hash === '#models') {
+if (location.hash === '#ecology') {
+  showStudy(document.getElementById('app')!);
+} else if (location.hash === '#gallery') {
+  showForestPreview(document.getElementById('app')!,new I18n(loadStoredLocale()??'th'));
+} else if (location.hash === '#models') {
   showModels();
 } else {
   bootstrap();
-  if (localPreview && !document.querySelector('.forest-plates')) {
+  if (localPreview && !document.querySelector('.study')) {
     const back = document.createElement('button');
     back.id = 'to-models';
     back.textContent = 'ดูโมเดล 3D';

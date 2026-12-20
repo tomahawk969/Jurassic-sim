@@ -212,7 +212,9 @@ export class FaunaRenderer {
       prepareLegs(parts.limbsB, parts.pivots.limbsB[1], isQuadruped, false);
     }
     const maxDim = Math.max(species.bodyLengthM, species.bodyHeightM);
-    const boundingRadiusBase = isFlying ? Math.max(2.8, maxDim * 1.45) : Math.max(2.2, maxDim * 0.78);
+    const boundingRadiusBase = isFlying
+      ? Math.max(2.8, maxDim * 1.45)
+      : Math.max(2.2, maxDim * 0.78);
     const pickRadiusBase = isFlying ? Math.max(2.2, maxDim * 0.95) : Math.max(1.25, maxDim * 0.44);
     const pickCenterYOffset = isFlying ? 0.0 : species.bodyHeightM * 0.45;
 
@@ -422,11 +424,7 @@ export class FaunaRenderer {
     this.totalVisibleCount = visibleTotal;
   }
 
-  private updateSlotMotionHistory(
-    slotIndex: number,
-    record: FaunaRecord,
-    safeDelta: number,
-  ): void {
+  private updateSlotMotionHistory(slotIndex: number, record: FaunaRecord, safeDelta: number): void {
     if (slotIndex < 0 || slotIndex >= this.capacity) {
       return;
     }
@@ -604,13 +602,14 @@ export class FaunaRenderer {
           bucket.species.archetype === 'diplodocus' ||
           bucket.species.bodyLengthM >= 7.5);
 
-      // Terrestrial quadruped & biped state animations.
-      switch (record.state) {
+      // Walk until the mouth is within reach of the water or plant.
+      const pose = groundPose(record, speed);
+      switch (pose) {
         case 'wander':
         case 'hunt':
         case 'flee': {
           const cycle = record.stridePhase * 2 * Math.PI;
-          const sprint = record.state !== 'wander';
+          const sprint = pose !== 'wander';
           const step = moveFactor * (sprint ? 1.3 : 1);
           tailYaw = Math.sin(cycle - 0.6) * 0.095 * step;
           tailPitch = Math.sin(phase * 0.62) * 0.026;
@@ -619,23 +618,22 @@ export class FaunaRenderer {
           bodyLiftY =
             (0.5 - 0.5 * Math.cos(2 * cycle)) * step * bucket.parts.pivots.limbsB[1] * 0.028;
 
-          if (record.state === 'wander' && moveFactor < 0.45) {
+          if (record.mind.scanning > 0) {
+            neckPitch -= 0.21;
+            neckYaw += Math.sin(simTimeSeconds * 2.5 + record.id) * 0.42;
+          }
+          if (pose === 'wander' && moveFactor < 0.45) {
             // Subtle ribcage breathing while idling or wandering slowly.
             const idleBreathBlend = 1.0 - moveFactor / 0.45;
             breathY =
               1.0 + Math.sin(simTimeSeconds * 1.9 + record.id * 1.13) * 0.016 * idleBreathBlend;
-          } else if (
-            record.state === 'flee' &&
-            isArmoredOrGiantHerbivore &&
-            moveFactor < 0.35
-          ) {
+          } else if (record.state === 'flee' && isArmoredOrGiantHerbivore && moveFactor < 0.35) {
             // Alert head-raised defensive stand when nearly stationary under threat.
             const standFactor = 1.0 - moveFactor / 0.35;
             neckPitch -= standFactor * 0.24;
             neckYaw += Math.sin(simTimeSeconds * 2.2 + record.id) * 0.14 * standFactor;
             bodyPitch -= standFactor * 0.04;
-            breathY =
-              1.0 + Math.sin(simTimeSeconds * 2.6 + record.id * 1.13) * 0.02 * standFactor;
+            breathY = 1.0 + Math.sin(simTimeSeconds * 2.6 + record.id * 1.13) * 0.02 * standFactor;
           }
           break;
         }
@@ -659,8 +657,12 @@ export class FaunaRenderer {
                   ? 0.26
                   : 0.62;
           const chewBob = Math.sin(phase * 3.1) * (isLowHeaded ? 0.05 : 0.08);
-          neckPitch = dipTarget + chewBob;
-          neckYaw = Math.sin(phase * 1.2) * 0.16 + lookYaw * 0.5;
+          neckPitch = (dipTarget + chewBob) * Math.min(1, record.mind.feeding / 0.65);
+          const aim =
+            Math.atan2(record.targetX - record.x, record.targetZ - record.z) - record.heading;
+          neckYaw =
+            THREE.MathUtils.clamp(Math.atan2(Math.sin(aim), Math.cos(aim)), -0.45, 0.45) +
+            Math.sin(phase * 1.2) * 0.09;
           tailYaw = Math.sin(phase * 0.7) * 0.09;
           if (record.state === 'graze') {
             breathY = 1.0 + Math.sin(simTimeSeconds * 1.7 + record.id * 1.13) * 0.018;
@@ -729,7 +731,7 @@ export class FaunaRenderer {
 
     if (!bucket.isFlying) {
       const running = record.state === 'hunt' || record.state === 'flee';
-      const moving = running || record.state === 'wander';
+      const moving = running || groundPose(record, speed) === 'wander';
       const stride =
         moving && speed > 0.03
           ? strideMetres(record.speciesId, bucket.species.bodyHeightM, bucket.isBiped)
@@ -871,7 +873,11 @@ export class FaunaRenderer {
 
     const speed = Math.hypot(record.vx, record.vz);
     const state =
-      record.state === 'wander' && speed < 0.03 && inst.actions.idle ? 'idle' : record.state;
+      record.state === 'wander' && speed < 0.03 && inst.actions.idle
+        ? 'idle'
+        : bucket.isFlying
+          ? record.state
+          : groundPose(record, speed);
     const isMovingState = state === 'wander' || state === 'hunt' || state === 'flee';
     const nextActionCandidate = inst.actions[state];
 
@@ -1097,4 +1103,11 @@ export class FaunaRenderer {
     this.totalVisibleCount = 0;
     this.group.clear();
   }
+}
+
+function groundPose(record: FaunaRecord, speed: number): FaunaAIState {
+  const seeking = record.state === 'graze' || record.state === 'drink';
+  return (seeking && record.mind.feeding === 0) || (record.state === 'reproduce' && speed > 0.03)
+    ? 'wander'
+    : record.state;
 }
