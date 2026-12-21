@@ -1,3 +1,4 @@
+import { openStudio } from './v6/studio';
 import { AnimalTraces } from './world/animalTraces';
 import { showStudy } from './ui/study';
 import { showForestPreview } from './ui/forestPreview';
@@ -1328,7 +1329,9 @@ function bootstrap(): void {
 }
 
 const localPreview = Boolean(document.getElementById('embedded-models'));
-if (location.hash === '#ecology') {
+if (location.hash === '#v6') {
+  openStudio(document.getElementById('app')!);
+} else if (location.hash === '#ecology') {
   showStudy(document.getElementById('app')!);
 } else if (location.hash === '#gallery') {
   showForestPreview(document.getElementById('app')!,new I18n(loadStoredLocale()??'th'));

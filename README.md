@@ -2,6 +2,19 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## V6 Allosaurus prototype
+
+Open `/#v6` to inspect a single Allosaurus before replacing any forest models. Drag to orbit or press the 45° button. The Thai controls select walking, running, scanning, feeding, drinking or sleeping, with full-body, face and foot cameras, pause and half speed. The animal walks in place for inspection. The WebGL foot camera shows a gently uneven surface. The CPU fallback draws the same skeleton on a flat floor. The original ecosystem and its population are unchanged.
+
+The 29-bone rig uses distance-based foot travel and a two-link leg solver. Muscle movement is approximated with weighted deformation, breathing and changes in thigh volume. Colours, skin pattern and movement are artistic reconstructions.
+
+After `npm run build`, use Node 24 to build each review copy.
+
+- `node tools/v6-studio.mjs` writes a self-contained viewer at `dist/v6.html`.
+- `node tools/v6-glb.mjs` writes `dist/Allosaurus-V6.glb` with six baked flat-floor clips, a colour map and a normal map. Runtime terrain adjustment lives in the viewer.
+- `node tools/inline/allosaurus.mjs` builds the lightweight conversation fragment at `dist/allosaurus.html`.
+- `node tools/check-v6.mjs` checks skin weights, floor clearance and foot targets.
+
 ## V5.2 animal detail and motion
 
 The portrait renders at up to 1620 × 684 pixels, with filtered scale patterns and a smoother silhouette. Drag or press **Rotate** while paused to inspect the skin. During playback the portrait follows the browser refresh cycle. Actual frame rate depends on the device and scene.
