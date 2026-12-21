@@ -490,7 +490,9 @@ function bootstrap(): void {
 
   const resolveFollowTarget = (): FollowTargetPose | null => {
     if (selectedAnimalId !== null) {
-      const currentPose = faunaSimulation.getFollowTargetPose(selectedAnimalId);
+      const currentPose = faunaRenderer.followPose(
+        faunaSimulation.getFollowTargetPose(selectedAnimalId),
+      );
       if (currentPose) {
         lastSelectedSpeciesId = currentPose.speciesId;
         lastSelectedX = currentPose.x;
@@ -517,7 +519,7 @@ function bootstrap(): void {
 
       if (fallbackId !== null) {
         selectAnimal(fallbackId);
-        return faunaSimulation.getFollowTargetPose(fallbackId);
+        return faunaRenderer.followPose(faunaSimulation.getFollowTargetPose(fallbackId));
       }
 
       selectedAnimalId = null;
@@ -1023,9 +1025,11 @@ function bootstrap(): void {
         seasonState,
       );
       faunaEnv.hazards = disasterManager.getActiveHazards();
+      faunaRenderer.captureStep();
       faunaSimulation.step(dt, faunaEnv);
     },
-    onRender: (_alpha, realDeltaSeconds) => {
+    onRender: (alpha, realDeltaSeconds) => {
+      faunaRenderer.prepareFrame(alpha);
       const size = rendererManager.getSize();
       cameraManager.resize(size.width, size.height);
       const simTime = clock.getSimTime();
@@ -1098,7 +1102,7 @@ function bootstrap(): void {
       canopy.update(simTime,camera.position,qualityManager.getLevel(),plants,sky.sunDirection,
         lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h);
       faunaRenderer.update(
-        simTime,
+        Math.max(0, simTime - (1 - alpha) * clock.fixedStepSeconds),
         realDeltaSeconds,
         cameraManager.camera,
         cameraManager.getMode() === 'follow' ? selectedAnimalId : null,

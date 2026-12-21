@@ -21,3 +21,37 @@ export function reach(t: number, duty: number): number {
 export function clearance(t: number, duty: number): number {
   return t < duty ? 0 : Math.sin((Math.PI * (t - duty)) / (1 - duty)) ** 2;
 }
+
+// Equivalent response at different frame rates, including when paused.
+export function damp(current: number, target: number, dt: number, rate: number) {
+  return current + (target - current) * -Math.expm1(-rate * dt);
+}
+
+export class GaitBlend {
+  weight = 0;
+  run = 0;
+
+  update(speed: number, walkSpeed: number, running: boolean, dt: number, reset = false) {
+    const target = Math.min(1, speed / Math.max(0.05, walkSpeed * 0.26));
+    this.weight = reset ? target : damp(this.weight, target, dt, 14);
+    this.run = reset ? Number(running) : damp(this.run, Number(running), dt, 9);
+  }
+
+  duty(biped: boolean) {
+    const walk = contactFraction(biped, false);
+    return walk + (contactFraction(biped, true) - walk) * this.run;
+  }
+
+  phase(cycle: number, biped: boolean, front: boolean, side: number) {
+    const offset = biped
+      ? front
+        ? 0.5
+        : 0
+      : (1 - side) * 0.5 + (front ? 0.76 - 0.24 * this.run : 0);
+    return (cycle + offset) % 1;
+  }
+
+  lift(t: number, duty: number) {
+    return clearance(t, duty) * this.weight * (1 + 0.25 * this.run);
+  }
+}

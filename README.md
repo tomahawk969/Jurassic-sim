@@ -2,6 +2,14 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## V5.2 animal detail and motion
+
+The portrait renders at up to 1620 × 684 pixels, with filtered scale patterns and a smoother silhouette. Drag or press **Rotate** while paused to inspect the skin. During playback the portrait follows the browser refresh cycle. Actual frame rate depends on the device and scene.
+
+The forest interpolates position, heading and stride between simulation ticks. The follow camera tracks that same pose. Walking and running clips share a distance-based phase, so changing speed or model detail preserves the footfall cycle. The ecosystem still advances at its original fixed timestep.
+
+Run `node tools/fauna.mjs` to regenerate the three close-up GLBs and `npm run verify` to check the rigs, clips and motion tests.
+
 ## V5.1 field observations
 
 In the ecosystem map, select a marker to follow the individual. Drag the portrait or press the rotate button to turn the animal, even while paused. A small software renderer draws the original procedural rigs, including their gait and skin pattern, without WebGL. The backdrop illustrates the light and weather in a representative habitat. It does not reproduce the selected animal’s exact surroundings. Motion in the portrait plays at an observation pace even when the simulation clock runs faster.

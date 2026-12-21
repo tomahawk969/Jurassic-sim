@@ -59,6 +59,7 @@ export function makeHide(): THREE.DataTexture {
   map.magFilter = THREE.LinearFilter;
   map.minFilter = THREE.LinearMipmapLinearFilter;
   map.generateMipmaps = true;
+  map.anisotropy = 4;
   map.needsUpdate = true;
   return map;
 }

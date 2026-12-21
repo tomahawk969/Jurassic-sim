@@ -74,6 +74,7 @@ for (const [name, profile] of Object.entries(profiles)) {
   const skin = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.83 });
   const base = tall ? 0x887352 : predator ? 0xa46540 : 0x797e50;
   const horn = 0x43352b;
+  const cycle = Array.from({ length: 49 }, (_, i) => i / 48);
   function group(id, x, y, z, angle) {
     const g = new T.Group();
     g.name = id;
@@ -85,9 +86,11 @@ for (const [name, profile] of Object.entries(profiles)) {
       tracks.push(
         new T.QuaternionKeyframeTrack(
           id + '.quaternion',
-          [0, 0.25, 0.5, 0.75, 1],
-          [-1, 0, 1, 0, -1].flatMap((k) =>
-            new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), k * angle).toArray(),
+          cycle,
+          cycle.flatMap((t) =>
+            new T.Quaternion()
+              .setFromAxisAngle(new T.Vector3(0, 0, 1), -cos(t * 2 * PI) * angle)
+              .toArray(),
           ),
         ),
       );
@@ -107,7 +110,7 @@ for (const [name, profile] of Object.entries(profiles)) {
     parts.get(g).push(geo);
   }
   function oval(g, x, y, z, a, b, c, color, tilt = 0) {
-    add(g, new T.SphereGeometry(1, 12, 8).scale(a, b, c).rotateZ(tilt).translate(x, y, z), color);
+    add(g, new T.SphereGeometry(1, 16, 10).scale(a, b, c).rotateZ(tilt).translate(x, y, z), color);
   }
   function spike(g, start, end, r, color) {
     const a = new T.Vector3(...start),
@@ -174,7 +177,7 @@ for (const [name, profile] of Object.entries(profiles)) {
     geo.computeVertexNormals();
     add(g, geo, (i) => colors[i]);
   }
-  loft(body, profile, 0);
+  loft(body, profile, 0, false, base, 32);
   for (const s of [-1, 1]) {
     const [x, y, z, r, tip, lip] = tall
       ? [7.92, 11.32, 0.373, 0.082, 8.59, 10.91]
@@ -410,7 +413,7 @@ for (const [name, profile] of Object.entries(profiles)) {
   function gait(run) {
     const duration = run ? 0.62 : 1;
     const duty = contactFraction(predator, run);
-    const times = Array.from({ length: 49 }, (_, i) => i / 48);
+    const times = cycle;
     const clips = tracks.map((t) => t.clone().scale(duration));
     const keyTimes = times.map((t) => t * duration);
     for (const [g] of parts) {
@@ -451,17 +454,19 @@ for (const [name, profile] of Object.entries(profiles)) {
     return new T.AnimationClip(run ? 'Run' : 'Walk', duration, clips);
   }
   function pose(id, duration, depth) {
-    const times = [0, duration / 2, duration];
+    const times = cycle.map((t) => t * duration);
+    const breath = cycle.map((t) => 0.5 - 0.5 * cos(2 * PI * t));
     return new T.AnimationClip(id, duration, [
-      new T.NumberKeyframeTrack('Torso.morphTargetInfluences', times, [
-        depth,
-        0,
-        depth * 0.95,
-        0,
-        depth,
-        0,
-      ]),
-      new T.VectorKeyframeTrack('Spine.scale', times, [1, 1, 1, 1, 1.008, 1.012, 1, 1, 1]),
+      new T.NumberKeyframeTrack(
+        'Torso.morphTargetInfluences',
+        times,
+        breath.flatMap((b) => [depth * (1 - 0.05 * b), 0]),
+      ),
+      new T.VectorKeyframeTrack(
+        'Spine.scale',
+        times,
+        breath.flatMap((b) => [1, 1 + 0.008 * b, 1 + 0.012 * b]),
+      ),
     ]);
   }
   const animations = [

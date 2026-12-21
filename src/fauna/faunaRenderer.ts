@@ -1,11 +1,13 @@
 import { makeHide, dress } from './hide';
 import { prepareLegs, poseLegs } from './limbMotion';
-import { strideMetres } from './gait';
+import { FaunaFrames } from './frames';
+import { damp, GaitBlend, strideMetres } from './gait';
 import * as THREE from 'three';
 import type {
   EraConfig,
   FaunaAIState,
   FaunaRecord,
+  FollowTargetPose,
   FaunaSpeciesConfig,
   QualityPresetConfig,
 } from '../data/types';
@@ -23,7 +25,7 @@ import { createProceduralDinoParts, type ProceduralRigParts } from './procedural
 
 interface GltfAnimalInstance {
   slotIndex: number;
-  animalId: number;
+  serial: number;
   root: THREE.Object3D;
   mixer: THREE.AnimationMixer;
   actions: Partial<Record<FaunaAIState | 'idle', THREE.AnimationAction>>;
@@ -97,10 +99,14 @@ export class FaunaRenderer {
   private readonly tempHitPoint = new THREE.Vector3();
 
   // Pre-allocated per-pool-slot animation history for zero-allocation smoothing.
-  private readonly slotAnimalId: Int32Array;
+  private readonly frames = new FaunaFrames();
+  private visualPool?: readonly FaunaRecord[];
+  private readonly gaits: GaitBlend[];
+  private readonly slotSerial: Int32Array;
   private readonly slotInitialized: Uint8Array;
   private readonly prevHeading: Float32Array;
   private readonly smoothedTurnRate: Float32Array;
+  private readonly scanWeight: Float32Array;
   private readonly prevY: Float32Array;
   private readonly smoothedClimbRate: Float32Array;
   private readonly smoothedGlide: Float32Array;
@@ -119,10 +125,12 @@ export class FaunaRenderer {
     this.simulation = simulation;
     this.quality = quality;
     this.capacity = Math.max(1, simulation.getPoolCapacity());
-    this.slotAnimalId = new Int32Array(this.capacity);
-    this.slotAnimalId.fill(-1);
+    this.gaits = Array.from({ length: this.capacity }, () => new GaitBlend());
+    this.slotSerial = new Int32Array(this.capacity);
+    this.slotSerial.fill(-1);
     this.slotInitialized = new Uint8Array(this.capacity);
     this.prevHeading = new Float32Array(this.capacity);
+    this.scanWeight = new Float32Array(this.capacity);
     this.smoothedTurnRate = new Float32Array(this.capacity);
     this.prevY = new Float32Array(this.capacity);
     this.smoothedClimbRate = new Float32Array(this.capacity);
@@ -282,6 +290,21 @@ export class FaunaRenderer {
     );
   }
 
+  captureStep() {
+    this.frames.capture(this.simulation.getPool());
+  }
+
+  prepareFrame(alpha: number) {
+    this.visualPool = this.frames.sample(this.simulation.getPool(), alpha);
+  }
+
+  followPose(pose: FollowTargetPose | null): FollowTargetPose | null {
+    if (!pose) return null;
+    const a = this.visualPool?.[pose.id];
+    if (!a?.active) return pose;
+    return { ...pose, x: a.x, y: a.y, z: a.z, heading: a.heading };
+  }
+
   /**
    * Updates all active procedural instanced rigs (and optional GLTF mixers)
    * with state-driven hierarchical animations, culling, and selection ring.
@@ -319,7 +342,7 @@ export class FaunaRenderer {
     let selectedRecord: FaunaRecord | null = null;
     let selectedBucket: SpeciesRenderBucket | null = null;
 
-    const pool = this.simulation.getPool();
+    const pool = this.visualPool ?? this.simulation.getPool();
     for (let i = 0; i < pool.length; i += 1) {
       const record = pool[i];
       // A pooled slot can be reused for a different species between two frames.
@@ -331,7 +354,7 @@ export class FaunaRenderer {
       if (!record.active) {
         if (i < this.capacity) {
           this.slotInitialized[i] = 0;
-          this.slotAnimalId[i] = -1;
+          this.slotSerial[i] = -1;
         }
         continue;
       }
@@ -429,9 +452,25 @@ export class FaunaRenderer {
       return;
     }
 
-    if (this.slotInitialized[slotIndex] === 0 || this.slotAnimalId[slotIndex] !== record.id) {
+    const reset =
+      this.slotInitialized[slotIndex] === 0 || this.slotSerial[slotIndex] !== record.mind.serial;
+    const speed = Math.hypot(record.vx, record.vz);
+    const pose = groundPose(record, speed);
+    const running = pose === 'hunt' || pose === 'flee';
+    this.gaits[slotIndex].update(
+      running || pose === 'wander' ? speed : 0,
+      this.bucketBySpeciesId.get(record.speciesId)?.species.walkSpeedMps ?? 1,
+      running,
+      safeDelta,
+      reset,
+    );
+    const scan = Number(record.mind.scanning > 0);
+    this.scanWeight[slotIndex] = reset
+      ? scan
+      : damp(this.scanWeight[slotIndex], scan, safeDelta, 7);
+    if (reset) {
       this.slotInitialized[slotIndex] = 1;
-      this.slotAnimalId[slotIndex] = record.id;
+      this.slotSerial[slotIndex] = record.mind.serial;
       this.prevHeading[slotIndex] = record.heading;
       this.smoothedTurnRate[slotIndex] = 0;
       this.prevY[slotIndex] = record.y;
@@ -609,19 +648,18 @@ export class FaunaRenderer {
         case 'hunt':
         case 'flee': {
           const cycle = record.stridePhase * 2 * Math.PI;
-          const sprint = pose !== 'wander';
-          const step = moveFactor * (sprint ? 1.3 : 1);
+          const sprint = this.gaits[poolIndex].run;
+          const step = moveFactor * (1 + 0.3 * sprint);
           tailYaw = Math.sin(cycle - 0.6) * 0.095 * step;
           tailPitch = Math.sin(phase * 0.62) * 0.026;
-          neckPitch = Math.sin(2 * cycle + 0.48) * 0.036 * step + (sprint ? 0.08 : 0);
+          neckPitch = Math.sin(2 * cycle + 0.48) * 0.036 * step + 0.08 * sprint;
           neckYaw = Math.sin(phase * 0.53) * 0.05 + lookYaw;
           bodyLiftY =
             (0.5 - 0.5 * Math.cos(2 * cycle)) * step * bucket.parts.pivots.limbsB[1] * 0.028;
 
-          if (record.mind.scanning > 0) {
-            neckPitch -= 0.21;
-            neckYaw += Math.sin(simTimeSeconds * 2.5 + record.id) * 0.42;
-          }
+          const scan = this.scanWeight[poolIndex];
+          neckPitch -= 0.21 * scan;
+          neckYaw += Math.sin(simTimeSeconds * 2.5 + record.id) * 0.42 * scan;
           if (pose === 'wander' && moveFactor < 0.45) {
             // Subtle ribcage breathing while idling or wandering slowly.
             const idleBreathBlend = 1.0 - moveFactor / 0.45;
@@ -730,14 +768,10 @@ export class FaunaRenderer {
     bucket.tailMesh.setMatrixAt(slot, this.tempPartMatrix);
 
     if (!bucket.isFlying) {
-      const running = record.state === 'hunt' || record.state === 'flee';
-      const moving = running || groundPose(record, speed) === 'wander';
-      const stride =
-        moving && speed > 0.03
-          ? strideMetres(record.speciesId, bucket.species.bodyHeightM, bucket.isBiped)
-          : 0;
-      poseLegs(bucket.limbsAMesh, slot, record.stridePhase, stride, bucket.isBiped, true, running);
-      poseLegs(bucket.limbsBMesh, slot, record.stridePhase, stride, bucket.isBiped, false, running);
+      const gait = this.gaits[poolIndex];
+      const stride = strideMetres(record.speciesId, bucket.species.bodyHeightM, bucket.isBiped);
+      poseLegs(bucket.limbsAMesh, slot, record.stridePhase, stride, bucket.isBiped, true, gait);
+      poseLegs(bucket.limbsBMesh, slot, record.stridePhase, stride, bucket.isBiped, false, gait);
     }
     // LimbsA (front pair / left leg / left wing)
     this.tempPos.set(
@@ -791,7 +825,7 @@ export class FaunaRenderer {
     record: FaunaRecord,
   ): GltfAnimalInstance {
     const existing = bucket.gltfInstances[slotIndex];
-    if (existing && existing.animalId === record.id) {
+    if (existing && existing.serial === record.mind.serial) {
       existing.root.visible = true;
       return existing;
     }
@@ -846,7 +880,7 @@ export class FaunaRenderer {
     this.group.add(root);
     const instance: GltfAnimalInstance = {
       slotIndex,
-      animalId: record.id,
+      serial: record.mind.serial,
       root,
       mixer,
       actions,
@@ -878,27 +912,9 @@ export class FaunaRenderer {
         : bucket.isFlying
           ? record.state
           : groundPose(record, speed);
-    const isMovingState = state === 'wander' || state === 'hunt' || state === 'flee';
-    const nextActionCandidate = inst.actions[state];
-
-    let targetTimeScale = 1;
-    if (
-      nextActionCandidate &&
-      isMovingState &&
-      !bucket.isFlying &&
-      nextActionCandidate !== inst.actions.idle
-    ) {
-      const stride = Math.max(
-        0.25,
-        strideMetres(record.speciesId, bucket.species.bodyHeightM, bucket.isBiped) * renderScale,
-      );
-      const clipDuration = Math.max(0.05, nextActionCandidate.getClip().duration);
-      targetTimeScale = Math.max(0.15, Math.min(4.0, (speed / stride) * clipDuration));
-    }
-
     if (inst.activeState !== state) {
       const prevAction = inst.activeState ? inst.actions[inst.activeState] : undefined;
-      const nextAction = nextActionCandidate;
+      const nextAction = inst.actions[state];
       if (nextAction && nextAction !== prevAction) {
         nextAction.reset();
         nextAction.enabled = true;
@@ -912,20 +928,25 @@ export class FaunaRenderer {
             nextAction.time = normalized * clipDuration;
           }
         }
-        nextAction.setEffectiveTimeScale(targetTimeScale);
+        nextAction.setEffectiveTimeScale(1);
         nextAction.setEffectiveWeight(1);
         nextAction.play();
         if (prevAction) {
-          // Cross-fade smoothly between clips; avoid warping into the one-shot death clip.
-          prevAction.crossFadeTo(nextAction, 0.35, state !== 'die');
+          prevAction.crossFadeTo(nextAction, 0.35, false);
         }
       }
       inst.activeState = state;
     }
 
-    const action = nextActionCandidate;
-    if (action) {
-      action.timeScale = targetTimeScale;
+    // Both clips follow distance travelled, even during a walk/run crossfade
+    // or on the first close-up frame after switching from an instanced rig.
+    if (!bucket.isFlying) {
+      for (const action of [inst.actions.wander, inst.actions.hunt, inst.actions.flee]) {
+        if (action && action !== inst.actions.idle) {
+          action.timeScale = 0;
+          action.time = record.stridePhase * action.getClip().duration;
+        }
+      }
     }
     inst.mixer.update(simDeltaSeconds);
   }
@@ -974,7 +995,7 @@ export class FaunaRenderer {
     let closestId: number | null = null;
     let closestDistSq = Infinity;
 
-    const pool = this.simulation.getPool();
+    const pool = this.visualPool ?? this.simulation.getPool();
     for (let i = 0; i < pool.length; i += 1) {
       const record = pool[i];
       if (!record.active || record.state === 'die') {
@@ -1091,7 +1112,7 @@ export class FaunaRenderer {
 
     this.selectionRingGeometry.dispose();
     this.selectionRingMaterial.dispose();
-    this.slotAnimalId.fill(-1);
+    this.slotSerial.fill(-1);
     this.slotInitialized.fill(0);
     this.prevHeading.fill(0);
     this.smoothedTurnRate.fill(0);
