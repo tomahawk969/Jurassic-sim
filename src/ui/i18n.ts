@@ -84,7 +84,7 @@ function isSupportedLocale(value: string | null): value is LocaleCode {
   return value === 'en' || value === 'th' || value === 'lo';
 }
 
-function loadStoredLocale(): LocaleCode | null {
+export function loadStoredLocale(): LocaleCode | null {
   try {
     const raw = window.localStorage.getItem(LOCALE_STORAGE_KEY);
     if (isSupportedLocale(raw)) {

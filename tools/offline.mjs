@@ -5,10 +5,20 @@ const data = (name, type) =>
 const models = JSON.parse(read('assets/models/manifest.json'));
 for (const item of Object.values(models))
   if (item.enabled) item.path = data(item.path, 'model/gltf-binary');
+const views = {};
+for (const era of ['triassic', 'jurassic', 'cretaceous']) {
+  for (const view of ['lake', 'forest']) {
+    const name = era + '-' + view;
+    views[name] = data('preview/' + name + '.jpg', 'image/jpeg');
+  }
+}
 const html = read('index.html')
   .replace(
     /<script type="module" crossorigin src="([^"]+)"><\/script>/,
     (_, path) =>
+      '<script type="application/json" id="embedded-views">' +
+      JSON.stringify(views) +
+      '</script>\n' +
       '<script type="application/json" id="embedded-models">' +
       JSON.stringify(models) +
       '</script>\n' +

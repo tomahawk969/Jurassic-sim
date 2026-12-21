@@ -1,3 +1,6 @@
+import { AnimalTraces } from './world/animalTraces';
+import { showStudy } from './ui/study';
+import { showForestPreview } from './ui/forestPreview';
 import { showModels } from './modelViewer';
 import './style.css';
 import * as THREE from 'three';
@@ -30,11 +33,13 @@ import { DisasterManager } from './disasters/disasterManager';
 import { getFaunaSpecies } from './fauna/faunaRegistry';
 import { FaunaRenderer } from './fauna/faunaRenderer';
 import { FaunaSimulation } from './fauna/faunaSimulation';
+import { CanopyAir } from './world/canopyAir';
+import { ForestFloor } from './flora/forestFloor';
 import { FloraRenderer } from './flora/floraRenderer';
 import { FloraSimulation } from './flora/floraSimulation';
 import { getFloraSpecies } from './flora/speciesRegistry';
 import { HudController } from './ui/hud';
-import { I18n } from './ui/i18n';
+import { I18n, loadStoredLocale } from './ui/i18n';
 import { InfoCardController } from './ui/infoCard';
 import { TouchControls } from './ui/touchControls';
 import { SeasonSystem } from './world/season';
@@ -292,11 +297,15 @@ function bootstrap(): void {
   const soundscape = new SoundscapeManager();
   const qualityManager = new QualityManager();
   const adaptiveQuality = new AdaptiveQuality();
-  const clock = new SimulationClock(1 / 30);
-  const rendererManager = new RendererManager(
-    canvasHost,
-    qualityManager.getConfig(),
-  );
+  const clock = new SimulationClock(1 / 30, SimulationClock.FOREST_START);
+  let rendererManager: RendererManager;
+  try {
+    rendererManager = new RendererManager(canvasHost, qualityManager.getConfig());
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes('creating WebGL context')) throw error;
+    showStudy(appRoot, true);
+    return;
+  }
 
   const scene = new THREE.Scene();
   const fogColor = new THREE.Color(currentEra.atmosphere.fogColor);
@@ -313,6 +322,9 @@ function bootstrap(): void {
     qualityManager.getConfig(),
     currentEra,
   );
+  let forestFloor = new ForestFloor(terrain,currentEra,qualityManager.getLevel());
+  let traces=new AnimalTraces();
+  let canopy = new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
   let water = new WaterSystem(terrain, currentEra, qualityManager.getConfig());
   let sky = new SkySystem(
     currentEra,
@@ -419,7 +431,7 @@ function bootstrap(): void {
     cameraZ: 0,
   };
 
-  scene.add(terrain.group);
+  scene.add(terrain.group,forestFloor.group,canopy.group,traces.group);
   scene.add(water.mesh);
   scene.add(sky.group);
   scene.add(weatherSystem.group);
@@ -478,7 +490,9 @@ function bootstrap(): void {
 
   const resolveFollowTarget = (): FollowTargetPose | null => {
     if (selectedAnimalId !== null) {
-      const currentPose = faunaSimulation.getFollowTargetPose(selectedAnimalId);
+      const currentPose = faunaRenderer.followPose(
+        faunaSimulation.getFollowTargetPose(selectedAnimalId),
+      );
       if (currentPose) {
         lastSelectedSpeciesId = currentPose.speciesId;
         lastSelectedX = currentPose.x;
@@ -505,7 +519,7 @@ function bootstrap(): void {
 
       if (fallbackId !== null) {
         selectAnimal(fallbackId);
-        return faunaSimulation.getFollowTargetPose(fallbackId);
+        return faunaRenderer.followPose(faunaSimulation.getFollowTargetPose(fallbackId));
       }
 
       selectedAnimalId = null;
@@ -652,6 +666,9 @@ function bootstrap(): void {
     floraRenderer.dispose();
     floraSimulation.dispose();
     weatherSystem.dispose();
+    forestFloor.dispose();
+    canopy.dispose();
+    traces.dispose();
     terrain.dispose();
     water.dispose();
     sky.dispose();
@@ -661,6 +678,9 @@ function bootstrap(): void {
     currentSeed = nextSeed;
 
     terrain = new TerrainSystem(currentSeed, activeQuality, currentEra);
+    forestFloor=new ForestFloor(terrain,currentEra,activeQuality.level);
+    traces=new AnimalTraces();
+    canopy=new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
     water = new WaterSystem(terrain, currentEra, activeQuality);
     sky = new SkySystem(
       currentEra,
@@ -706,7 +726,7 @@ function bootstrap(): void {
     disasterManager.setCameraShakeEnabled(preservedCameraShake);
     cameraManager.setShakeEnabled(preservedCameraShake);
 
-    scene.add(terrain.group);
+    scene.add(terrain.group,forestFloor.group,canopy.group,traces.group);
     scene.add(water.mesh);
     scene.add(sky.group);
     scene.add(weatherSystem.group);
@@ -1005,9 +1025,11 @@ function bootstrap(): void {
         seasonState,
       );
       faunaEnv.hazards = disasterManager.getActiveHazards();
+      faunaRenderer.captureStep();
       faunaSimulation.step(dt, faunaEnv);
     },
-    onRender: (_alpha, realDeltaSeconds) => {
+    onRender: (alpha, realDeltaSeconds) => {
+      faunaRenderer.prepareFrame(alpha);
       const size = rendererManager.getSize();
       cameraManager.resize(size.width, size.height);
       const simTime = clock.getSimTime();
@@ -1063,6 +1085,11 @@ function bootstrap(): void {
       floraAtmosphereScratch.sunDirection = sky.sunDirection;
       floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
       floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
+      const camera = cameraManager.camera;
+      const plants = floraSimulation.getPool();
+      terrain.forestLight.update(simTime,camera.position,weatherState.rainIntensity,
+        lastAtmosphere.sunlightLevel,plants,faunaSimulation.getPool());
+      floraRenderer.rainFilm=terrain.forestLight.film.value;
       floraRenderer.update(
         simTime,
         cameraManager.camera,
@@ -1070,8 +1097,12 @@ function bootstrap(): void {
         selectedPlantId,
         floraAtmosphereScratch,
       );
+      traces.update(simTime,terrain,faunaSimulation,camera.position);
+      forestFloor.update(simTime,camera,plants,floraEnv,lastAtmosphere,sky.sunDirection);
+      canopy.update(simTime,camera.position,qualityManager.getLevel(),plants,sky.sunDirection,
+        lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h);
       faunaRenderer.update(
-        simTime,
+        Math.max(0, simTime - (1 - alpha) * clock.fixedStepSeconds),
         realDeltaSeconds,
         cameraManager.camera,
         cameraManager.getMode() === 'follow' ? selectedAnimalId : null,
@@ -1155,6 +1186,7 @@ function bootstrap(): void {
   const unsubscribeQuality = qualityManager.onChange((nextQuality) => {
     rendererManager.applyQuality(nextQuality);
     terrain.applyQuality(nextQuality);
+    forestFloor.applyQuality(nextQuality.level);
     water.applyQuality(nextQuality);
     sky.applyQuality(nextQuality);
     weatherSystem.applyQuality(nextQuality);
@@ -1279,6 +1311,9 @@ function bootstrap(): void {
     cameraManager.setFollowTargetProvider(null);
     cameraManager.dispose();
     input.dispose();
+    forestFloor.dispose();
+    canopy.dispose();
+    traces.dispose();
     terrain.dispose();
     water.dispose();
     sky.dispose();
@@ -1293,11 +1328,15 @@ function bootstrap(): void {
 }
 
 const localPreview = Boolean(document.getElementById('embedded-models'));
-if (location.hash === '#models') {
+if (location.hash === '#ecology') {
+  showStudy(document.getElementById('app')!);
+} else if (location.hash === '#gallery') {
+  showForestPreview(document.getElementById('app')!,new I18n(loadStoredLocale()??'th'));
+} else if (location.hash === '#models') {
   showModels();
 } else {
   bootstrap();
-  if(localPreview) {
+  if (localPreview && !document.querySelector('.study')) {
     const back = document.createElement('button');
     back.id = 'to-models';
     back.textContent = 'ดูโมเดล 3D';

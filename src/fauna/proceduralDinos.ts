@@ -54,6 +54,17 @@ const TEMP_UP = new THREE.Vector3();
 const TEMP_WORLD_UP = new THREE.Vector3(0, 1, 0);
 const TEMP_FALLBACK_UP = new THREE.Vector3(0, 0, 1);
 
+// Shape-preserving Hermite tangents flatten at local extrema. A thin
+// tail stays positive and a shoulder rounds over without a visible ridge.
+function radiusAt(rings: readonly TubeRing[], key: 'rx' | 'ry', i: number, t: number) {
+  const a = rings[i][key], b = rings[i + 1][key];
+  const delta = b - a;
+  const slope = (d: number) => d * delta > 0 ? (2 * d * delta) / (d + delta) : 0;
+  const start = i > 0 ? slope(a - rings[i - 1][key]) : delta;
+  const end = i + 2 < rings.length ? slope(rings[i + 2][key] - b) : delta;
+  return a + t * t * (3 - 2 * t) * delta + t * (1 - t) * ((1 - t) * start - t * end);
+}
+
 // Interpolate centers separately from the radii to avoid negative widths
 // along thin tails. Only runs once when building a species mesh.
 function refineProfile(source: readonly TubeRing[], steps: number): TubeRing[] {
@@ -67,8 +78,8 @@ function refineProfile(source: readonly TubeRing[], steps: number): TubeRing[] {
       const { x, y, z } = path.getPoint((i + t) / (source.length - 1));
       output.push({
         ...(t < .5 ? a : b), x, y, z,
-        rx: THREE.MathUtils.lerp(a.rx, b.rx, t),
-        ry: THREE.MathUtils.lerp(a.ry, b.ry, t),
+        rx: radiusAt(source, 'rx', i, t),
+        ry: radiusAt(source, 'ry', i, t),
       });
     }
   }
@@ -230,7 +241,7 @@ class PartGeometryBuilder {
         rx: last.rx * .74, ry: last.ry * .76 },
         { ...last, z: last.z + dir * last.ry * .4, rx: last.rx * .4, ry: last.ry * .44 }];
     }
-    radialSegments = axial ? 12 : Math.max(6, radialSegments);
+    radialSegments = axial ? 16 : Math.max(leg ? 10 : 6, radialSegments);
     const ringStarts: number[] = [];
 
     for (let r = 0; r < rings.length; r += 1) {

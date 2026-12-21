@@ -92,7 +92,7 @@ export function showModels() {
   function resize() {
     const w = app.clientWidth,
       h = app.clientHeight;
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2.25));
     renderer.setSize(w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -112,7 +112,7 @@ export function showModels() {
     }
     record.speciesId = species.id;
     record.stridePhase = 0.12;
-    record.vz = species.walkSpeedMps;
+    record.vz = species.walkSpeedMps * 0.76;
     record.y = species.locomotion === 'flying' ? 1.6 : 0;
     const size = Math.max(2, species.bodyLengthM * 0.86);
     key.position.set(-size, size * 1.6, size * 0.66);
@@ -155,7 +155,7 @@ export function showModels() {
     last = now;
     time += dt;
     const biped = species.locomotion === 'biped';
-    const speed = species.walkSpeedMps * 0.76;
+    const speed = record.vz;
     const stride = strideMetres(species.id, species.bodyHeightM, biped);
     record.stridePhase = (record.stridePhase + (dt * speed) / stride) % 1;
     record.animPhase += dt * (species.locomotion === 'flying' ? 4.2 : 2);

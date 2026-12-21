@@ -1,0 +1,76 @@
+<div id="jurassic-valley" lang="th">
+  <div class="j-header">
+    <h2>Jurassic Sim <span class="text-small text-muted">V5.2</span></h2>
+    <div class="viz-row">
+      <label for="jurassic-era" class="sr-only">ยุค</label>
+      <select class="form-select" id="jurassic-era" aria-label="ยุค">
+        <option value="triassic">ไทรแอสซิก</option>
+        <option value="jurassic" selected>จูแรสซิก</option>
+        <option value="cretaceous">ครีเทเชียส</option>
+      </select>
+    </div>
+    <span class="tabular-nums" data-clock></span>
+  </div>
+  <div class="j-landscape">
+    <canvas data-animal width="900" height="380" aria-label="โมเดลสัตว์สามมิติที่หมุนได้"></canvas>
+    <canvas hidden data-map class="cursor-interaction" aria-label="ตำแหน่งสัตว์ในหุบเขา"></canvas>
+    <div class="j-loading" data-loading role="status">กำลังสร้างหุบเขา…</div>
+  </div>
+  <div class="j-row">
+    <div aria-live="polite"><h3 data-name></h3><span class="text-small" data-detail></span></div>
+    <div class="viz-row">
+      <button type="button" class="btn" data-prev aria-label="สัตว์ตัวก่อนหน้า">‹</button>
+      <button type="button" class="btn" data-turn>หมุน</button>
+      <button type="button" class="btn" data-next aria-label="สัตว์ตัวถัดไป">›</button>
+      <button type="button" class="btn" data-switch>แผนที่</button>
+    </div>
+  </div>
+  <div class="j-vitals tabular-nums text-small" data-vitals></div>
+  <div class="j-row">
+    <div class="viz-row">
+      <button class="btn btn-primary" type="button" data-play>หยุด</button>
+      <button class="btn" type="button" data-speed="1">1×</button>
+      <button class="btn" type="button" data-speed="5" aria-pressed="true">5×</button>
+      <button class="btn" type="button" data-speed="20">20×</button>
+    </div>
+    <div class="viz-row">
+      <button class="btn" type="button" data-weather="auto" aria-pressed="true">ตามฤดู</button>
+      <button class="btn" type="button" data-weather="dry">ภัยแล้ง</button>
+      <button class="btn" type="button" data-weather="rain">ฝนตก</button>
+    </div>
+  </div>
+  <div class="j-row">
+    <div data-summary class="viz-row text-small tabular-nums"></div>
+    <span data-water class="text-small tabular-nums"></span>
+  </div>
+
+  <div class="j-row j-history">
+    <h3>ประชากรย้อนหลัง 1 วัน</h3>
+    <div data-legend class="viz-row text-small tabular-nums"></div>
+  </div>
+  <canvas class="j-chart" role="img" aria-label="จำนวนสัตว์แยกตามอาหาร"></canvas>
+
+  <div class="text-small" data-log></div>
+</div>
+<style>
+#jurassic-valley{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);color:var(--foreground)}
+#jurassic-valley .j-header,#jurassic-valley .j-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+#jurassic-valley .j-header{padding-inline-end:90px;min-height:40px}
+#jurassic-valley .j-landscape{position:relative;border-radius:14px;overflow:hidden;background:var(--muted)}
+#jurassic-valley canvas:not([hidden]){display:block;width:100%;height:auto}
+#jurassic-valley [data-animal]{touch-action:pan-y;cursor:grab}
+#jurassic-valley [data-animal]:active{cursor:grabbing}
+#jurassic-valley [data-map]{max-width:490px;margin:auto}
+#jurassic-valley .j-loading{position:absolute;top:42%;width:100%;text-align:center}
+#jurassic-valley .j-vitals{display:grid;grid-template-columns:repeat(4,auto);justify-content:space-between;gap:4px 12px}
+#jurassic-valley .j-history{padding-top:10px;border-top:1px solid var(--border)}
+#jurassic-valley [hidden]{display:none}
+#jurassic-valley .j-chart:not([hidden]){height:108px;color:var(--foreground)}
+#jurassic-valley [data-log]{min-height:1.6em;color:var(--muted-foreground)}
+#jurassic-valley .j-key{display:inline-flex;align-items:center;gap:5px}
+@media(prefers-color-scheme:dark){#jurassic-valley .j-landscape canvas{filter:brightness(.88)}}
+@media(max-width:460px){#jurassic-valley{gap:9px}#jurassic-valley .j-header{gap:4px 8px}#jurassic-valley .j-vitals{grid-template-columns:1fr 1fr}}
+</style>
+<script>
+/* FIELD_BUNDLE */
+</script>

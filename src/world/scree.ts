@@ -1,22 +1,12 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../core/seededRandom';
 
-// Keep a separate random stream and retain the first clusters on lower settings.
 // Interpolate the rendered triangles so the stones sit on the visible surface.
-export function createScree(
-  seed: string,
-  chunks: THREE.Mesh[],
-  grid: number,
-  size: number,
-  water: number,
-  tint: THREE.Color,
-  attempts: number,
-) {
-  const random = new SeededRandom(seed + '::scree');
+export function surfaceSampler(chunks: THREE.Mesh[], grid: number, size: number) {
   const cells = grid / Math.sqrt(chunks.length);
-  const sample = (x: number, z: number) => {
-    const u = (x / size + 0.5) * grid,
-      v = (z / size + 0.5) * grid;
+  return (x: number, z: number) => {
+    const u = THREE.MathUtils.clamp((x / size + 0.5) * grid, 0, grid - 1e-6),
+      v = THREE.MathUtils.clamp((z / size + 0.5) * grid, 0, grid - 1e-6);
     const i = Math.floor(u),
       j = Math.floor(v);
     const mesh = chunks[Math.floor(j / cells) * Math.sqrt(chunks.length) + Math.floor(i / cells)];
@@ -30,8 +20,27 @@ export function createScree(
       fx + fz <= 1
         ? pos.getY(a) * (1 - fx - fz) + b * fx + c * fz
         : pos.getY(a + cells + 2) * (fx + fz - 1) + b * (1 - fz) + c * (1 - fx);
-    return { h, steep: mesh.geometry.getAttribute('normal').getY(a) < 0.953 };
+    const normal = mesh.geometry.getAttribute('normal');
+    return {
+      h,
+      steep: normal.getY(a) < 0.953,
+      moisture: mesh.geometry.getAttribute('aDamp').getX(a),
+      nx: normal.getX(a),
+      nz: normal.getZ(a),
+    };
   };
+}
+
+// Keep a separate random stream and retain the first clusters on lower settings.
+export function createScree(
+  seed: string,
+  sample: ReturnType<typeof surfaceSampler>,
+  size: number,
+  water: number,
+  tint: THREE.Color,
+  attempts: number,
+) {
+  const random = new SeededRandom(seed + '::scree');
   const stone = new THREE.IcosahedronGeometry(1, 0);
   const attr = stone.getAttribute('position');
   const colors = [];

@@ -406,7 +406,25 @@ export interface FaunaSpeciesConfig {
 /**
  * Mutable pooled state record for an individual simulated animal.
  */
+export interface AnimalMemory {
+  serial: number;
+  caution: number;
+  stress: number;
+  guardian: number;
+  guarding: boolean;
+  roost: {x:number;z:number;groundY:number}|null;
+  feeding: number;
+  scanning: number;
+  meat: number;
+  water: RememberedSite | null;
+  food: RememberedSite | null;
+  danger: RememberedSite | null;
+  avoid: RememberedSite | null;
+}
+interface RememberedSite {x:number; z:number; ttl:number}
+
 export interface FaunaRecord {
+  mind: AnimalMemory;
   id: number;
   active: boolean;
   speciesId: string;
@@ -479,6 +497,8 @@ export interface FaunaEnvironmentInput {
  * Lightweight snapshot of a followed animal for camera tracking and HUD display.
  */
 export interface FollowTargetPose {
+  activityKey:string;
+  stress:number;
   id: number;
   speciesId: string;
   x: number;

@@ -1,3 +1,5 @@
+import { detour } from './detour';
+import { activityKey, newMemory, elapse, danger, risk, canProtect, consumeMeat } from './ecology';
 import { strideMetres } from './gait';
 import { SeededRandom } from '../core/seededRandom';
 import type {
@@ -114,6 +116,24 @@ export class FaunaSimulation {
   private migrationCheckTimer = 4.0;
 
   // Cumulative ecological event counters.
+  private serial = 0;
+  private elapsed = 0;
+  private fish = 12;
+  private readonly routes = new Map<
+    number,
+    { x: number; z: number; remaining: number; seconds: number; path: ReturnType<typeof detour> }
+  >();
+  readonly events: { time: number; species: string; kind: string; serial: number }[] = [];
+  private note(record: FaunaRecord, kind: string) {
+    this.events.unshift({
+      time: this.elapsed,
+      species: record.speciesId,
+      kind,
+      serial: record.mind.serial,
+    });
+    if (this.events.length > 32) this.events.pop();
+  }
+
   private births = 0;
   private deaths = 0;
   private migrations = 0;
@@ -231,6 +251,8 @@ export class FaunaSimulation {
 
     return {
       id: record.id,
+      activityKey: activityKey(record),
+      stress: record.mind.stress,
       speciesId: record.speciesId,
       x: record.x,
       y: record.y,
@@ -423,6 +445,8 @@ export class FaunaSimulation {
 
   private stepFixed(dt: number, env: FaunaEnvironmentInput): void {
     this.tickCount += 1;
+    this.elapsed += dt;
+    this.fish = Math.min(12, this.fish + dt * 0.045 * (1 + env.rainIntensity));
 
     // Decay per-species migration cooldowns.
     for (let s = 0; s < this.speciesList.length; s += 1) {
@@ -468,6 +492,8 @@ export class FaunaSimulation {
         }
 
         if (record.decayProgress >= 1) {
+          this.flora.deposit(record.x, record.z, 0.18 + record.mind.meat * 0.32);
+          this.note(record, 'decay');
           this.deactivateAnimal(slotId);
           // Swap-remove moved the last active slot into `i`; re-evaluate `i`.
           continue;
@@ -476,6 +502,8 @@ export class FaunaSimulation {
         continue;
       }
 
+      elapse(record.mind, dt, record.state === 'sleep');
+      record.mind.guarding = false;
       // Tick cooldowns and alerts.
       if (record.reproCooldown > 0) {
         record.reproCooldown = Math.max(0, record.reproCooldown - dt);
@@ -503,7 +531,7 @@ export class FaunaSimulation {
       record.ageSeconds += dt;
       this.updateAgeStage(record, species);
       if (record.ageSeconds >= species.lifespanSeconds) {
-        this.transitionToDie(record, speciesIdx);
+        this.transitionToDie(record, speciesIdx, 'age');
         i += 1;
         continue;
       }
@@ -512,14 +540,13 @@ export class FaunaSimulation {
       const isDefending = record.state === 'flee' && this.slotDefenseTimer[slotId] > 0;
       const isStalking = record.state === 'hunt' && this.slotStalking[slotId] === 1;
       const sleepMult = record.state === 'sleep' ? 0.35 : 1.0;
-      const runMult =
-        isDefending
-          ? 1.0
-          : isStalking
-            ? 1.05
-            : record.state === 'flee' || record.state === 'hunt'
-              ? 1.55
-              : 1.0;
+      const runMult = isDefending
+        ? 1.0
+        : isStalking
+          ? 1.05
+          : record.state === 'flee' || record.state === 'hunt'
+            ? 1.55
+            : 1.0;
       const thirstMult = Math.max(0.65, env.thirstRateMultiplier);
       record.hunger = clamp01(record.hunger + species.hungerRatePerSec * sleepMult * runMult * dt);
       record.thirst = clamp01(
@@ -529,17 +556,19 @@ export class FaunaSimulation {
       if (record.state === 'sleep') {
         record.energy = clamp01(record.energy + 0.045 * dt);
       } else {
-        const energyMult =
-          isDefending
-            ? 0.7
-            : isStalking
-              ? 0.85
-              : record.state === 'flee' || record.state === 'hunt'
-                ? 2.2
-                : record.state === 'graze' || record.state === 'drink'
-                  ? 0.5
-                  : 1.0;
-        record.energy = clamp01(record.energy - species.energyDrainPerSec * energyMult * dt);
+        const energyMult = isDefending
+          ? 0.7
+          : isStalking
+            ? 0.85
+            : record.state === 'flee' || record.state === 'hunt'
+              ? 2.2
+              : record.state === 'graze' || record.state === 'drink'
+                ? 0.5
+                : 1.0;
+        record.energy = clamp01(
+          record.energy -
+            species.energyDrainPerSec * energyMult * (1 + 0.32 * record.mind.stress) * dt,
+        );
       }
 
       // Health recovery or starvation/dehydration decline.
@@ -550,7 +579,11 @@ export class FaunaSimulation {
       }
 
       if (record.health <= 0) {
-        this.transitionToDie(record, speciesIdx);
+        this.transitionToDie(
+          record,
+          speciesIdx,
+          record.thirst >= 0.98 ? 'dehydration' : 'starvation',
+        );
         i += 1;
         continue;
       }
@@ -588,7 +621,7 @@ export class FaunaSimulation {
 
           if (hazard.radius > 0 && distSq <= hazard.radius * hazard.radius) {
             const dist = Math.sqrt(distSq);
-            const score = (1 - dist / hazard.radius) + Math.max(0, hazard.intensity);
+            const score = 1 - dist / hazard.radius + Math.max(0, hazard.intensity);
             if (score > threatScore) {
               threatScore = score;
               threatHazardX = hazard.x;
@@ -600,7 +633,7 @@ export class FaunaSimulation {
         if (hazardLethalDps > 0) {
           record.health = Math.max(0, record.health - hazardLethalDps * dt);
           if (record.health <= 0) {
-            this.transitionToDie(record, speciesIdx);
+            this.transitionToDie(record, speciesIdx, 'hazard');
             i += 1;
             continue;
           }
@@ -612,11 +645,7 @@ export class FaunaSimulation {
       }
 
       // Check predator threats (skipped while already fleeing or with no predators).
-      if (
-        allowHeavyQuery &&
-        species.predatorSpeciesIds.length > 0 &&
-        record.state !== 'flee'
-      ) {
+      if (allowHeavyQuery && species.predatorSpeciesIds.length > 0 && record.state !== 'flee') {
         const threat = this.findNearestPredator(record, species, sightScale);
         if (threat !== null) {
           const threatDist = Math.hypot(threat.x - record.x, threat.z - record.z);
@@ -630,6 +659,7 @@ export class FaunaSimulation {
             this.enterFlee(record, threat, species);
           }
           this.alertHerdMembers(record, threat);
+          this.note(record, 'alarm');
         }
       }
 
@@ -638,15 +668,40 @@ export class FaunaSimulation {
       const lastX = record.x;
       const lastZ = record.z;
       if (species.locomotion === 'flying') {
-        this.updateFlyingAnimal(record, species, speciesIdx, dt, env, sightScale, rainSlow, isNight, allowHeavyQuery);
+        this.updateFlyingAnimal(
+          record,
+          species,
+          speciesIdx,
+          dt,
+          env,
+          sightScale,
+          rainSlow,
+          isNight,
+          allowHeavyQuery,
+        );
       } else {
-        this.updateTerrestrialAnimal(record, species, speciesIdx, dt, env, sightScale, rainSlow, isNight, allowHeavyQuery);
+        this.updateTerrestrialAnimal(
+          record,
+          species,
+          speciesIdx,
+          dt,
+          env,
+          sightScale,
+          rainSlow,
+          isNight,
+          allowHeavyQuery,
+        );
       }
 
       if (species.locomotion !== 'flying') {
-        const stride = strideMetres(species.id,species.bodyHeightM,species.locomotion==='biped');
-        const distance = Math.hypot(record.x-lastX,record.z-lastZ);
-        record.stridePhase=(record.stridePhase+distance/Math.max(.01,stride*record.scale))%1;
+        const stride = strideMetres(
+          species.id,
+          species.bodyHeightM,
+          species.locomotion === 'biped',
+        );
+        const distance = Math.hypot(record.x - lastX, record.z - lastZ);
+        record.stridePhase =
+          (record.stridePhase + distance / Math.max(0.01, stride * record.scale)) % 1;
       }
       // Advance animation stride/wing cycle phase proportional to ground speed.
       const speed = Math.hypot(record.vx, record.vz);
@@ -698,6 +753,45 @@ export class FaunaSimulation {
         const dz = record.z - threat.z;
         const dist = Math.hypot(dx, dz);
 
+        // A healthy herd adult attempts to stand between a nearby calf and the threat.
+        if (
+          isHerbivore &&
+          species.socialMode === 'herd' &&
+          record.ageStage === 'adult' &&
+          dist < 24 &&
+          !safe
+        ) {
+          const calf = this.pool.find(
+            (child) => child.active && child.state !== 'die' && canProtect(record, child),
+          );
+          if (calf) {
+            const span = Math.hypot(threat.x - calf.x, threat.z - calf.z) || 1;
+            const f = Math.min(0.6, (species.bodyRadiusM * 2 + 2) / span);
+            const tx = lerp(calf.x, threat.x, f),
+              tz = lerp(calf.z, threat.z, f);
+            record.mind.guarding = true;
+            if (Math.hypot(tx - record.x, tz - record.z) > 1.6) {
+              this.moveTerrestrialToward(
+                record,
+                species,
+                tx,
+                tz,
+                species.runSpeedMps * 0.82 * rainSlow,
+                dt,
+                env.waterLevel,
+              );
+            } else {
+              record.vx = record.vz = 0;
+              const turn = species.turnSpeedRadps * dt;
+              record.heading = wrapAngle(
+                record.heading +
+                  clamp(wrapAngle(Math.atan2(-dx, -dz) - record.heading), -turn, turn),
+              );
+            }
+            return;
+          }
+        }
+
         // Large armored/giant adults hold ground briefly and face close predators.
         if (isDefensiveHerbivore(record)) {
           if (
@@ -740,8 +834,7 @@ export class FaunaSimulation {
         return;
       }
 
-      const fleeSpeed =
-        species.runSpeedMps * rainSlow * (record.energy < 0.12 ? 0.72 : 1.0);
+      const fleeSpeed = species.runSpeedMps * rainSlow * (record.energy < 0.12 ? 0.72 : 1.0);
       this.moveTerrestrialToward(record, species, fleeX, fleeZ, fleeSpeed, dt, env.waterLevel);
       return;
     }
@@ -768,6 +861,11 @@ export class FaunaSimulation {
       const mate = this.getAnimalById(record.targetAnimalId);
       if (
         mate === undefined ||
+        mate.speciesId !== species.id ||
+        mate.reproCooldown > 0 ||
+        record.reproCooldown > 0 ||
+        mate.ageStage !== 'adult' ||
+        mate.state === 'flee' ||
         mate.state === 'die' ||
         this.speciesLivingCounts[speciesIdx] >= this.getSpeciesCap(speciesIdx) ||
         record.stateTimer <= 0
@@ -794,111 +892,104 @@ export class FaunaSimulation {
       return;
     }
 
-    // Drink state.
-    if (record.state === 'drink') {
-      const waterDepthAtPos = Math.max(
-        0,
-        env.waterLevel - this.terrain.getHeightAt(record.x, record.z),
-      );
-      const distToTarget = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
-      if (distToTarget <= Math.max(2.6, species.bodyRadiusM * 1.4) || waterDepthAtPos >= 0.03) {
-        // Drinking in place at the safe shoreline.
-        record.vx = 0;
-        record.vz = 0;
-        record.y = this.terrain.getHeightAt(record.x, record.z);
-        record.bank = lerp(record.bank, 0, Math.min(1, dt * 4));
-        if (record.stateTimer <= 0) {
-          record.thirst = 0;
-          record.energy = clamp01(record.energy + 0.08);
-          this.drinksCompleted += 1;
-          this.enterWander(record, species);
-        }
-      } else {
-        this.moveTerrestrialToward(
-          record,
-          species,
-          record.targetX,
-          record.targetZ,
-          species.walkSpeedMps * rainSlow,
-          dt,
-          env.waterLevel,
-        );
-        if (record.stateTimer <= -18) {
-          // Fallback if path to bank took too long.
-          record.thirst = Math.max(0, record.thirst - 0.55);
-          this.drinksCompleted += 1;
-          this.enterWander(record, species);
+    // Traveling does not count toward the time spent drinking or eating.
+    if (record.state === 'drink' || record.state === 'graze') {
+      const drinking = record.state === 'drink';
+      const m = record.mind;
+      let distance = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+      const reach = Math.max(drinking ? 2.4 : 2.8, species.bodyRadiusM * 1.75);
+      const plant = this.flora.getPlantById(record.targetPlantId);
+      // Stop at the first reachable shoreline, even if another bank was the goal.
+      if (
+        drinking &&
+        distance > reach &&
+        record.y < env.waterLevel + 1.4 &&
+        record.y >= env.waterLevel
+      ) {
+        for (let i = 0; i < 8; i++) {
+          const angle = record.heading + (i * Math.PI) / 4;
+          const x = record.x + Math.sin(angle) * reach,
+            z = record.z + Math.cos(angle) * reach;
+          if (this.terrain.getHeightAt(x, z) < env.waterLevel) {
+            record.targetX = x;
+            record.targetZ = z;
+            distance = reach;
+            break;
+          }
         }
       }
-      return;
-    }
-
-    // Graze state (herbivore browsing + small pack carnivore foraging/scavenging).
-    if (record.state === 'graze') {
-      if (isPackCarnivore) {
-        const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
-        if (dist <= 2.2) {
-          record.vx = 0;
-          record.vz = 0;
-          record.y = this.terrain.getHeightAt(record.x, record.z);
-          if (record.stateTimer <= 0) {
-            record.hunger = Math.max(0, record.hunger - 0.62);
-            record.energy = clamp01(record.energy + 0.06);
-            this.grazesCompleted += 1;
-            this.enterWander(record, species);
-          }
-        } else {
-          this.moveTerrestrialToward(
-            record,
-            species,
-            record.targetX,
-            record.targetZ,
-            species.walkSpeedMps * 1.15 * rainSlow,
-            dt,
-            env.waterLevel,
-          );
-          if (record.stateTimer <= -12) {
-            record.hunger = Math.max(0, record.hunger - 0.45);
-            this.grazesCompleted += 1;
-            this.enterWander(record, species);
-          }
-        }
+      const atWater = drinking && record.y < env.waterLevel;
+      const invalid = drinking
+        ? !atWater && this.terrain.getHeightAt(record.targetX, record.targetZ) > env.waterLevel
+        : isHerbivore &&
+          (!plant ||
+            plant.stage === 'dead' ||
+            plant.y < env.waterLevel - 0.12 ||
+            plant.x !== record.targetX ||
+            plant.z !== record.targetZ);
+      if (
+        invalid ||
+        record.stateTimer <= 0 ||
+        (!drinking && record.thirst > 0.94 && record.hunger < 0.89)
+      ) {
+        m.avoid = { x: record.targetX, z: record.targetZ, ttl: 48 };
+        if (drinking) m.water = null;
+        this.enterWander(record, species);
         return;
       }
-
-      const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
-      if (dist <= Math.max(3.0, species.bodyRadiusM * 1.65)) {
-        record.vx = 0;
-        record.vz = 0;
-        record.y = this.terrain.getHeightAt(record.x, record.z);
-        record.bank = lerp(record.bank, 0, Math.min(1, dt * 4));
-        if (record.stateTimer <= 0) {
-          if (record.targetPlantId >= 0) {
-            this.flora.damagePlant(record.targetPlantId, 0.28);
-          }
-          record.hunger = Math.max(0, record.hunger - 0.62);
-          record.energy = clamp01(record.energy + 0.07);
-          this.grazesCompleted += 1;
-          record.targetPlantId = -1;
-          this.enterWander(record, species);
-        }
-      } else {
+      if (!atWater && distance > reach) {
+        m.feeding = 0;
+        const next = this.resourceWaypoint(record, species, env.waterLevel, dt);
         this.moveTerrestrialToward(
           record,
           species,
-          record.targetX,
-          record.targetZ,
+          next.x,
+          next.z,
           species.walkSpeedMps * rainSlow,
           dt,
           env.waterLevel,
         );
-        if (record.stateTimer <= -16) {
-          record.hunger = Math.max(0, record.hunger - 0.35);
-          this.grazesCompleted += 1;
-          record.targetPlantId = -1;
-          this.enterWander(record, species);
-        }
+        return;
       }
+      record.vx = record.vz = 0;
+      record.y = this.terrain.getHeightAt(record.x, record.z);
+      const turn = species.turnSpeedRadps * dt;
+      record.heading = wrapAngle(
+        record.heading +
+          clamp(
+            wrapAngle(
+              Math.atan2(record.targetX - record.x, record.targetZ - record.z) - record.heading,
+            ),
+            -turn,
+            turn,
+          ),
+      );
+      m.feeding += dt;
+      if (m.feeding < (drinking ? 2.6 : 3.2)) return;
+      if (drinking) {
+        m.water = {
+          x: atWater ? record.x : record.targetX,
+          z: atWater ? record.z : record.targetZ,
+          ttl: 650,
+        };
+        record.thirst = 0;
+        this.drinksCompleted++;
+        this.note(record, 'drink');
+      } else {
+        const meal = isPackCarnivore
+          ? this.flora.forageAt(record.x, record.z)
+          : this.flora.browse(record.targetPlantId);
+        if (meal <= 0.01) {
+          this.enterWander(record, species);
+          return;
+        }
+        record.hunger = Math.max(0, record.hunger - meal);
+        m.food = { x: record.targetX, z: record.targetZ, ttl: 320 };
+        this.grazesCompleted++;
+        this.note(record, 'graze');
+      }
+      record.energy = clamp01(record.energy + 0.06);
+      this.enterWander(record, species);
       return;
     }
 
@@ -919,14 +1010,32 @@ export class FaunaSimulation {
         targetSpeciesIdx >= 0 ? this.speciesList[targetSpeciesIdx].bodyRadiusM : 0.8;
       const dist = Math.hypot(target.x - record.x, target.z - record.z);
 
+      // A dependent calf near a fit guardian is a less attractive target.
+      if (
+        target.state !== 'die' &&
+        target.ageStage === 'juvenile' &&
+        dist < 13 &&
+        record.hunger < 0.84 &&
+        this.pool.some((a) => canProtect(a, target))
+      ) {
+        this.slotDeterredTargetId[record.id] = target.id;
+        this.slotDeterredTimer[record.id] = 20;
+        this.enterWander(record, species);
+        this.note(record, 'repelled');
+        return;
+      }
       // Scavenge an already-dying carcass (non-violent).
       if (target.state === 'die') {
         this.slotStalking[record.id] = 0;
+        if (target.mind.meat < 0.01 || target.decayProgress >= 0.72) {
+          this.enterWander(record, species);
+          return;
+        }
         if (dist <= species.bodyRadiusM + targetRadius + 1.8) {
-          record.hunger = 0;
+          record.hunger -= consumeMeat(target.mind, record.hunger);
+          this.note(record, 'scavenge');
           record.energy = clamp01(record.energy + 0.14);
-          record.satiatedCooldown = this.rng.range(110, 170);
-          this.huntsCompleted += 1;
+          record.satiatedCooldown = record.hunger > 0.3 ? 8 : this.rng.range(55, 90);
           this.enterWander(record, species);
         } else {
           this.moveTerrestrialToward(
@@ -943,12 +1052,16 @@ export class FaunaSimulation {
       }
 
       // Live pursuit takedown.
-      if (dist <= species.bodyRadiusM + targetRadius + 1.45) {
+      if (
+        dist <= species.bodyRadiusM + targetRadius + 1.45 &&
+        !(this.slotDefenseTimer[target.id] > 0 && record.hunger < 0.78)
+      ) {
         this.slotStalking[record.id] = 0;
-        this.transitionToDie(target, targetSpeciesIdx);
-        record.hunger = 0;
+        this.transitionToDie(target, targetSpeciesIdx, 'predation');
+        record.hunger -= consumeMeat(target.mind, record.hunger);
+        this.note(record, 'hunt');
         record.energy = clamp01(record.energy - 0.12);
-        record.satiatedCooldown = this.rng.range(135, 215);
+        record.satiatedCooldown = record.hunger > 0.3 ? 8 : this.rng.range(55, 95);
         this.huntsCompleted += 1;
         this.enterWander(record, species);
         return;
@@ -1023,37 +1136,40 @@ export class FaunaSimulation {
         }
       }
 
-      this.moveTerrestrialToward(
-        record,
-        species,
-        aimX,
-        aimZ,
-        chaseSpeed,
-        dt,
-        env.waterLevel,
-      );
+      this.moveTerrestrialToward(record, species, aimX, aimZ, chaseSpeed, dt, env.waterLevel);
       return;
     }
 
+    if (record.mind.scanning > 0 && record.thirst < 0.78 && record.hunger < 0.8) {
+      record.vx = record.vz = 0;
+      return;
+    }
     // Wander state: evaluate drives and select next behavior.
     if (allowHeavyQuery && record.stateTimer <= 0) {
       // 1. Sleep when tired (or resting at night when mostly satisfied).
       if (
-        record.energy < 0.24 ||
-        (isNight && record.energy < 0.62 && record.hunger < 0.72 && record.thirst < 0.72 && this.rng.chance(0.5))
+        (record.energy < 0.24 && record.thirst < 0.86 && record.hunger < 0.86) ||
+        (isNight &&
+          record.energy < 0.62 &&
+          record.hunger < 0.72 &&
+          record.thirst < 0.72 &&
+          this.rng.chance(0.5))
       ) {
         this.enterSleep(record, isNight);
         return;
       }
 
       // 2. Drink when thirsty.
-      if (record.thirst > 0.56) {
-        const spot = this.findNearestWaterSpot(record.x, record.z, env.waterLevel);
+      if (
+        record.thirst > 0.56 - 0.12 * Math.max(0, env.thirstRateMultiplier - 1) &&
+        (record.hunger < 0.86 || record.thirst >= record.hunger - 0.04)
+      ) {
+        const spot = this.findNearestWaterSpot(record, env.waterLevel, species);
         if (spot !== null) {
           record.state = 'drink';
           record.targetX = spot.x;
           record.targetZ = spot.z;
-          record.stateTimer = this.rng.range(2.5, 4.8);
+          record.stateTimer = this.travelBudget(record, species);
           return;
         }
       }
@@ -1095,7 +1211,7 @@ export class FaunaSimulation {
           record.targetPlantId = plant.id;
           record.targetX = plant.x;
           record.targetZ = plant.z;
-          record.stateTimer = this.rng.range(2.6, 4.8);
+          record.stateTimer = this.travelBudget(record, species);
           return;
         }
       }
@@ -1121,6 +1237,9 @@ export class FaunaSimulation {
         }
       }
 
+      if (this.rng.chance(0.09 * record.mind.caution + 0.42 * record.mind.stress)) {
+        record.mind.scanning = this.rng.range(1.1, 2.8);
+      }
       // Otherwise choose a new wander waypoint with herd/territory bias.
       this.pickTerrestrialWanderTarget(record, species, env);
     }
@@ -1149,6 +1268,7 @@ export class FaunaSimulation {
   ): void {
     // Flee state (e.g. escaping an active disaster hazard).
     if (record.state === 'flee') {
+      record.mind.roost = null;
       if (record.stateTimer <= 0) {
         this.enterWander(record, species);
         return;
@@ -1163,6 +1283,38 @@ export class FaunaSimulation {
         dt,
         env.waterLevel,
       );
+      return;
+    }
+
+    // Approach a dry roost before descending. A failed approach gives no rest.
+    if (record.state === 'wander' && record.mind.roost) {
+      const roost = record.mind.roost;
+      if (
+        record.stateTimer <= 0 ||
+        record.thirst > 0.89 ||
+        record.hunger > 0.9 ||
+        roost.groundY <= env.waterLevel
+      ) {
+        this.enterWander(record, species);
+      } else if (
+        Math.hypot(record.x - roost.x, record.z - roost.z) < 5 &&
+        record.y < roost.groundY + 5 &&
+        this.terrain.getHeightAt(record.x, record.z) > env.waterLevel
+      ) {
+        record.mind.roost = null;
+        this.enterSleep(record, isNight);
+      } else {
+        this.moveFlyingToward(
+          record,
+          species,
+          roost.x,
+          roost.groundY + 1,
+          roost.z,
+          species.walkSpeedMps * rainSlow,
+          dt,
+          env.waterLevel,
+        );
+      }
       return;
     }
 
@@ -1198,13 +1350,30 @@ export class FaunaSimulation {
         dt,
         env.waterLevel,
       );
-      if (dist < 5.5 || record.stateTimer <= 0) {
+      if (record.stateTimer <= 0) {
+        this.enterWander(record, species);
+        return;
+      }
+      if (
+        Math.hypot(record.targetX - record.x, record.targetZ - record.z) < 5.5 &&
+        record.y <= env.waterLevel + 4 &&
+        this.terrain.getHeightAt(record.x, record.z) < env.waterLevel
+      ) {
         if (record.state === 'graze') {
+          if (this.fish < 1) {
+            this.enterWander(record, species);
+            return;
+          }
+          this.fish--;
+          this.note(record, 'fish');
+          record.mind.food = { x: record.x, z: record.z, ttl: 320 };
           record.hunger = Math.max(0, record.hunger - 0.65);
           record.energy = clamp01(record.energy + 0.08);
           this.grazesCompleted += 1;
         } else {
           record.thirst = 0;
+          this.note(record, 'drink');
+          record.mind.water = { x: record.x, z: record.z, ttl: 650 };
           record.energy = clamp01(record.energy + 0.06);
           this.drinksCompleted += 1;
         }
@@ -1218,6 +1387,11 @@ export class FaunaSimulation {
       const mate = this.getAnimalById(record.targetAnimalId);
       if (
         mate === undefined ||
+        mate.speciesId !== species.id ||
+        mate.reproCooldown > 0 ||
+        record.reproCooldown > 0 ||
+        mate.ageStage !== 'adult' ||
+        mate.state === 'flee' ||
         mate.state === 'die' ||
         this.speciesLivingCounts[speciesIdx] >= this.getSpeciesCap(speciesIdx) ||
         record.stateTimer <= 0
@@ -1247,37 +1421,38 @@ export class FaunaSimulation {
     // Wander / soar above the valley.
     if (allowHeavyQuery && record.stateTimer <= 0) {
       if (
-        record.energy < 0.25 ||
-        (isNight && record.energy < 0.62 && this.rng.chance(0.45))
+        record.thirst < 0.72 &&
+        record.hunger < 0.7 &&
+        (record.energy < 0.25 || (isNight && record.energy < 0.62 && this.rng.chance(0.45)))
       ) {
         const roost = this.pickRoostSpot();
         if (roost !== null) {
-          record.state = 'sleep';
+          record.mind.roost = roost;
           record.targetX = roost.x;
           record.targetZ = roost.z;
           record.targetY = roost.groundY + 0.08;
-          record.stateTimer = this.rng.range(10, 22);
+          record.stateTimer = this.travelBudget(record, species);
           return;
         }
       }
 
       if (record.thirst > 0.56 && this.flightWaterSpots.length > 0) {
-        const spot = this.rng.pick(this.flightWaterSpots);
+        const spot = this.flightBank(record.mind.water, env.waterLevel);
         record.state = 'drink';
         record.targetX = spot.x;
         record.targetZ = spot.z;
         record.targetY = env.waterLevel + 1.85;
-        record.stateTimer = 18;
+        record.stateTimer = this.travelBudget(record, species);
         return;
       }
 
       if (record.hunger > 0.44 && this.flightWaterSpots.length > 0) {
-        const spot = this.rng.pick(this.flightWaterSpots);
+        const spot = this.flightBank(record.mind.food, env.waterLevel);
         record.state = 'graze';
         record.targetX = spot.x;
         record.targetZ = spot.z;
         record.targetY = env.waterLevel + 1.9;
-        record.stateTimer = 18;
+        record.stateTimer = this.travelBudget(record, species);
         return;
       }
 
@@ -1306,8 +1481,7 @@ export class FaunaSimulation {
       this.slotThermalPhase[record.id] =
         (this.slotThermalPhase[record.id] + dt * 0.42) % (Math.PI * 2);
       const tIdx =
-        ((this.slotThermalIndex[record.id] % this.thermalSpots.length) +
-          this.thermalSpots.length) %
+        ((this.slotThermalIndex[record.id] % this.thermalSpots.length) + this.thermalSpots.length) %
         this.thermalSpots.length;
       const thermal = this.thermalSpots[tIdx];
       const ang = Math.atan2(record.x - thermal.x, record.z - thermal.z);
@@ -1357,6 +1531,8 @@ export class FaunaSimulation {
     dt: number,
     waterLevel: number,
   ): void {
+    // Fatigue reduces sustained speed without stranding thirsty animals.
+    speed *= 0.68 + 0.32 * Math.min(1, record.energy / 0.28);
     // Base steering vector toward goal.
     let dx = targetX - record.x;
     let dz = targetZ - record.z;
@@ -1392,8 +1568,7 @@ export class FaunaSimulation {
         (isPackSpecies && record.state === 'graze'));
     const boidRadiusSq = isPackSpecies ? 36 * 36 : 42 * 42;
     const protectJuvenile =
-      record.ageStage === 'juvenile' &&
-      (record.state === 'wander' || record.state === 'flee');
+      record.ageStage === 'juvenile' && (record.state === 'wander' || record.state === 'flee');
 
     for (let i = 0; i < this.activeCount; i += 1) {
       const otherId = this.activeIndices[i];
@@ -1419,11 +1594,7 @@ export class FaunaSimulation {
       }
 
       if (other.speciesId === record.speciesId) {
-        if (
-          useBoids &&
-          dSq < boidRadiusSq &&
-          (other.herdId === record.herdId || isPackSpecies)
-        ) {
+        if (useBoids && dSq < boidRadiusSq && (other.herdId === record.herdId || isPackSpecies)) {
           if (other.state !== 'sleep') {
             alignX += Math.sin(other.heading);
             alignZ += Math.cos(other.heading);
@@ -1435,7 +1606,12 @@ export class FaunaSimulation {
 
         if (protectJuvenile && other.ageStage === 'adult') {
           // Slightly prefer same-herd adults when choosing a protector.
-          const biasSq = other.herdId === record.herdId ? dSq * 0.72 : dSq;
+          const biasSq =
+            record.mind.guardian === other.mind.serial
+              ? dSq * 0.24
+              : other.herdId === record.herdId
+                ? dSq * 0.72
+                : dSq;
           if (biasSq < nearestAdultDistSq) {
             nearestAdultDistSq = biasSq;
             nearestAdultX = other.x;
@@ -1577,8 +1753,16 @@ export class FaunaSimulation {
     } else {
       // Gentle escape nudge toward valley center if boxed in.
       const toCenterLen = Math.hypot(record.x, record.z) || 1;
-      const escX = clamp(record.x - (record.x / toCenterLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
-      const escZ = clamp(record.z - (record.z / toCenterLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
+      const escX = clamp(
+        record.x - (record.x / toCenterLen) * stepDist * 0.5,
+        -EDGE_LIMIT,
+        EDGE_LIMIT,
+      );
+      const escZ = clamp(
+        record.z - (record.z / toCenterLen) * stepDist * 0.5,
+        -EDGE_LIMIT,
+        EDGE_LIMIT,
+      );
       const escDepth = Math.max(0, waterLevel - this.terrain.getHeightAt(escX, escZ));
       if (escDepth <= Math.max(species.maxWaterDepthM, 0.45)) {
         record.x = escX;
@@ -1681,12 +1865,14 @@ export class FaunaSimulation {
     record.vz = cosH * airSpeed;
 
     const groundOrWater = Math.max(this.terrain.getHeightAt(record.x, record.z), waterLevel);
-    const minAlt = record.state === 'graze' || record.state === 'drink' ? groundOrWater + 1.3 : groundOrWater + 12;
+    const lowPass =
+      record.state === 'graze' || record.state === 'drink' || record.mind.roost !== null;
+    const minAlt = groundOrWater + (lowPass ? 1.3 : 12);
     const maxAlt = groundOrWater + 34;
     const clampedTargetY = clamp(targetY, minAlt, maxAlt);
     const prevY = record.y;
     record.y = lerp(record.y, clampedTargetY, Math.min(1, dt * 1.4));
-    record.y = clamp(record.y, minAlt - 0.3, maxAlt + 4);
+    record.y = clamp(record.y, groundOrWater + 1, maxAlt + 4);
 
     const vy = (record.y - prevY) / Math.max(0.001, dt);
     const desiredPitch = clamp(-Math.atan2(vy, Math.max(1, airSpeed)), -0.42, 0.42);
@@ -1719,11 +1905,9 @@ export class FaunaSimulation {
       return false;
     }
 
-    // Approximate slope via small finite difference to avoid full sampleAt allocation.
-    const step = 0.8;
-    const hx = this.terrain.getHeightAt(x + step, z) - groundY;
-    const hz = this.terrain.getHeightAt(x, z + step) - groundY;
-    const slope = Math.hypot(hx, hz) / Math.hypot(hx, hz, step);
+    // Use the rendered surface normal for steering, exact elevations for feet and water.
+    const { nx, nz } = this.terrain.sampleSurface(x, z);
+    const slope = Math.hypot(nx, nz);
     if (slope > species.maxSlope) {
       return false;
     }
@@ -1761,7 +1945,19 @@ export class FaunaSimulation {
         continue;
       }
       // Relaxed alert when predator is sleeping far away.
-      const effectiveRange = other.state === 'sleep' ? maxRange * 0.45 : maxRange;
+      const effectiveRange =
+        maxRange *
+        Math.min(
+          1,
+          (0.68 + 0.2 * record.mind.caution + 0.12 * record.mind.stress) *
+            (other.state === 'sleep'
+              ? 0.24
+              : other.state !== 'hunt'
+                ? 0.52
+                : this.slotStalking[other.id]
+                  ? 0.72
+                  : 1),
+        );
       const dx = other.x - record.x;
       const dz = other.z - record.z;
       const distSq = dx * dx + dz * dz;
@@ -1813,7 +2009,9 @@ export class FaunaSimulation {
             : isDefensiveHerbivore(other)
               ? 1.25
               : 1.0;
-      const score = dist * vulnBias;
+      const protectedCalf =
+        other.ageStage === 'juvenile' && this.pool.some((a) => canProtect(a, other));
+      const score = dist * vulnBias * (0.6 + 0.4 * other.health) * (protectedCalf ? 2.5 : 1);
       if (score < bestScore) {
         bestScore = score;
         best = other;
@@ -1833,7 +2031,12 @@ export class FaunaSimulation {
         continue;
       }
       const other = this.pool[otherId];
-      if (!other.active || other.state !== 'die' || other.decayProgress >= 0.72) {
+      if (
+        !other.active ||
+        other.state !== 'die' ||
+        other.decayProgress >= 0.72 ||
+        other.mind.meat < 0.01
+      ) {
         continue;
       }
       const dx = other.x - record.x;
@@ -1852,43 +2055,84 @@ export class FaunaSimulation {
     record: FaunaRecord,
     species: FaunaSpeciesConfig,
   ): { id: number; x: number; z: number } | null {
-    const candidates = this.flora.findEdiblePlantsInRadius(record.x, record.z, 55, 16);
-    if (candidates.length === 0) {
-      const wider = this.flora.findEdiblePlantsInRadius(record.x, record.z, 110, 12);
-      if (wider.length === 0) {
-        return null;
-      }
-      const p = wider[0];
-      return { id: p.id, x: p.x, z: p.z };
-    }
-
-    // First pass: healthy plant in preferred canopy layer.
-    for (let i = 0; i < candidates.length; i += 1) {
-      const plant = candidates[i];
-      if (plant.health < 0.35) {
-        continue;
-      }
-      const pSpec = getFloraSpecies(plant.speciesId);
-      if (pSpec !== undefined && species.preferredFloraLayers.includes(pSpec.canopyLayer)) {
-        return { id: plant.id, x: plant.x, z: plant.z };
-      }
-    }
-
-    // Second pass: any healthy edible plant.
-    for (let i = 0; i < candidates.length; i += 1) {
-      if (candidates[i].health >= 0.32) {
-        return { id: candidates[i].id, x: candidates[i].x, z: candidates[i].z };
+    const candidates = this.flora.findEdiblePlantsInRadius(
+      record.x,
+      record.z,
+      record.hunger > 0.76 ? 105 : 60,
+      24,
+    );
+    let best = null,
+      score = Infinity;
+    for (const p of candidates) {
+      const spec = getFloraSpecies(p.speciesId);
+      if (!spec || p.y < this.terrain.getEffectiveWaterLevel() - 0.12) continue;
+      const known =
+        record.mind.food && Math.hypot(p.x - record.mind.food.x, p.z - record.mind.food.z) < 18;
+      const preference = species.preferredFloraLayers.includes(spec.canopyLayer);
+      const cost =
+        Math.hypot(record.x - p.x, record.z - p.z) +
+        risk(record.mind, p.x, p.z) -
+        (known ? 6 : 0) -
+        (preference ? 12 : 0) -
+        14 * spec.edibleNutrition * p.health;
+      if (cost < score) {
+        score = cost;
+        best = p;
       }
     }
-
-    // Fallback: closest available edible plant.
-    return { id: candidates[0].id, x: candidates[0].x, z: candidates[0].z };
+    return best;
   }
 
-  private findReproMate(
+  private resourceWaypoint(
     record: FaunaRecord,
     species: FaunaSpeciesConfig,
-  ): FaunaRecord | null {
+    water: number,
+    dt: number,
+  ) {
+    const x = record.targetX,
+      z = record.targetZ;
+    const distance = Math.hypot(x - record.x, z - record.z);
+    let route = this.routes.get(record.id);
+    if (!route || route.x !== x || route.z !== z) {
+      route = { x, z, remaining: distance, seconds: 0, path: [] };
+      this.routes.set(record.id, route);
+    }
+    route.seconds += dt;
+    if (route.seconds > 6) {
+      if (distance > route.remaining - 1.5) {
+        route.path = detour(record, route, (px, pz) => {
+          const surface = this.terrain.sampleSurface(px, pz);
+          return (
+            Math.abs(px) < EDGE_LIMIT &&
+            Math.abs(pz) < EDGE_LIMIT &&
+            Math.hypot(px - this.volcanoX, pz - this.volcanoZ) > VOLCANO_EXCLUDE_RADIUS &&
+            Math.hypot(surface.nx, surface.nz) < species.maxSlope &&
+            water - surface.h < species.maxWaterDepthM &&
+            !this.flora.isBlockedByTree(px, pz, species.bodyRadiusM * 0.72)
+          );
+        });
+      }
+      route.remaining = distance;
+      route.seconds = 0;
+    }
+    while (
+      route.path.length &&
+      Math.hypot(route.path[0].x - record.x, route.path[0].z - record.z) < 2.1
+    )
+      route.path.shift();
+    return route.path[0] ?? route;
+  }
+
+  private travelBudget(record: FaunaRecord, species: FaunaSpeciesConfig) {
+    return Math.min(
+      140,
+      15 +
+        (1.7 * Math.hypot(record.targetX - record.x, record.targetZ - record.z)) /
+          species.walkSpeedMps,
+    );
+  }
+
+  private findReproMate(record: FaunaRecord, species: FaunaSpeciesConfig): FaunaRecord | null {
     const maxDist = species.socialMode === 'territorial' ? 95 : 42;
     const maxDistSq = maxDist * maxDist;
 
@@ -1900,6 +2144,10 @@ export class FaunaSimulation {
       const other = this.pool[otherId];
       if (
         !other.active ||
+        other.health < 0.68 ||
+        other.energy < 0.32 ||
+        other.thirst > 0.62 ||
+        other.hunger > 0.62 ||
         other.state === 'die' ||
         other.state === 'flee' ||
         other.speciesId !== record.speciesId ||
@@ -1919,29 +2167,42 @@ export class FaunaSimulation {
   }
 
   private findNearestWaterSpot(
-    x: number,
-    z: number,
+    record: FaunaRecord,
     waterLevel: number,
-  ): WaterSpot | null {
+    species: FaunaSpeciesConfig,
+  ) {
     let best: WaterSpot | null = null;
-    let bestDistSq = Infinity;
-
-    for (let i = 0; i < this.waterSpots.length; i += 1) {
-      const spot = this.waterSpots[i];
-      const depth = Math.max(0, waterLevel - spot.groundY);
-      if (depth > 0.48) {
-        continue;
+    let score = Infinity;
+    const memory = record.mind.water;
+    for (const spot of this.waterSpots) {
+      const depth = waterLevel - spot.groundY;
+      if (depth < 0 || depth > Math.min(0.31, species.maxWaterDepthM)) continue;
+      const familiar = memory && Math.hypot(spot.x - memory.x, spot.z - memory.z) < 14;
+      let cost =
+        Math.hypot(spot.x - record.x, spot.z - record.z) +
+        risk(record.mind, spot.x, spot.z) -
+        (familiar ? 18 : 0);
+      if (cost >= score) continue;
+      // Prefer an unobstructed approach when several banks are near.
+      for (let i = 1; i < 8; i++) {
+        const site = this.terrain.sampleSurface(
+          lerp(record.x, spot.x, i / 8),
+          lerp(record.z, spot.z, i / 8),
+        );
+        if (Math.hypot(site.nx, site.nz) > species.maxSlope) cost += 13;
       }
-      const dx = spot.x - x;
-      const dz = spot.z - z;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < bestDistSq) {
-        bestDistSq = distSq;
+      if (cost < score) {
+        score = cost;
         best = spot;
       }
     }
+    return best;
+  }
 
-    return best ?? (this.waterSpots.length > 0 ? this.waterSpots[0] : null);
+  private flightBank(known: FaunaRecord['mind']['water'], level: number) {
+    if (known && this.terrain.getHeightAt(known.x, known.z) < level - 0.15 && this.rng.chance(0.65))
+      return known;
+    return this.rng.pick(this.flightWaterSpots);
   }
 
   private pickRoostSpot(): FlightSpot | null {
@@ -1952,6 +2213,8 @@ export class FaunaSimulation {
   }
 
   private enterDefensiveStand(record: FaunaRecord, threat: FaunaRecord): void {
+    danger(record.mind, threat.x, threat.z);
+    record.mind.feeding = 0;
     record.state = 'flee';
     record.targetAnimalId = threat.id;
     record.targetX = threat.x;
@@ -1967,14 +2230,12 @@ export class FaunaSimulation {
     this.fleesTriggered += 1;
   }
 
-  private enterFlee(
-    record: FaunaRecord,
-    threat: FaunaRecord,
-    species: FaunaSpeciesConfig,
-  ): void {
+  private enterFlee(record: FaunaRecord, threat: FaunaRecord, species: FaunaSpeciesConfig): void {
     const dx = record.x - threat.x;
     const dz = record.z - threat.z;
     const dist = Math.hypot(dx, dz) || 1;
+    danger(record.mind, threat.x, threat.z);
+    record.mind.feeding = 0;
     record.state = 'flee';
     record.targetAnimalId = threat.id;
     record.targetX = clamp(record.x + (dx / dist) * 42, -EDGE_LIMIT, EDGE_LIMIT);
@@ -2015,6 +2276,8 @@ export class FaunaSimulation {
       this.fleesTriggered += 1;
     }
 
+    danger(record.mind, hazardX, hazardZ);
+    record.mind.feeding = 0;
     record.state = 'flee';
     record.targetAnimalId = -1;
     record.targetPlantId = -1;
@@ -2025,7 +2288,8 @@ export class FaunaSimulation {
     if (species.locomotion === 'flying') {
       record.targetY = Math.max(record.y, this.terrain.getEffectiveWaterLevel() + 24);
     }
-    record.stateTimer = Math.max(record.stateTimer, this.rng.range(6.0, 9.5));
+    record.mind.roost = null;
+    record.stateTimer = this.rng.range(6.0, 9.5);
     this.slotAlertTimer[record.id] = 6.0;
 
     if (species.socialMode === 'herd') {
@@ -2050,8 +2314,7 @@ export class FaunaSimulation {
         continue;
       }
       const distSq =
-        (other.x - source.x) * (other.x - source.x) +
-        (other.z - source.z) * (other.z - source.z);
+        (other.x - source.x) * (other.x - source.x) + (other.z - source.z) * (other.z - source.z);
       if (distSq <= 32 * 32) {
         const threatDist = Math.hypot(threat.x - other.x, threat.z - other.z);
         if (
@@ -2069,10 +2332,15 @@ export class FaunaSimulation {
   }
 
   private enterWander(record: FaunaRecord, species: FaunaSpeciesConfig): void {
+    this.routes.delete(record.id);
+    record.mind.feeding = 0;
+    record.mind.roost = null;
     record.state = 'wander';
     record.targetAnimalId = -1;
     record.targetPlantId = -1;
     record.stateTimer = this.rng.range(3.5, 8.5);
+    record.targetX = record.x + Math.sin(record.heading) * 12;
+    record.targetZ = record.z + Math.cos(record.heading) * 12;
     this.slotDefenseTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
     if (species.locomotion === 'flying') {
@@ -2106,11 +2374,7 @@ export class FaunaSimulation {
           continue;
         }
         const other = this.pool[otherId];
-        if (
-          !other.active ||
-          other.state !== 'graze' ||
-          other.speciesId !== record.speciesId
-        ) {
+        if (!other.active || other.state !== 'graze' || other.speciesId !== record.speciesId) {
           continue;
         }
         const dx = other.x - record.x;
@@ -2126,7 +2390,7 @@ export class FaunaSimulation {
       if (foundPackmate) {
         record.targetX = clamp(packTargetX + this.rng.range(-5.5, 5.5), -EDGE_LIMIT, EDGE_LIMIT);
         record.targetZ = clamp(packTargetZ + this.rng.range(-5.5, 5.5), -EDGE_LIMIT, EDGE_LIMIT);
-        record.stateTimer = this.rng.range(1.8, 3.2);
+        record.stateTimer = this.travelBudget(record, species);
         return;
       }
     }
@@ -2139,7 +2403,7 @@ export class FaunaSimulation {
       record.targetX = clamp(record.x + this.rng.range(-20, 20), -EDGE_LIMIT, EDGE_LIMIT);
       record.targetZ = clamp(record.z + this.rng.range(-20, 20), -EDGE_LIMIT, EDGE_LIMIT);
     }
-    record.stateTimer = this.rng.range(1.8, 3.2);
+    record.stateTimer = this.travelBudget(record, species);
   }
 
   private pickTerrestrialWanderTarget(
@@ -2174,6 +2438,35 @@ export class FaunaSimulation {
       }
     }
 
+    // Dry-season refuge. A herd follows the closest still-wet bank remembered
+    // by one of its members, and disperses toward its usual range in rains.
+    if (env.thirstRateMultiplier > 1.07 && species.socialMode === 'herd') {
+      let refuge = null,
+        best = Infinity;
+      for (const peer of this.pool) {
+        const bank = peer.mind.water;
+        if (
+          !bank ||
+          !peer.active ||
+          peer.state === 'die' ||
+          peer.herdId !== record.herdId ||
+          peer.speciesId !== record.speciesId
+        )
+          continue;
+        const cost =
+          Math.hypot(bank.x - record.x, bank.z - record.z) + risk(record.mind, bank.x, bank.z);
+        if (cost < best && this.terrain.getHeightAt(bank.x, bank.z) <= env.waterLevel) {
+          refuge = bank;
+          best = cost;
+        }
+      }
+      if (refuge) {
+        const weight = Math.min(0.82, (env.thirstRateMultiplier - 1.07) * 3);
+        centerX = lerp(centerX, refuge.x, weight);
+        centerZ = lerp(centerZ, refuge.z, weight);
+      }
+    }
+
     // Subtle midday shade-seeking bias toward nearby forest foliage.
     if (env.shadeSeekingBias > 0.35 && this.rng.chance(env.shadeSeekingBias * 0.4)) {
       const shady = this.flora.findEdiblePlantsInRadius(record.x, record.z, 45, 4);
@@ -2192,7 +2485,10 @@ export class FaunaSimulation {
       const dist = this.rng.range(10, wanderRadius);
       const tx = clamp(centerX + Math.cos(angle) * dist, -EDGE_LIMIT + 12, EDGE_LIMIT - 12);
       const tz = clamp(centerZ + Math.sin(angle) * dist, -EDGE_LIMIT + 12, EDGE_LIMIT - 12);
-      if (this.isTerrestrialWalkable(tx, tz, species, env.waterLevel, species.maxWaterDepthM)) {
+      if (
+        risk(record.mind, tx, tz) < 8 &&
+        this.isTerrestrialWalkable(tx, tz, species, env.waterLevel, species.maxWaterDepthM)
+      ) {
         record.targetX = tx;
         record.targetZ = tz;
         record.stateTimer = this.rng.range(6, 14);
@@ -2208,7 +2504,8 @@ export class FaunaSimulation {
   private pickFlightWanderTarget(record: FaunaRecord, waterLevel: number): void {
     if (this.thermalSpots.length > 0) {
       const currentIdx = this.slotThermalIndex[record.id];
-      const step = this.thermalSpots.length > 1 ? Math.floor(this.rng.range(1, this.thermalSpots.length)) : 0;
+      const step =
+        this.thermalSpots.length > 1 ? Math.floor(this.rng.range(1, this.thermalSpots.length)) : 0;
       const nextIdx = (currentIdx + step) % this.thermalSpots.length;
       this.slotThermalIndex[record.id] = nextIdx;
       if (this.rng.chance(0.35)) {
@@ -2280,6 +2577,8 @@ export class FaunaSimulation {
     );
 
     if (offspring !== null) {
+      offspring.mind.guardian = parentA.mind.serial;
+      this.note(offspring, 'birth');
       this.births += 1;
     }
   }
@@ -2307,10 +2606,21 @@ export class FaunaSimulation {
     }
   }
 
-  private transitionToDie(record: FaunaRecord, speciesIdx: number): void {
+  readonly mortality = { age: 0, starvation: 0, dehydration: 0, predation: 0, hazard: 0 };
+  private transitionToDie(
+    record: FaunaRecord,
+    speciesIdx: number,
+    cause: keyof FaunaSimulation['mortality'],
+  ): void {
     if (record.state === 'die') {
       return;
     }
+    record.mind.meat = Math.min(
+      2.8,
+      0.32 + this.speciesList[speciesIdx].bodyRadiusM * record.scale * 0.86,
+    );
+    this.mortality[cause]++;
+    this.note(record, cause);
     record.state = 'die';
     record.health = 0;
     record.decayProgress = 0;
@@ -2324,10 +2634,7 @@ export class FaunaSimulation {
     this.slotDeterredTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
     if (speciesIdx >= 0) {
-      this.speciesLivingCounts[speciesIdx] = Math.max(
-        0,
-        this.speciesLivingCounts[speciesIdx] - 1,
-      );
+      this.speciesLivingCounts[speciesIdx] = Math.max(0, this.speciesLivingCounts[speciesIdx] - 1);
     }
     this.deaths += 1;
   }
@@ -2399,6 +2706,7 @@ export class FaunaSimulation {
         migrant.heading = Math.atan2(terrX - x, terrZ - z);
         migrant.stateTimer = 14;
         this.speciesMigrationCooldown[sIdx] = MIGRATION_COOLDOWN_SECONDS;
+        this.note(migrant, 'migration');
         this.migrations += 1;
       }
     }
@@ -2408,12 +2716,12 @@ export class FaunaSimulation {
     const waterLevel = this.terrain.getEffectiveWaterLevel();
 
     // 1. Safe shoreline drinking spots sampled around the valley lake & river.
-    const step = 14;
+    const step = 2;
     for (let x = -170; x <= 170; x += step) {
       for (let z = -170; z <= 170; z += step) {
         const groundY = this.terrain.getHeightAt(x, z);
-        const depth = Math.max(0, waterLevel - groundY);
-        if (depth >= 0.02 && depth <= 0.36) {
+        const depth = waterLevel - groundY;
+        if (depth >= -0.6 && depth <= 0.95) {
           const sample = this.terrain.sampleAt(x, z);
           if (sample.slope < 0.42) {
             this.waterSpots.push({ x, z, groundY });
@@ -2493,7 +2801,8 @@ export class FaunaSimulation {
     const thermalCount = 7;
     for (let i = 0; i < thermalCount; i += 1) {
       const angle = (i / thermalCount) * Math.PI * 2 + 0.3;
-      const dist = i % 2 === 0 ? Math.max(46, this.lakeRadius * 1.45) : Math.max(88, this.lakeRadius * 2.2);
+      const dist =
+        i % 2 === 0 ? Math.max(46, this.lakeRadius * 1.45) : Math.max(88, this.lakeRadius * 2.2);
       const tx = clamp(this.lakeX + Math.cos(angle) * dist, -EDGE_LIMIT + 44, EDGE_LIMIT - 44);
       const tz = clamp(this.lakeZ + Math.sin(angle) * dist, -EDGE_LIMIT + 44, EDGE_LIMIT - 44);
       if (Math.hypot(tx - this.volcanoX, tz - this.volcanoZ) < 42) {
@@ -2511,17 +2820,12 @@ export class FaunaSimulation {
   }
 
   private updateQualityTargets(quality: QualityPresetConfig): void {
-    const scale =
-      quality.level === 'low' ? 0.72 : quality.level === 'medium' ? 0.86 : 1.0;
+    const scale = quality.level === 'low' ? 0.72 : quality.level === 'medium' ? 0.86 : 1.0;
 
     for (let i = 0; i < this.speciesList.length; i += 1) {
       const species = this.speciesList[i];
       const scaled = Math.round(species.initialCountHigh * scale);
-      this.speciesTargetCounts[i] = clamp(
-        scaled,
-        species.minPopulation,
-        species.maxPopulation,
-      );
+      this.speciesTargetCounts[i] = clamp(scaled, species.minPopulation, species.maxPopulation);
     }
   }
 
@@ -2561,7 +2865,13 @@ export class FaunaSimulation {
       for (let i = 0; i < count; i += 1) {
         const home = homes[i % homes.length];
         const stage: FaunaAgeStage =
-          i === 0 ? 'adult' : this.rng.chance(0.22) ? 'juvenile' : this.rng.chance(0.84) ? 'adult' : 'elder';
+          i === 0
+            ? 'adult'
+            : this.rng.chance(0.22)
+              ? 'juvenile'
+              : this.rng.chance(0.84)
+                ? 'adult'
+                : 'elder';
 
         let x = home.x;
         let z = home.z;
@@ -2571,8 +2881,16 @@ export class FaunaSimulation {
         } else {
           for (let attempt = 0; attempt < 24; attempt += 1) {
             const spread = species.socialMode === 'territorial' ? 18 : 16;
-            const cx = clamp(home.x + this.rng.range(-spread, spread), -EDGE_LIMIT + 16, EDGE_LIMIT - 16);
-            const cz = clamp(home.z + this.rng.range(-spread, spread), -EDGE_LIMIT + 16, EDGE_LIMIT - 16);
+            const cx = clamp(
+              home.x + this.rng.range(-spread, spread),
+              -EDGE_LIMIT + 16,
+              EDGE_LIMIT - 16,
+            );
+            const cz = clamp(
+              home.z + this.rng.range(-spread, spread),
+              -EDGE_LIMIT + 16,
+              EDGE_LIMIT - 16,
+            );
             const sample = this.terrain.sampleAt(cx, cz);
             const distSpawn = Math.hypot(cx - this.spawnX, cz - this.spawnZ);
             if (
@@ -2618,7 +2936,8 @@ export class FaunaSimulation {
     groupCount: number,
   ): { x: number; z: number } {
     if (species.locomotion === 'flying') {
-      const angle = (groupIndex / Math.max(1, groupCount)) * Math.PI * 2 + this.rng.range(-0.3, 0.3);
+      const angle =
+        (groupIndex / Math.max(1, groupCount)) * Math.PI * 2 + this.rng.range(-0.3, 0.3);
       return {
         x: this.lakeX + Math.cos(angle) * this.lakeRadius * 0.9,
         z: this.lakeZ + Math.sin(angle) * this.lakeRadius * 0.9,
@@ -2696,6 +3015,8 @@ export class FaunaSimulation {
       scale = this.rng.range(0.96, 1.04);
     }
 
+    this.routes.delete(slotId);
+    record.mind = newMemory(this.rng.seed, ++this.serial);
     record.active = true;
     record.speciesId = species.id;
     record.herdId = herdId;
@@ -2740,9 +3061,7 @@ export class FaunaSimulation {
     this.slotThermalPhase[slotId] = this.rng.range(0, Math.PI * 2);
     this.slotThermalDir[slotId] = this.rng.chance(0.5) ? 1 : -1;
     this.slotThermalIndex[slotId] =
-      this.thermalSpots.length > 0
-        ? Math.floor(this.rng.range(0, this.thermalSpots.length))
-        : 0;
+      this.thermalSpots.length > 0 ? Math.floor(this.rng.range(0, this.thermalSpots.length)) : 0;
 
     const pos = this.activeCount;
     this.activeIndices[pos] = slotId;
@@ -2763,10 +3082,7 @@ export class FaunaSimulation {
 
     const speciesIdx = this.slotSpeciesIdx[slotId];
     if (speciesIdx >= 0) {
-      this.speciesActiveCounts[speciesIdx] = Math.max(
-        0,
-        this.speciesActiveCounts[speciesIdx] - 1,
-      );
+      this.speciesActiveCounts[speciesIdx] = Math.max(0, this.speciesActiveCounts[speciesIdx] - 1);
       if (record.state !== 'die') {
         this.speciesLivingCounts[speciesIdx] = Math.max(
           0,
@@ -2787,6 +3103,11 @@ export class FaunaSimulation {
       this.activePos[slotId] = -1;
     }
 
+    // Invalidate references before a pooled slot can become a different animal.
+    for (const other of this.pool) {
+      if (other.targetAnimalId === slotId) other.targetAnimalId = -1;
+      if (this.slotDeterredTargetId[other.id] === slotId) this.slotDeterredTargetId[other.id] = -1;
+    }
     record.active = false;
     this.slotSpeciesIdx[slotId] = -1;
     this.slotAlertTimer[slotId] = 0;
@@ -2807,6 +3128,7 @@ export class FaunaSimulation {
 export function createEmptyRecord(id: number): FaunaRecord {
   return {
     id,
+    mind: newMemory('', 0),
     active: false,
     speciesId: '',
     herdId: 0,

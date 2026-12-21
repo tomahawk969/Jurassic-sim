@@ -1,4 +1,5 @@
-import { createScree } from './scree';
+import { ForestLight } from './forestLight';
+import { createScree, surfaceSampler } from './scree';
 import { createSurfaceTile, groundMaterial } from './surface';
 import * as THREE from 'three';
 import { SeededRandom } from '../core/seededRandom';
@@ -186,6 +187,8 @@ export class TerrainSystem {
   private readonly spawnPoint: THREE.Vector3;
 
   private readonly detailTexture: THREE.DataTexture;
+  readonly forestLight = new ForestLight();
+  sampleSurface!: ReturnType<typeof surfaceSampler>;
   private readonly shoreline = { value: DEFAULT_WATER_LEVEL };
   private readonly material: THREE.MeshStandardMaterial;
   private scree?: ReturnType<typeof createScree>;
@@ -270,7 +273,12 @@ export class TerrainSystem {
 
     // Create shared procedural surface detail texture and terrain material.
     this.detailTexture = createSurfaceTile(rng.fork('surface-detail'));
-    this.material = groundMaterial(this.detailTexture, this.shoreline, era?.atmosphere.humidity ?? 0.82);
+    this.material = groundMaterial(
+      this.detailTexture,
+      this.shoreline,
+      this.forestLight,
+      era?.atmosphere.humidity ?? 0.82,
+    );
     this.applyQuality(quality);
   }
 
@@ -432,10 +440,10 @@ export class TerrainSystem {
     this.disposeChunkMeshes();
     this.currentGridSize = targetGridSize;
     this.buildChunkMeshes(targetGridSize);
+    this.sampleSurface = surfaceSampler(this.chunkMeshes, targetGridSize, WORLD_SIZE);
     this.scree = createScree(
       this.seed,
-      this.chunkMeshes,
-      targetGridSize,
+      this.sampleSurface,
       WORLD_SIZE,
       this.waterLevel,
       this.colorRock,
@@ -451,6 +459,7 @@ export class TerrainSystem {
     this.disposeChunkMeshes();
     this.material.dispose();
     this.detailTexture.dispose();
+    this.forestLight.contact.dispose();
   }
 
   private buildRiverPath(rng: SeededRandom, volcanoAngle: number): void {

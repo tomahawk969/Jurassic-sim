@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { reach, clearance, contactFraction } from './gait';
+import { reach, type GaitBlend } from './gait';
 
 // Each instanced pair has independent left/right weights, including shadows.
 export function prepareLegs(geo: THREE.BufferGeometry, hip: number, pair: boolean, fore: boolean) {
@@ -30,21 +30,16 @@ export function poseLegs(
   stride: number,
   biped: boolean,
   front: boolean,
-  running: boolean,
+  gait: GaitBlend,
 ) {
   const map = mesh.morphTexture!;
   const data = map.image.data as Float32Array;
-  const duty = contactFraction(biped, running);
+  const duty = gait.duty(biped);
   let k = slot * map.image.width;
   data[k++] = 1;
   for (let side = 0; side < (biped ? 1 : 2); side++) {
-    const offset = biped
-      ? front
-        ? 0.5
-        : 0
-      : (1 - side) * 0.5 + (front ? (running ? 0.52 : 0.76) : 0);
-    const t = (phase + offset) % 1;
-    data[k++] = stride * reach(t, duty);
-    data[k++] = stride > 0 ? clearance(t, duty) * (running ? 1.25 : 1) : 0;
+    const t = gait.phase(phase, biped, front, side);
+    data[k++] = stride * gait.weight * reach(t, duty);
+    data[k++] = gait.lift(t, duty);
   }
 }

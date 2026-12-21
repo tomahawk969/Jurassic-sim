@@ -124,6 +124,10 @@
   .studio h1 {
     font-size: 22px;
   }
+  /* Keep the footfall area clear on short landscape displays. */
+  .studio nav {
+    max-width: 96%;
+  }
   .studio section {
     bottom: 8px;
   }

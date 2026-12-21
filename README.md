@@ -2,6 +2,47 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## V5.2 animal detail and motion
+
+The portrait renders at up to 1620 × 684 pixels, with filtered scale patterns and a smoother silhouette. Drag or press **Rotate** while paused to inspect the skin. During playback the portrait follows the browser refresh cycle. Actual frame rate depends on the device and scene.
+
+The forest interpolates position, heading and stride between simulation ticks. The follow camera tracks that same pose. Walking and running clips share a distance-based phase, so changing speed or model detail preserves the footfall cycle. The ecosystem still advances at its original fixed timestep.
+
+Run `node tools/fauna.mjs` to regenerate the three close-up GLBs and `npm run verify` to check the rigs, clips and motion tests.
+
+## V5.1 field observations
+
+In the ecosystem map, select a marker to follow the individual. Drag the portrait or press the rotate button to turn the animal, even while paused. A small software renderer draws the original procedural rigs, including their gait and skin pattern, without WebGL. The backdrop illustrates the light and weather in a representative habitat. It does not reproduce the selected animal’s exact surroundings. Motion in the portrait plays at an observation pace even when the simulation clock runs faster.
+
+The population graph counts living animals by diet at 12-minute intervals on the simulation clock. It includes the latest readings and retains up to one day. Shading marks forced rain and drought periods. Switching era or restarting clears the history.
+
+Run `node tools/inline/build.mjs` to build a self-contained Thai fragment in `dist/jurassic-valley.html` for the conversation viewer. The compact edition uses the same FieldStudy simulation. It restores the selected controls when supported by the host. Each load starts a fresh population. The full 3D forest remains available at the application root.
+
+## V5 animal behavior and ecosystem
+
+Open `/#ecology` or choose **Ecosystem map** in the 3D view. Browsers without WebGL 2 open the live map automatically. Tap an animal or use the arrows to follow individuals. The trail shows recent movement, dashes connect the selected animal to its goal, and circles mark remembered water, food and danger. The water gauge shows meters above or below the baseline. The gallery at `/#gallery` contains six previously captured views of the forest. All views are included in the offline HTML.
+
+The map runs its own seeded experiment with the same terrain, animal, plant, weather and season systems. It uses medium quality, quarter-second steps, simplified daylight and no disasters. Changing era or restarting resets the experiment. The 3D scene has a separate clock and population. In the map, compare seasonal conditions with the drought and rain presets at 1×, 5× or 20×. Water levels change gradually. The simulation may advance more slowly on busy devices.
+
+- Animals differ in caution. Stress affects energy and vigilance, fades with rest, and recent threats influence where individuals choose to eat, drink or wander. During dry periods a herd can shift its range toward a still-wet bank remembered by a member.
+- Terrestrial animals must reach a resource and stop to feed or drink. If progress stalls they can search locally for a detour. Food and water memories expire. Juveniles favor a familiar adult and nearby healthy adults can deter predators.
+- Browsing damages individual plants. Invertebrates are a renewable resource per 20 m cell and fish use a shared renewable stock. Predators and scavengers share a limited amount of meat. Decomposed remains temporarily boost local plant recovery and growth.
+- The ledger separates births, deaths and arrivals. Existing immigration rules allow one arrival per species every 42 simulation seconds when numbers are at or below the species minimum. This is an open population. The rates, memory spans and protective behaviors are illustrative modeling assumptions.
+- In 3D, **Follow** shows stress and current activity. Walking and feeding use separate poses. Wet ground records passing feet and shallow water ripples near animals. These visual traces are local to the camera.
+
+Run `npm run check:ecology` for a simulated year in each era with drought, rain and a return to seasonal weather. It checks population accounting, vital ranges and resource use and reports causes of mortality. To produce the offline file, run `npm run build` followed by `node tools/offline.mjs`.
+
+## V4 forest light and understory
+
+The opening view looks across the lake at about 07:06. Press `V` to descend to eye level, drag to look around, or use the First-Person camera control. Toggle **Debug** for the rendering statistics. Choose **Rain** and then **Clear** to see the ground and leaves dry over time.
+
+- Forest-floor detail is generated in 10 m tiles around the camera. Fern colonies favor sheltered banks. Cycads occur in Triassic and Jurassic scenes and flowering shrubs in Cretaceous scenes. These decorative instances, roots, fallen wood and leaf litter do not add food, collision obstacles or entries to population statistics.
+- The renderer uses the existing plant pool to estimate shade and position root flares. A local texture provides soft contact shading below trunks and terrestrial animals. Simulated rain changes leaf and soil reflectance. Solar intensity controls drying.
+- The sky uses a wind-driven cloud layer, backlit cloud clusters and low mist that keeps its depth at eye level. Light shafts use translucent geometry and sample the directional shadow map. Airborne spores drift with the wind. These are visual approximations.
+- Low, Medium and High use 26, 44 and 62 m detail radii. Low omits light shafts and uses simplified fern meshes. The same seed and quality reproduce the initial layout.
+
+Run `npm run verify` with Node 24 after `npm ci` to run the unit tests, production build and model checks.
+
 ## Forest surfaces and plant models
 
 The active project uses the checked-in `src/` and `public/` directories.
@@ -83,6 +124,7 @@ To replace a species with another licensed model, follow these steps.
 
 ```bash
 npm test           # unit tests (vitest): adaptive quality, clock, seeded random, era data, locales
+npm run check:ecology  # extended three-era population test
 npm run check      # model and forest checks in tools/
 npm run verify     # typecheck + tests + build + checks (the same steps CI runs)
 ```

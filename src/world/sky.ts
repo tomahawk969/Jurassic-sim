@@ -571,10 +571,10 @@ export class SkySystem {
     const sunElevFactor = smoothstep(-0.02, 0.18, sunElevation);
     out.sunColor
       .copy(this.tempTwilightSun)
-      .lerp(this.eraSunColor, dayWeight);
+      .lerp(this.eraSunColor, smoothstep(0.01,0.48,sunElevation));
     out.sunIntensity = Math.max(
       0,
-      2.1 * sunElevFactor * Math.max(0.15, sunClearAtten) * disasterLightAtten,
+      2.62 * sunElevFactor * Math.max(0.15, sunClearAtten) * disasterLightAtten,
     );
 
     const moonElevFactor = smoothstep(-0.02, -0.14, sunElevation) * smoothstep(-0.02, 0.12, this.moonDirection.y);
@@ -606,6 +606,7 @@ export class SkySystem {
     (skyUniforms.uMoonDirection.value as THREE.Vector3).copy(this.moonDirection);
     skyUniforms.uMoonIntensity.value = out.moonIntensity;
     skyUniforms.uCloudCover.value = weather.cloudCover;
+    skyUniforms.uCloudFlow.value.set(this.cloudDriftX*.002,this.cloudDriftZ*.002);
     skyUniforms.uStormDarkening.value = effectiveDarkening;
     skyUniforms.uLightningFlash.value = effectiveFlash;
 
@@ -693,10 +694,12 @@ export class SkySystem {
       this.tempHemiSky.lerp(this.disasterFlashTint, dFlash * 0.85);
       this.tempHemiGround.lerp(this.disasterFlashTint, dFlash * 0.6);
     }
+    // Diffuse skylight fills deep forest shadows on clear mornings.
+    this.tempHemiSky.lerp(this.eraSunColor,dayWeight*.18*(1-effectiveDarkening));
     this.hemiLight.color.copy(this.tempHemiSky);
     this.hemiLight.groundColor.copy(this.tempHemiGround);
     this.hemiLight.intensity =
-      THREE.MathUtils.lerp(0.95, 0.42, nightWeight) * (1.0 - effectiveDarkening * 0.35) +
+      THREE.MathUtils.lerp(1.96, 0.42, nightWeight) * (1.0 - effectiveDarkening * 0.35) +
       flash * 0.65 +
       dFlash * 1.35;
 
@@ -1426,6 +1429,24 @@ function createStarfield(rng: SeededRandom): {
   return { geometry, material };
 }
 
+const CLOUD_NOISE = /* glsl */ `
+  float cloudCell(vec2 p) {
+    vec3 q=fract(p.xyx*vec3(.1031,.11369,.13787));
+    q+=dot(q,q.yzx+19.19);
+    return fract((q.x+q.y)*q.z);
+  }
+  float cloudNoise(vec2 p) {
+    vec2 i=floor(p), f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(cloudCell(i),cloudCell(i+vec2(1,0)),f.x),
+      mix(cloudCell(i+vec2(0,1)),cloudCell(i+vec2(1,1)),f.x),f.y);
+  }
+  float billows(vec2 p){
+    mat2 m=mat2(1.6,1.2,-1.2,1.6);
+    return .51*cloudNoise(p)+.28*cloudNoise(m*p)+.14*cloudNoise(m*m*p)+.07*cloudNoise(8.23*p);
+  }
+`;
+
 function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -1446,6 +1467,7 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
       },
       uMoonIntensity: { value: 0 },
       uCloudCover: { value: 0.25 },
+      uCloudFlow:{value:new THREE.Vector2()},
       uStormDarkening: { value: 0 },
       uLightningFlash: { value: 0 },
     },
@@ -1469,6 +1491,8 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
       uniform vec3 uMoonDirection;
       uniform float uMoonIntensity;
       uniform float uCloudCover;
+      uniform vec2 uCloudFlow;
+      ${CLOUD_NOISE}
       uniform float uStormDarkening;
       uniform float uLightningFlash;
 
@@ -1526,6 +1550,16 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
           moonDisc * aboveHorizon * moonRiseFade * daylightMute * discCloudClear
         );
 
+        // Thin wind-sheared cloud deck above the nearby cumulus clusters.
+        if (elevation>.012){
+          vec2 uv=dir.xz/(elevation+.085)*vec2(2.3,4.1)-uCloudFlow;
+          float density=billows(uv);
+          float mass=smoothstep(.56-.36*uCloudCover,.84-.38*uCloudCover,density);
+          vec3 lit=mix(uSkyHorizonColor,uSunColor,sunStrength*(.36+.48*sunCos));
+          lit*=.67+.48*density-.36*uStormDarkening;
+          skyColor=mix(skyColor,lit,mass*smoothstep(.012,.19,elevation)*(.4+.47*uCloudCover));
+        }
+
         // Brief sheet-lightning glow across storm clouds.
         skyColor += vec3(0.76, 0.85, 1.0) * uLightningFlash * (0.18 + 0.34 * (1.0 - zenithBlend));
 
@@ -1564,6 +1598,7 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
       varying vec3 vWorldNormal;
       varying float vFogDepth;
       varying vec3 vInstanceColor;
+      varying vec3 vPuff;
 
       void main() {
         #ifdef USE_INSTANCING_COLOR
@@ -1572,6 +1607,7 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
           vInstanceColor = vec3(1.0);
         #endif
 
+        vPuff=position;
         mat4 instMat = modelMatrix * instanceMatrix;
         vec4 worldPos = instMat * vec4(position, 1.0);
         vWorldPos = worldPos.xyz;
@@ -1594,6 +1630,7 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${CLOUD_NOISE}
       uniform vec3 uCloudTint;
       uniform float uOpacity;
       uniform vec3 uSunDirection;
@@ -1614,6 +1651,7 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
       varying vec3 vWorldNormal;
       varying float vFogDepth;
       varying vec3 vInstanceColor;
+      varying vec3 vPuff;
 
       void main() {
         vec3 N = normalize(vWorldNormal);
@@ -1622,7 +1660,8 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         // Soft Fresnel edge feathering gives puffs a wispy volumetric silhouette.
         float ndotv = clamp(dot(N, V), 0.0, 1.0);
-        float edgeFeather = smoothstep(0.06, 0.66, ndotv);
+        float density=billows(vPuff.xy*2.8+vPuff.z*1.44+vInstanceColor.rb*17.);
+        float edgeFeather=smoothstep(.06,.78,ndotv+(density-.54)*.83);
         float alpha = uOpacity * edgeFeather;
         if (alpha <= 0.004) {
           discard;
@@ -1656,7 +1695,7 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
         float moonForward = pow(max(dot(viewToCloud, moonDir), 0.0), 4.0);
         vec3 moonSilver = vec3(0.72, 0.84, 1.0) * moonForward * rimThinness * moonStrength * uNightWeight * 0.28 * silverAtten;
 
-        vec3 litCloud = baseLit * vInstanceColor * uCloudTint + sunSilver + moonSilver;
+        vec3 litCloud = baseLit * vInstanceColor * uCloudTint * (.72+.65*density) + sunSilver + moonSilver;
         litCloud += vec3(0.76, 0.86, 1.0) * uLightningFlash * (0.28 + 0.38 * (1.0 - crownLift));
 
         // Exponential distance fog matching scene.fog (FogExp2).
@@ -1700,6 +1739,15 @@ function createMistMaterial(era: EraConfig): THREE.ShaderMaterial {
         vUv = uv;
         vPhase = aMistPhase;
         vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        // A horizontal layer degenerates to a bright line at eye height.
+        // Give the bank vertical depth for grazing views.
+        vec3 center=instanceMatrix[3].xyz;
+        vec3 eye=normalize(cameraPosition-center);
+        float lowView=1.-smoothstep(.09,.48,abs(eye.y));
+        vec3 across=normalize(vec3(eye.z+.0001,0.,-eye.x));
+        vec3 bank=center+across*(uv.x-.5)*length(instanceMatrix[0].xyz);
+        bank.y+=(uv.y-.5)*length(instanceMatrix[2].xyz)*.29;
+        worldPos.xyz=mix(worldPos.xyz,bank,lowView);
         vWorldPos = worldPos.xyz;
         vec4 mvPosition = viewMatrix * worldPos;
         vFogDepth = -mvPosition.z;
@@ -1754,7 +1802,7 @@ function createMistMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         // Gently fade mist very close to camera to avoid hard plane slicing.
         float nearFade = smoothstep(5.0, 18.0, vFogDepth);
-        float alpha = radial * (0.48 + 0.52 * wisp) * breath * nearFade * uMistIntensity * 0.34;
+        float alpha = radial * (0.48 + 0.52 * wisp) * breath * nearFade * uMistIntensity * 0.41;
         if (alpha <= 0.004) {
           discard;
         }

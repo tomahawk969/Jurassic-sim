@@ -6,6 +6,7 @@ import * as THREE from 'three';
  */
 export interface WindUniforms {
   uWindTime: { value: number };
+  uRainFilm: { value: number };
   uWindStrength: { value: number };
   uWindDir: { value: THREE.Vector2 };
   uSunDir: { value: THREE.Vector3 };
@@ -107,6 +108,7 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
 } {
   const uniforms: WindUniforms = {
     uWindTime: { value: 0 },
+    uRainFilm: { value: 0 },
     uWindStrength: { value: 0.35 },
     uWindDir: { value: new THREE.Vector2(0.85, 0.52).normalize() },
     uSunDir: { value: new THREE.Vector3(0.45, 0.78, 0.42).normalize() },
@@ -145,6 +147,7 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
     shader.uniforms.uWindDir = uniforms.uWindDir;
     shader.uniforms.uWindAmplitude = amplitudeUniform;
+    shader.uniforms.uRainFilm = uniforms.uRainFilm;
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uSunColor = uniforms.uSunColor;
     shader.uniforms.uSunIntensity = uniforms.uSunIntensity;
@@ -170,7 +173,7 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
         );
     shader.fragmentShader =
       varying +
-      'uniform float uBarkType;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform float uSunIntensity;\n' +
+      'uniform float uRainFilm; uniform float uBarkType;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform float uSunIntensity;\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -187,9 +190,16 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
       if(uBarkType>1.5) scar=.5*(sin(ring+p.x*140.)+sin(ring-p.x*140.+p.z*172.));
       float detail=1.-smoothstep(.65,3.1,fwidth(ring));
       if(uBarkType>.5) bark=mix(bark,.98+.25*scar-.35*smoothstep(.5,.93,scar)+.08*ridge,detail);
+      float mossyBase=(1.-smoothstep(.0,.19,p.y+.016*ridge+.008*crease))*smoothstep(-1.,.65,crease+ridge*.6);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.79,1.72,.56),mossyBase*(1.-leafMask));
+      diffuseColor.rgb*=1.-.19*uRainFilm;
       float canopyAO=mix(0.76,1.06,clamp(plantPoint.y,0.0,1.0));
       diffuseColor.rgb*=mix(vec3(bark),vec3(1.02,1.07,1.)*canopyAO,smoothstep(.0,.1,leafMask));
     `,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,.23,uRainFilm*(.56+.44*leafMask));',
         )
         .replace(
           '#include <opaque_fragment>',

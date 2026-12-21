@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "check:ecology": "node tools/check-ecology.mjs",
     "check": "node tools/check-forest.mjs && node tools/check-fauna.mjs",
     "verify": "npm run typecheck && npm run test && npm run build && npm run check"
   },

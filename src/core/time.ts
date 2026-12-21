@@ -6,6 +6,7 @@ import type { TimeScale } from '../data/types';
  */
 export class SimulationClock {
   static readonly DAY_DURATION_SECONDS = 600;
+  static readonly FOREST_START = 0.296;
   private static readonly MAX_REAL_DELTA_SECONDS = 0.1;
   private static readonly MAX_STEPS_PER_FRAME = 120;
 
@@ -15,7 +16,7 @@ export class SimulationClock {
   private paused = false;
   private timeScale: TimeScale = 1;
 
-  constructor(fixedStepSeconds = 1 / 30) {
+  constructor(fixedStepSeconds = 1 / 30, private readonly initialDayProgress = 0.25) {
     if (fixedStepSeconds <= 0) {
       throw new Error('SimulationClock fixedStepSeconds must be positive.');
     }
@@ -56,10 +57,10 @@ export class SimulationClock {
 
   /**
    * Returns normalized [0, 1) progress through the current simulation day,
-   * starting at morning (0.25) when simTime is 0.
+   * starting at the configured time (default 0.25) when simTime is 0.
    */
   getDayProgress(): number {
-    const offset = SimulationClock.DAY_DURATION_SECONDS * 0.25;
+    const offset = SimulationClock.DAY_DURATION_SECONDS * this.initialDayProgress;
     const wrapped =
       ((this.simTimeSeconds + offset) % SimulationClock.DAY_DURATION_SECONDS) /
       SimulationClock.DAY_DURATION_SECONDS;
