@@ -76,6 +76,8 @@ const SHOCKWAVE_FRAGMENT_SHADER = /* glsl */ `
     float alpha = (verticalFade * (0.48 + 0.52 * fresnel)) * uOpacity;
     if (alpha < 0.004) discard;
     gl_FragColor = vec4(color, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -117,6 +119,8 @@ const DOME_FRAGMENT_SHADER = /* glsl */ `
     float alpha = clamp(uOpacity * rimBoost * (0.45 + 0.55 * baseFade), 0.0, 1.0);
     if (alpha < 0.004) discard;
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 

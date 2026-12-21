@@ -301,7 +301,7 @@ export class FaunaRenderer {
   followPose(pose: FollowTargetPose | null): FollowTargetPose | null {
     if (!pose) return null;
     const a = this.visualPool?.[pose.id];
-    if (!a?.active) return pose;
+    if (!a?.active || a.generation !== pose.generation) return pose;
     return { ...pose, x: a.x, y: a.y, z: a.z, heading: a.heading };
   }
 

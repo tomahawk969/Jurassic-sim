@@ -165,7 +165,7 @@ export class RendererManager {
    * Renders the scene immediately and returns a PNG data URL of the canvas.
    */
   captureScreenshot(scene: THREE.Scene, camera: THREE.Camera): string {
-    if (this.disposed) {
+    if (this.disposed || this.contextLost) {
       return '';
     }
     this.render(scene, camera);

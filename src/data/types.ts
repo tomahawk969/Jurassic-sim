@@ -426,6 +426,7 @@ interface RememberedSite {x:number; z:number; ttl:number}
 export interface FaunaRecord {
   mind: AnimalMemory;
   id: number;
+  generation: number;
   active: boolean;
   speciesId: string;
   herdId: number;
@@ -458,6 +459,7 @@ export interface FaunaRecord {
   targetZ: number;
   targetY: number;
   targetAnimalId: number;
+  targetAnimalGen: number;
   targetPlantId: number;
 }
 
@@ -500,6 +502,7 @@ export interface FollowTargetPose {
   activityKey:string;
   stress:number;
   id: number;
+  generation: number;
   speciesId: string;
   x: number;
   y: number;

@@ -404,6 +404,9 @@ export class HudController {
     this.debugVisible = visible;
     this.debugPanelEl.hidden = !visible;
     this.debugToggleBtn.setAttribute('aria-pressed', String(visible));
+    if (visible && !this.uiHidden) {
+      this.renderTelemetryValues();
+    }
   }
 
   setDisasterMenuOpen(open: boolean): void {
@@ -434,6 +437,9 @@ export class HudController {
     this.chromeEl.hidden = hidden;
     this.showUiBtn.hidden = !hidden;
     this.hideUiBtn.setAttribute('aria-pressed', String(hidden));
+    if (!hidden) {
+      this.renderTelemetryValues();
+    }
     this.callbacks.onUiHiddenChange?.(hidden);
   }
 
@@ -1457,6 +1463,10 @@ export class HudController {
   }
 
   private renderTelemetryValues(): void {
+    if (this.uiHidden) {
+      return;
+    }
+
     const telemetry = this.lastTelemetry;
     const activeLocale = this.i18n.getLocale();
 
@@ -1524,69 +1534,85 @@ export class HudController {
     );
     this.controlHintEl.textContent = this.i18n.t(hintKey);
 
-    this.debugFpsValEl.textContent = String(telemetry.fps);
-    this.debugDrawCallsValEl.textContent = String(telemetry.renderStats.drawCalls);
-    this.debugTrianglesValEl.textContent =
-      telemetry.renderStats.triangles.toLocaleString(activeLocale);
-    this.debugGeometriesValEl.textContent = String(
-      telemetry.renderStats.geometries,
-    );
-    this.debugTexturesValEl.textContent = String(telemetry.renderStats.textures);
-    this.debugQualityValEl.textContent = this.i18n.t(
-      `quality.${telemetry.qualityLevel}`,
-    );
-    this.debugSimTimeValEl.textContent = this.i18n.t('debug.simTimeSeconds', {
-      seconds: telemetry.simTimeSeconds.toFixed(1),
-    });
-    this.debugDayPhaseValEl.textContent = dayPhaseText;
-    this.debugWeatherValEl.textContent = weatherText;
-    this.debugSeasonValEl.textContent = seasonText;
-    this.debugWaterLevelValEl.textContent = this.i18n.t(
-      'debug.waterLevelMeters',
-      {
-        meters: telemetry.waterLevel.toFixed(2),
-      },
-    );
-    this.debugSunlightValEl.textContent = this.i18n.t('debug.percent', {
-      value: Math.round(telemetry.sunlightLevel * 100),
-    });
-    this.debugCameraModeValEl.textContent = this.i18n.t(
-      `camera.${telemetry.cameraMode}`,
-    );
-    this.debugPositionValEl.textContent = this.i18n.t('debug.positionFormat', {
-      x: telemetry.cameraPosition.x.toFixed(1),
-      y: telemetry.cameraPosition.y.toFixed(1),
-      z: telemetry.cameraPosition.z.toFixed(1),
-    });
-    this.debugFloraTotalValEl.textContent =
-      telemetry.floraStats.totalActive.toLocaleString(activeLocale);
-    this.debugFloraVisibleValEl.textContent =
-      telemetry.floraStats.visibleInstances.toLocaleString(activeLocale);
-    this.debugFloraStagesValEl.textContent = this.i18n.t(
-      'debug.floraStageFormat',
-      {
-        mature: telemetry.floraStats.mature,
-        saplings: telemetry.floraStats.saplings,
-        old: telemetry.floraStats.old,
-        seeds: telemetry.floraStats.seeds,
-        dead: telemetry.floraStats.dead,
-      },
-    );
-    this.debugFaunaTotalValEl.textContent =
-      telemetry.faunaStats.totalActive.toLocaleString(activeLocale);
-    this.debugFaunaVisibleValEl.textContent =
-      telemetry.faunaVisibleCount.toLocaleString(activeLocale);
-    this.debugFaunaActivityValEl.textContent = this.i18n.t(
-      'debug.faunaActivityFormat',
-      {
-        grazes: telemetry.faunaStats.grazesCompleted,
-        drinks: telemetry.faunaStats.drinksCompleted,
-        hunts: telemetry.faunaStats.huntsCompleted,
-        births: telemetry.faunaStats.births,
-      },
-    );
-
     const ds = telemetry.disasterStats;
+
+    if (this.debugVisible) {
+      this.debugFpsValEl.textContent = String(telemetry.fps);
+      this.debugDrawCallsValEl.textContent = String(telemetry.renderStats.drawCalls);
+      this.debugTrianglesValEl.textContent =
+        telemetry.renderStats.triangles.toLocaleString(activeLocale);
+      this.debugGeometriesValEl.textContent = String(
+        telemetry.renderStats.geometries,
+      );
+      this.debugTexturesValEl.textContent = String(telemetry.renderStats.textures);
+      this.debugQualityValEl.textContent = this.i18n.t(
+        `quality.${telemetry.qualityLevel}`,
+      );
+      this.debugSimTimeValEl.textContent = this.i18n.t('debug.simTimeSeconds', {
+        seconds: telemetry.simTimeSeconds.toFixed(1),
+      });
+      this.debugDayPhaseValEl.textContent = dayPhaseText;
+      this.debugWeatherValEl.textContent = weatherText;
+      this.debugSeasonValEl.textContent = seasonText;
+      this.debugWaterLevelValEl.textContent = this.i18n.t(
+        'debug.waterLevelMeters',
+        {
+          meters: telemetry.waterLevel.toFixed(2),
+        },
+      );
+      this.debugSunlightValEl.textContent = this.i18n.t('debug.percent', {
+        value: Math.round(telemetry.sunlightLevel * 100),
+      });
+      this.debugCameraModeValEl.textContent = this.i18n.t(
+        `camera.${telemetry.cameraMode}`,
+      );
+      this.debugPositionValEl.textContent = this.i18n.t('debug.positionFormat', {
+        x: telemetry.cameraPosition.x.toFixed(1),
+        y: telemetry.cameraPosition.y.toFixed(1),
+        z: telemetry.cameraPosition.z.toFixed(1),
+      });
+      this.debugFloraTotalValEl.textContent =
+        telemetry.floraStats.totalActive.toLocaleString(activeLocale);
+      this.debugFloraVisibleValEl.textContent =
+        telemetry.floraStats.visibleInstances.toLocaleString(activeLocale);
+      this.debugFloraStagesValEl.textContent = this.i18n.t(
+        'debug.floraStageFormat',
+        {
+          mature: telemetry.floraStats.mature,
+          saplings: telemetry.floraStats.saplings,
+          old: telemetry.floraStats.old,
+          seeds: telemetry.floraStats.seeds,
+          dead: telemetry.floraStats.dead,
+        },
+      );
+      this.debugFaunaTotalValEl.textContent =
+        telemetry.faunaStats.totalActive.toLocaleString(activeLocale);
+      this.debugFaunaVisibleValEl.textContent =
+        telemetry.faunaVisibleCount.toLocaleString(activeLocale);
+      this.debugFaunaActivityValEl.textContent = this.i18n.t(
+        'debug.faunaActivityFormat',
+        {
+          grazes: telemetry.faunaStats.grazesCompleted,
+          drinks: telemetry.faunaStats.drinksCompleted,
+          hunts: telemetry.faunaStats.huntsCompleted,
+          births: telemetry.faunaStats.births,
+        },
+      );
+
+      if (ds.meteorPhase !== 'idle') {
+        this.debugDisasterValEl.textContent = this.i18n.t('disaster.meteor');
+      } else if (ds.wildfireActive) {
+        this.debugDisasterValEl.textContent = this.i18n.t('debug.wildfireCells', {
+          burning: ds.burningCells,
+          burned: ds.burnedCells,
+        });
+      } else if (ds.volcanoActive) {
+        this.debugDisasterValEl.textContent = `${this.i18n.t('disaster.volcano')} ${this.i18n.t('debug.percent', { value: Math.round(ds.volcanoIntensity * 100) })}`;
+      } else {
+        this.debugDisasterValEl.textContent = this.i18n.t('disaster.none');
+      }
+    }
+
     const meteorAllowed = telemetry.meteorAllowed;
     this.disasterMeteorBtn.disabled = !meteorAllowed;
     this.disasterMeteorBtn.title = meteorAllowed
@@ -1658,19 +1684,6 @@ export class HudController {
       } else {
         this.activeDisasterDetailEl.hidden = true;
       }
-    }
-
-    if (ds.meteorPhase !== 'idle') {
-      this.debugDisasterValEl.textContent = this.i18n.t('disaster.meteor');
-    } else if (ds.wildfireActive) {
-      this.debugDisasterValEl.textContent = this.i18n.t('debug.wildfireCells', {
-        burning: ds.burningCells,
-        burned: ds.burnedCells,
-      });
-    } else if (ds.volcanoActive) {
-      this.debugDisasterValEl.textContent = `${this.i18n.t('disaster.volcano')} ${this.i18n.t('debug.percent', { value: Math.round(ds.volcanoIntensity * 100) })}`;
-    } else {
-      this.debugDisasterValEl.textContent = this.i18n.t('disaster.none');
     }
 
     const isFollowMode = telemetry.cameraMode === 'follow';

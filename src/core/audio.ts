@@ -928,6 +928,7 @@ export class SoundscapeManager {
    * Synthesizes a distant or near thunder crack followed by a rolling low rumble.
    */
   private triggerThunder(): void {
+    if (this.muted) return;
     const ctx = this.ctx;
     const dest = this.submixBus;
     const white = this.whiteNoiseBuffer;
@@ -938,7 +939,7 @@ export class SoundscapeManager {
     const strength = lerp(0.55, 1.0, this.nextRand());
 
     this.scheduleTimeout(() => {
-      if (!this.ctx || !this.submixBus || this.disposed) return;
+      if (!this.ctx || !this.submixBus || this.disposed || this.muted) return;
       const now = this.ctx.currentTime;
 
       // Sharp atmospheric crack
@@ -1015,6 +1016,7 @@ export class SoundscapeManager {
    * Synthesizes a subtle periodic Mesozoic insect/cicada FM chirp pulse train.
    */
   private triggerInsectChirp(intensity: number): void {
+    if (this.muted) return;
     const ctx = this.ctx;
     const dest = this.submixBus;
     if (!ctx || !dest) return;
@@ -1077,6 +1079,7 @@ export class SoundscapeManager {
    * Synthesizes a crisp high-frequency wildfire ember crackle pop.
    */
   private triggerFireCrackle(wildfireIntensity: number): void {
+    if (this.muted) return;
     const ctx = this.ctx;
     const dest = this.submixBus;
     const white = this.whiteNoiseBuffer;
@@ -1113,6 +1116,7 @@ export class SoundscapeManager {
    * Synthesizes a dramatic meteor impact boom, sub-bass pressure drop, and debris roar.
    */
   private triggerMeteorImpactBoom(): void {
+    if (this.muted) return;
     const ctx = this.ctx;
     const dest = this.submixBus;
     const pink = this.pinkNoiseBuffer;
@@ -1191,6 +1195,7 @@ export class SoundscapeManager {
    * Synthesizes a rolling shockwave sweep tail following the meteor blast.
    */
   private triggerShockwaveTail(): void {
+    if (this.muted) return;
     const ctx = this.ctx;
     const dest = this.submixBus;
     const pink = this.pinkNoiseBuffer;
@@ -1230,6 +1235,7 @@ export class SoundscapeManager {
     archetype: FaunaArchetype,
     distanceNorm: number,
   ): void {
+    if (this.muted) return;
     const attenuation = Math.pow(clamp01(1 - distanceNorm), 1.35);
     if (attenuation <= 0.03) {
       return;

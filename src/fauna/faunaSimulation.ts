@@ -71,6 +71,8 @@ export class FaunaSimulation {
   private readonly rng: SeededRandom;
 
   private readonly speciesById = new Map<string, number>();
+  private readonly predatorSets: readonly ReadonlySet<string>[];
+  private readonly preySets: readonly ReadonlySet<string>[];
   private readonly pool: FaunaRecord[] = new Array<FaunaRecord>(POOL_CAPACITY);
   private readonly freeStack = new Int32Array(POOL_CAPACITY);
   private freeCount = POOL_CAPACITY;
@@ -79,13 +81,17 @@ export class FaunaSimulation {
   private readonly activePos = new Int32Array(POOL_CAPACITY);
   private activeCount = 0;
 
+  private readonly slotGeneration = new Uint32Array(POOL_CAPACITY);
+  private readonly slotTargetGen = new Uint32Array(POOL_CAPACITY);
   private readonly slotSpeciesIdx = new Int16Array(POOL_CAPACITY);
   private readonly slotAlertTimer = new Float32Array(POOL_CAPACITY);
   private readonly slotDefenseTimer = new Float32Array(POOL_CAPACITY);
   private readonly slotDefenseCooldown = new Float32Array(POOL_CAPACITY);
   private readonly slotDeterredTargetId = new Int16Array(POOL_CAPACITY);
+  private readonly slotDeterredTargetGen = new Uint32Array(POOL_CAPACITY);
   private readonly slotDeterredTimer = new Float32Array(POOL_CAPACITY);
   private readonly slotStalking = new Uint8Array(POOL_CAPACITY);
+  private readonly slotTargetScale = new Float32Array(POOL_CAPACITY);
   private readonly slotThermalPhase = new Float32Array(POOL_CAPACITY);
   private readonly slotThermalDir = new Int8Array(POOL_CAPACITY);
   private readonly slotThermalIndex = new Int8Array(POOL_CAPACITY);
@@ -162,6 +168,8 @@ export class FaunaSimulation {
     for (let i = 0; i < this.speciesList.length; i += 1) {
       this.speciesById.set(this.speciesList[i].id, i);
     }
+    this.predatorSets = this.speciesList.map((species) => new Set(species.predatorSpeciesIds));
+    this.preySets = this.speciesList.map((species) => new Set(species.preySpeciesIds));
 
     this.rng = new SeededRandom(seed).fork('fauna-sim');
 
@@ -184,6 +192,7 @@ export class FaunaSimulation {
       this.activePos[i] = -1;
       this.slotSpeciesIdx[i] = -1;
       this.slotDeterredTargetId[i] = -1;
+      this.slotTargetScale[i] = 1;
       this.slotThermalDir[i] = 1;
     }
 
@@ -224,22 +233,39 @@ export class FaunaSimulation {
   }
 
   /**
-   * Looks up a single active fauna record by slot id.
+   * Returns the current slot generation counter for a pool index (0 if out of range).
    */
-  getAnimalById(id: number): FaunaRecord | undefined {
+  getSlotGeneration(id: number): number {
+    if (id < 0 || id >= POOL_CAPACITY) {
+      return 0;
+    }
+    return this.slotGeneration[id];
+  }
+
+  /**
+   * Looks up a single active fauna record by slot id, optionally verifying
+   * that the slot's generation matches `expectedGeneration`.
+   */
+  getAnimalById(id: number, expectedGeneration?: number): FaunaRecord | undefined {
     if (id < 0 || id >= POOL_CAPACITY) {
       return undefined;
     }
     const record = this.pool[id];
-    return record.active ? record : undefined;
+    if (!record.active) {
+      return undefined;
+    }
+    if (expectedGeneration !== undefined && this.slotGeneration[id] !== expectedGeneration) {
+      return undefined;
+    }
+    return record;
   }
 
   /**
    * Returns a lightweight camera-follow snapshot for the requested animal id,
-   * or null if the slot is invalid or inactive.
+   * or null if the slot is invalid, inactive, or recycled to a new generation.
    */
-  getFollowTargetPose(id: number): FollowTargetPose | null {
-    const record = this.getAnimalById(id);
+  getFollowTargetPose(id: number, expectedGeneration?: number): FollowTargetPose | null {
+    const record = this.getAnimalById(id, expectedGeneration);
     if (record === undefined) {
       return null;
     }
@@ -251,6 +277,7 @@ export class FaunaSimulation {
 
     return {
       id: record.id,
+      generation: record.generation,
       activityKey: activityKey(record),
       stress: record.mind.stress,
       speciesId: record.speciesId,
@@ -422,14 +449,19 @@ export class FaunaSimulation {
     for (let i = 0; i < POOL_CAPACITY; i += 1) {
       const record = this.pool[i];
       record.active = false;
+      record.targetAnimalId = -1;
+      record.targetAnimalGen = 0;
       this.activePos[i] = -1;
+      this.slotTargetGen[i] = 0;
       this.slotSpeciesIdx[i] = -1;
       this.slotAlertTimer[i] = 0;
       this.slotDefenseTimer[i] = 0;
       this.slotDefenseCooldown[i] = 0;
       this.slotDeterredTargetId[i] = -1;
+      this.slotDeterredTargetGen[i] = 0;
       this.slotDeterredTimer[i] = 0;
       this.slotStalking[i] = 0;
+      this.slotTargetScale[i] = 1;
       this.slotThermalPhase[i] = 0;
       this.slotThermalDir[i] = 1;
       this.slotThermalIndex[i] = 0;
@@ -524,12 +556,13 @@ export class FaunaSimulation {
         this.slotDeterredTimer[slotId] = Math.max(0, this.slotDeterredTimer[slotId] - dt);
         if (this.slotDeterredTimer[slotId] === 0) {
           this.slotDeterredTargetId[slotId] = -1;
+          this.slotDeterredTargetGen[slotId] = 0;
         }
       }
 
       // Advance age and life stage transitions.
       record.ageSeconds += dt;
-      this.updateAgeStage(record, species);
+      this.updateAgeStage(record, species, dt);
       if (record.ageSeconds >= species.lifespanSeconds) {
         this.transitionToDie(record, speciesIdx, 'age');
         i += 1;
@@ -646,7 +679,7 @@ export class FaunaSimulation {
 
       // Check predator threats (skipped while already fleeing or with no predators).
       if (allowHeavyQuery && species.predatorSpeciesIds.length > 0 && record.state !== 'flee') {
-        const threat = this.findNearestPredator(record, species, sightScale);
+        const threat = this.findNearestPredator(record, species, speciesIdx, sightScale);
         if (threat !== null) {
           const threatDist = Math.hypot(threat.x - record.x, threat.z - record.z);
           if (
@@ -707,7 +740,7 @@ export class FaunaSimulation {
       const speed = Math.hypot(record.vx, record.vz);
       const strideRate =
         species.locomotion === 'flying'
-          ? record.state === 'sleep'
+          ? record.state === 'sleep' && speed < 0.5
             ? 0.4
             : 4.2 + speed * 0.12
           : record.state === 'sleep'
@@ -743,7 +776,10 @@ export class FaunaSimulation {
 
     // Flee state.
     if (record.state === 'flee') {
-      const threat = this.getAnimalById(record.targetAnimalId);
+      const threat = this.getTargetAnimal(record);
+      if (record.targetAnimalId >= 0 && threat === undefined) {
+        this.clearTargetAnimal(record);
+      }
       let fleeX = record.targetX;
       let fleeZ = record.targetZ;
       let safe = record.stateTimer <= 0;
@@ -858,7 +894,7 @@ export class FaunaSimulation {
 
     // Reproduce state.
     if (record.state === 'reproduce') {
-      const mate = this.getAnimalById(record.targetAnimalId);
+      const mate = this.getTargetAnimal(record);
       if (
         mate === undefined ||
         mate.speciesId !== species.id ||
@@ -995,8 +1031,16 @@ export class FaunaSimulation {
 
     // Hunt state (carnivores chasing prey or approaching a carcass).
     if (record.state === 'hunt') {
-      const target = this.getAnimalById(record.targetAnimalId);
-      if (target === undefined || record.stateTimer <= 0) {
+      const target = this.getTargetAnimal(record);
+      const targetSpeciesIdx = target !== undefined ? this.slotSpeciesIdx[target.id] : -1;
+      const targetSpecies =
+        targetSpeciesIdx >= 0 ? this.speciesList[targetSpeciesIdx] : undefined;
+      if (
+        target === undefined ||
+        targetSpecies === undefined ||
+        (species.locomotion !== 'flying' && targetSpecies.locomotion === 'flying') ||
+        record.stateTimer <= 0
+      ) {
         if (isPackCarnivore && allowHeavyQuery) {
           this.enterForage(record, species);
         } else {
@@ -1005,9 +1049,7 @@ export class FaunaSimulation {
         return;
       }
 
-      const targetSpeciesIdx = this.slotSpeciesIdx[target.id];
-      const targetRadius =
-        targetSpeciesIdx >= 0 ? this.speciesList[targetSpeciesIdx].bodyRadiusM : 0.8;
+      const targetRadius = targetSpecies.bodyRadiusM;
       const dist = Math.hypot(target.x - record.x, target.z - record.z);
 
       // A dependent calf near a fit guardian is a less attractive target.
@@ -1019,6 +1061,7 @@ export class FaunaSimulation {
         this.pool.some((a) => canProtect(a, target))
       ) {
         this.slotDeterredTargetId[record.id] = target.id;
+        this.slotDeterredTargetGen[record.id] = target.generation;
         this.slotDeterredTimer[record.id] = 20;
         this.enterWander(record, species);
         this.note(record, 'repelled');
@@ -1082,14 +1125,16 @@ export class FaunaSimulation {
         (this.slotDefenseTimer[target.id] > 0 ||
           (target.state === 'flee' &&
             target.targetAnimalId === record.id &&
+            target.targetAnimalGen === record.generation &&
             Math.hypot(target.vx, target.vz) < 0.5))
       ) {
         this.slotStalking[record.id] = 0;
         this.slotDeterredTargetId[record.id] = target.id;
+        this.slotDeterredTargetGen[record.id] = target.generation;
         this.slotDeterredTimer[record.id] = 18.0;
-        const altPrey = this.findNearestPrey(record, species, sightScale, target.id);
+        const altPrey = this.findNearestPrey(record, species, speciesIdx, sightScale, target.id);
         if (altPrey !== null) {
-          record.targetAnimalId = altPrey.id;
+          this.setTargetAnimal(record, altPrey);
           record.targetX = altPrey.x;
           record.targetZ = altPrey.z;
           record.stateTimer = this.rng.range(16, 26);
@@ -1115,7 +1160,10 @@ export class FaunaSimulation {
 
       // Stalk-to-sprint ambush pacing and clamped predictive intercept for major predators.
       const isAmbush = isAmbushPredator(species.id);
-      const preyFleeingMe = target.state === 'flee' && target.targetAnimalId === record.id;
+      const preyFleeingMe =
+        target.state === 'flee' &&
+        target.targetAnimalId === record.id &&
+        target.targetAnimalGen === record.generation;
       const stalking = isAmbush && dist > 22 && !preyFleeingMe;
       this.slotStalking[record.id] = stalking ? 1 : 0;
 
@@ -1177,10 +1225,10 @@ export class FaunaSimulation {
       // 3. Eat: hunt/scavenge for carnivores, graze for herbivores.
       if (isCarnivore && record.hunger > 0.42 && record.satiatedCooldown <= 0) {
         if (species.preySpeciesIds.length > 0) {
-          const prey = this.findNearestPrey(record, species, sightScale);
+          const prey = this.findNearestPrey(record, species, speciesIdx, sightScale);
           if (prey !== null) {
             record.state = 'hunt';
-            record.targetAnimalId = prey.id;
+            this.setTargetAnimal(record, prey);
             record.targetX = prey.x;
             record.targetZ = prey.z;
             record.stateTimer = this.rng.range(18, 28);
@@ -1188,10 +1236,10 @@ export class FaunaSimulation {
           }
         }
         // Check for a nearby carcass to scavenge.
-        const carcass = this.findNearestCarcass(record, species.sightRangeM * 1.15);
+        const carcass = this.findNearestCarcass(record, species, species.sightRangeM * 1.15);
         if (carcass !== null) {
           record.state = 'hunt';
-          record.targetAnimalId = carcass.id;
+          this.setTargetAnimal(record, carcass);
           record.targetX = carcass.x;
           record.targetZ = carcass.z;
           record.stateTimer = this.rng.range(18, 28);
@@ -1229,7 +1277,7 @@ export class FaunaSimulation {
         const mate = this.findReproMate(record, species);
         if (mate !== null) {
           record.state = 'reproduce';
-          record.targetAnimalId = mate.id;
+          this.setTargetAnimal(record, mate);
           record.targetX = mate.x;
           record.targetZ = mate.z;
           record.stateTimer = 26;
@@ -1320,6 +1368,30 @@ export class FaunaSimulation {
 
     // Sleep (perched on dry ridge or bank).
     if (record.state === 'sleep') {
+      const distToRoost = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+      if (distToRoost > 6) {
+        if (record.stateTimer <= 0 || record.thirst > 0.89 || record.hunger > 0.9) {
+          this.enterWander(record, species);
+          return;
+        }
+        const roostGroundY = this.terrain.getHeightAt(record.targetX, record.targetZ);
+        if (roostGroundY <= env.waterLevel) {
+          this.enterWander(record, species);
+          return;
+        }
+        this.moveFlyingToward(
+          record,
+          species,
+          record.targetX,
+          roostGroundY + 1,
+          record.targetZ,
+          species.walkSpeedMps * rainSlow,
+          dt,
+          env.waterLevel,
+        );
+        return;
+      }
+
       const groundY = this.terrain.getHeightAt(record.x, record.z);
       record.y = lerp(record.y, groundY + 0.08, Math.min(1, dt * 1.5));
       record.vx = 0;
@@ -1384,7 +1456,7 @@ export class FaunaSimulation {
 
     // Reproduce in flock mid-air.
     if (record.state === 'reproduce') {
-      const mate = this.getAnimalById(record.targetAnimalId);
+      const mate = this.getTargetAnimal(record);
       if (
         mate === undefined ||
         mate.speciesId !== species.id ||
@@ -1467,7 +1539,7 @@ export class FaunaSimulation {
         const mate = this.findReproMate(record, species);
         if (mate !== null) {
           record.state = 'reproduce';
-          record.targetAnimalId = mate.id;
+          this.setTargetAnimal(record, mate);
           record.stateTimer = 20;
           return;
         }
@@ -1866,7 +1938,10 @@ export class FaunaSimulation {
 
     const groundOrWater = Math.max(this.terrain.getHeightAt(record.x, record.z), waterLevel);
     const lowPass =
-      record.state === 'graze' || record.state === 'drink' || record.mind.roost !== null;
+      record.state === 'graze' ||
+      record.state === 'drink' ||
+      record.state === 'sleep' ||
+      record.mind.roost !== null;
     const minAlt = groundOrWater + (lowPass ? 1.3 : 12);
     const maxAlt = groundOrWater + 34;
     const clampedTargetY = clamp(targetY, minAlt, maxAlt);
@@ -1919,11 +1994,37 @@ export class FaunaSimulation {
     return true;
   }
 
+  private setTargetAnimal(record: FaunaRecord, target: FaunaRecord): void {
+    record.targetAnimalId = target.id;
+    record.targetAnimalGen = target.generation;
+    this.slotTargetGen[record.id] = target.generation;
+  }
+
+  private clearTargetAnimal(record: FaunaRecord): void {
+    record.targetAnimalId = -1;
+    record.targetAnimalGen = 0;
+    this.slotTargetGen[record.id] = 0;
+  }
+
+  private getTargetAnimal(record: FaunaRecord): FaunaRecord | undefined {
+    const targetId = record.targetAnimalId;
+    if (targetId < 0 || targetId >= POOL_CAPACITY) {
+      return undefined;
+    }
+    const expectedGen = record.targetAnimalGen;
+    if (expectedGen <= 0) {
+      return undefined;
+    }
+    return this.getAnimalById(targetId, expectedGen);
+  }
+
   private findNearestPredator(
     record: FaunaRecord,
     species: FaunaSpeciesConfig,
+    speciesIdx: number,
     sightScale: number,
   ): FaunaRecord | null {
+    const predatorSet = this.predatorSets[speciesIdx];
     const sightRange = species.sightRangeM * sightScale;
     const hearRange = species.hearingRangeM;
     const maxRange = Math.max(sightRange, hearRange);
@@ -1941,7 +2042,7 @@ export class FaunaSimulation {
       if (!other.active || other.state === 'die') {
         continue;
       }
-      if (!species.predatorSpeciesIds.includes(other.speciesId)) {
+      if (!predatorSet.has(other.speciesId)) {
         continue;
       }
       // Relaxed alert when predator is sleeping far away.
@@ -1973,25 +2074,41 @@ export class FaunaSimulation {
   private findNearestPrey(
     record: FaunaRecord,
     species: FaunaSpeciesConfig,
+    speciesIdx: number,
     sightScale: number,
     excludeId = -1,
   ): FaunaRecord | null {
+    const preySet = this.preySets[speciesIdx];
     const range = Math.max(species.sightRangeM * sightScale, species.hearingRangeM);
     const deterredId =
       this.slotDeterredTimer[record.id] > 0 ? this.slotDeterredTargetId[record.id] : -1;
+    const deterredGen =
+      this.slotDeterredTimer[record.id] > 0 ? this.slotDeterredTargetGen[record.id] : 0;
     let best: FaunaRecord | null = null;
     let bestScore = Infinity;
 
     for (let i = 0; i < this.activeCount; i += 1) {
       const otherId = this.activeIndices[i];
-      if (otherId === record.id || otherId === excludeId || otherId === deterredId) {
+      if (
+        otherId === record.id ||
+        otherId === excludeId ||
+        (otherId === deterredId && this.slotGeneration[otherId] === deterredGen)
+      ) {
         continue;
       }
       const other = this.pool[otherId];
       if (!other.active || other.state === 'die') {
         continue;
       }
-      if (!species.preySpeciesIds.includes(other.speciesId)) {
+      if (!preySet.has(other.speciesId)) {
+        continue;
+      }
+      const otherSpeciesIdx = this.slotSpeciesIdx[otherId];
+      if (
+        species.locomotion !== 'flying' &&
+        otherSpeciesIdx >= 0 &&
+        this.speciesList[otherSpeciesIdx].locomotion === 'flying'
+      ) {
         continue;
       }
       const dx = other.x - record.x;
@@ -2021,7 +2138,11 @@ export class FaunaSimulation {
     return best;
   }
 
-  private findNearestCarcass(record: FaunaRecord, maxRange: number): FaunaRecord | null {
+  private findNearestCarcass(
+    record: FaunaRecord,
+    species: FaunaSpeciesConfig,
+    maxRange: number,
+  ): FaunaRecord | null {
     let best: FaunaRecord | null = null;
     let bestDistSq = maxRange * maxRange;
 
@@ -2036,6 +2157,14 @@ export class FaunaSimulation {
         other.state !== 'die' ||
         other.decayProgress >= 0.72 ||
         other.mind.meat < 0.01
+      ) {
+        continue;
+      }
+      const otherSpeciesIdx = this.slotSpeciesIdx[otherId];
+      if (
+        species.locomotion !== 'flying' &&
+        otherSpeciesIdx >= 0 &&
+        this.speciesList[otherSpeciesIdx].locomotion === 'flying'
       ) {
         continue;
       }
@@ -2216,7 +2345,7 @@ export class FaunaSimulation {
     danger(record.mind, threat.x, threat.z);
     record.mind.feeding = 0;
     record.state = 'flee';
-    record.targetAnimalId = threat.id;
+    this.setTargetAnimal(record, threat);
     record.targetX = threat.x;
     record.targetZ = threat.z;
     record.stateTimer = this.rng.range(4.5, 7.5);
@@ -2237,7 +2366,7 @@ export class FaunaSimulation {
     danger(record.mind, threat.x, threat.z);
     record.mind.feeding = 0;
     record.state = 'flee';
-    record.targetAnimalId = threat.id;
+    this.setTargetAnimal(record, threat);
     record.targetX = clamp(record.x + (dx / dist) * 42, -EDGE_LIMIT, EDGE_LIMIT);
     record.targetZ = clamp(record.z + (dz / dist) * 42, -EDGE_LIMIT, EDGE_LIMIT);
     record.stateTimer = this.rng.range(6.5, 11.5);
@@ -2279,7 +2408,7 @@ export class FaunaSimulation {
     danger(record.mind, hazardX, hazardZ);
     record.mind.feeding = 0;
     record.state = 'flee';
-    record.targetAnimalId = -1;
+    this.clearTargetAnimal(record);
     record.targetPlantId = -1;
     this.slotDefenseTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
@@ -2336,7 +2465,7 @@ export class FaunaSimulation {
     record.mind.feeding = 0;
     record.mind.roost = null;
     record.state = 'wander';
-    record.targetAnimalId = -1;
+    this.clearTargetAnimal(record);
     record.targetPlantId = -1;
     record.stateTimer = this.rng.range(3.5, 8.5);
     record.targetX = record.x + Math.sin(record.heading) * 12;
@@ -2350,7 +2479,7 @@ export class FaunaSimulation {
 
   private enterSleep(record: FaunaRecord, isNight: boolean): void {
     record.state = 'sleep';
-    record.targetAnimalId = -1;
+    this.clearTargetAnimal(record);
     record.targetPlantId = -1;
     this.slotDefenseTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
@@ -2583,7 +2712,7 @@ export class FaunaSimulation {
     }
   }
 
-  private updateAgeStage(record: FaunaRecord, species: FaunaSpeciesConfig): void {
+  private updateAgeStage(record: FaunaRecord, species: FaunaSpeciesConfig, dt: number): void {
     let nextStage: FaunaAgeStage = 'adult';
     if (record.ageSeconds < species.adultAgeSeconds) {
       nextStage = 'juvenile';
@@ -2591,19 +2720,20 @@ export class FaunaSimulation {
       nextStage = 'elder';
     }
 
-    if (record.ageStage !== nextStage) {
-      record.ageStage = nextStage;
-      if (nextStage === 'juvenile') {
-        record.scale = this.rng.range(0.56, 0.72);
-      } else if (nextStage === 'adult') {
-        record.scale = this.rng.range(0.92, 1.08);
-      } else {
-        record.scale = this.rng.range(0.96, 1.04);
-      }
-    } else if (nextStage === 'juvenile') {
+    record.ageStage = nextStage;
+    const adultScale = this.slotTargetScale[record.id] > 0 ? this.slotTargetScale[record.id] : 1.0;
+    let targetScale: number;
+    if (nextStage === 'juvenile') {
       const growT = clamp01(record.ageSeconds / Math.max(1, species.adultAgeSeconds));
-      record.scale = lerp(0.56, 0.94, growT);
+      targetScale = lerp(0.56, adultScale, growT);
+    } else if (nextStage === 'adult') {
+      targetScale = adultScale;
+    } else {
+      targetScale = clamp(adultScale * 0.98, 0.94, 1.05);
     }
+
+    const blend = Math.min(1, Math.max(0, dt) * 1.5);
+    record.scale = lerp(record.scale, targetScale, blend);
   }
 
   readonly mortality = { age: 0, starvation: 0, dehydration: 0, predation: 0, hazard: 0 };
@@ -2626,11 +2756,12 @@ export class FaunaSimulation {
     record.decayProgress = 0;
     record.vx = 0;
     record.vz = 0;
-    record.targetAnimalId = -1;
+    this.clearTargetAnimal(record);
     record.targetPlantId = -1;
     this.slotDefenseTimer[record.id] = 0;
     this.slotDefenseCooldown[record.id] = 0;
     this.slotDeterredTargetId[record.id] = -1;
+    this.slotDeterredTargetGen[record.id] = 0;
     this.slotDeterredTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
     if (speciesIdx >= 0) {
@@ -3002,21 +3133,28 @@ export class FaunaSimulation {
         ? Math.max(groundY, waterLevel) + this.rng.range(15, 30)
         : groundY;
 
+    const adultScale = this.rng.range(0.92, 1.08);
     let ageSeconds = 0;
-    let scale = 1;
+    let scale = adultScale;
     if (ageStage === 'juvenile') {
       ageSeconds = this.rng.range(0, species.adultAgeSeconds * 0.6);
-      scale = lerp(0.56, 0.84, ageSeconds / Math.max(1, species.adultAgeSeconds));
+      scale = lerp(0.56, adultScale, ageSeconds / Math.max(1, species.adultAgeSeconds));
     } else if (ageStage === 'adult') {
       ageSeconds = this.rng.range(species.adultAgeSeconds, species.lifespanSeconds * 0.65);
-      scale = this.rng.range(0.92, 1.08);
+      scale = adultScale;
     } else {
       ageSeconds = this.rng.range(species.lifespanSeconds * 0.78, species.lifespanSeconds * 0.92);
-      scale = this.rng.range(0.96, 1.04);
+      scale = clamp(adultScale * 0.98, 0.94, 1.05);
     }
+
+    const nextGen = ((this.slotGeneration[slotId] + 1) >>> 0) || 1;
+    this.slotGeneration[slotId] = nextGen;
+    this.slotTargetGen[slotId] = 0;
+    this.slotTargetScale[slotId] = adultScale;
 
     this.routes.delete(slotId);
     record.mind = newMemory(this.rng.seed, ++this.serial);
+    record.generation = nextGen;
     record.active = true;
     record.speciesId = species.id;
     record.herdId = herdId;
@@ -3049,6 +3187,7 @@ export class FaunaSimulation {
     record.targetZ = z + Math.cos(record.heading) * 18;
     record.targetY = y;
     record.targetAnimalId = -1;
+    record.targetAnimalGen = 0;
     record.targetPlantId = -1;
 
     this.slotSpeciesIdx[slotId] = speciesIdx;
@@ -3056,6 +3195,7 @@ export class FaunaSimulation {
     this.slotDefenseTimer[slotId] = 0;
     this.slotDefenseCooldown[slotId] = 0;
     this.slotDeterredTargetId[slotId] = -1;
+    this.slotDeterredTargetGen[slotId] = 0;
     this.slotDeterredTimer[slotId] = 0;
     this.slotStalking[slotId] = 0;
     this.slotThermalPhase[slotId] = this.rng.range(0, Math.PI * 2);
@@ -3105,17 +3245,25 @@ export class FaunaSimulation {
 
     // Invalidate references before a pooled slot can become a different animal.
     for (const other of this.pool) {
-      if (other.targetAnimalId === slotId) other.targetAnimalId = -1;
-      if (this.slotDeterredTargetId[other.id] === slotId) this.slotDeterredTargetId[other.id] = -1;
+      if (other.targetAnimalId === slotId) {
+        this.clearTargetAnimal(other);
+      }
+      if (this.slotDeterredTargetId[other.id] === slotId) {
+        this.slotDeterredTargetId[other.id] = -1;
+        this.slotDeterredTargetGen[other.id] = 0;
+      }
     }
     record.active = false;
+    this.clearTargetAnimal(record);
     this.slotSpeciesIdx[slotId] = -1;
     this.slotAlertTimer[slotId] = 0;
     this.slotDefenseTimer[slotId] = 0;
     this.slotDefenseCooldown[slotId] = 0;
     this.slotDeterredTargetId[slotId] = -1;
+    this.slotDeterredTargetGen[slotId] = 0;
     this.slotDeterredTimer[slotId] = 0;
     this.slotStalking[slotId] = 0;
+    this.slotTargetScale[slotId] = 1;
     this.slotThermalPhase[slotId] = 0;
     this.slotThermalDir[slotId] = 1;
     this.slotThermalIndex[slotId] = 0;
@@ -3128,6 +3276,7 @@ export class FaunaSimulation {
 export function createEmptyRecord(id: number): FaunaRecord {
   return {
     id,
+    generation: 0,
     mind: newMemory('', 0),
     active: false,
     speciesId: '',
@@ -3161,6 +3310,7 @@ export function createEmptyRecord(id: number): FaunaRecord {
     targetZ: 0,
     targetY: 0,
     targetAnimalId: -1,
+    targetAnimalGen: 0,
     targetPlantId: -1,
   };
 }

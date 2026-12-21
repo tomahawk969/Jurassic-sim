@@ -157,7 +157,7 @@ export class VolcanoDisaster {
       vertexColors: true,
       transparent: true,
       opacity: 0.9,
-      depthWrite: true,
+      depthWrite: false,
       fog: true,
     });
     this.plumeCapacity = PLUME_COUNTS[quality.level];

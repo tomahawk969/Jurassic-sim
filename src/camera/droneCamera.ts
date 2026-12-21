@@ -45,7 +45,8 @@ export class DroneCameraController {
 
     const x = clamp(spawn.x, -XZ_BOUND, XZ_BOUND);
     const z = clamp(spawn.z, -XZ_BOUND, XZ_BOUND);
-    const floorY = Math.max(this.terrain.getHeightAt(x, z), this.terrain.waterLevel);
+    const waterLevel = this.terrain.getEffectiveWaterLevel();
+    const floorY = Math.max(this.terrain.getHeightAt(x, z), waterLevel);
     const y = clamp(Math.max(spawn.y + 28, floorY + 28), floorY + MIN_CLEARANCE_M, MAX_ALTITUDE_M);
 
     this.position.set(x, y, z);
@@ -53,7 +54,7 @@ export class DroneCameraController {
 
     const lookX = lake.center.x * 0.62 + summit.x * 0.38;
     const lookZ = lake.center.y * 0.62 + summit.z * 0.38;
-    const lookY = this.terrain.waterLevel + 10;
+    const lookY = waterLevel + 10;
 
     const dx = lookX - x;
     const dy = lookY - y;
@@ -154,7 +155,7 @@ export class DroneCameraController {
     const minY =
       Math.max(
         this.terrain.getHeightAt(this.position.x, this.position.z),
-        this.terrain.waterLevel
+        this.terrain.getEffectiveWaterLevel()
       ) + MIN_CLEARANCE_M;
 
     if (this.position.y < minY) {

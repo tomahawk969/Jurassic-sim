@@ -1,7 +1,6 @@
 import { AnimalTraces } from './world/animalTraces';
 import { showStudy } from './ui/study';
 import { showForestPreview } from './ui/forestPreview';
-import { showModels } from './modelViewer';
 import './style.css';
 import * as THREE from 'three';
 import { CameraManager } from './camera/cameraManager';
@@ -112,8 +111,9 @@ function buildPlantInfoCardData(
 function buildAnimalInfoCardData(
   faunaSimulation: FaunaSimulation,
   animalId: number,
+  expectedGeneration?: number,
 ): AnimalInfoCardData | null {
-  const animal = faunaSimulation.getAnimalById(animalId);
+  const animal = faunaSimulation.getAnimalById(animalId, expectedGeneration);
   if (!animal || !animal.active) {
     return null;
   }
@@ -369,6 +369,8 @@ function bootstrap(): void {
   );
 
   let selectedAnimalId: number | null = null;
+  let selectedAnimalGen: number | null = null;
+  let infoCardAnimalGen: number | null = null;
   let selectedPlantId: number | null = null;
   let lastSelectedSpeciesId: string | undefined;
   let lastSelectedX = 0;
@@ -377,6 +379,12 @@ function bootstrap(): void {
   let isSwitchingEra = false;
   let pendingEraId: EraId | null = null;
   let isUnloading = false;
+
+  let lastAudioSpatialMs = -Infinity;
+  let lastAudioCamX = Number.NaN;
+  let lastAudioCamZ = Number.NaN;
+  let cachedWaterProximity = 0;
+  let cachedNearbyAnimalCall: { archetype: FaunaArchetype; distanceNorm: number } | null = null;
 
   const nearestCallScratch: { archetype: FaunaArchetype; distanceNorm: number } = {
     archetype: 'brachiosaurus',
@@ -478,29 +486,37 @@ function bootstrap(): void {
   const selectAnimal = (id: number | null): void => {
     selectedAnimalId = id;
     if (id === null) {
+      selectedAnimalGen = null;
       return;
     }
     const pose = faunaSimulation.getFollowTargetPose(id);
     if (pose) {
+      selectedAnimalGen = pose.generation;
       lastSelectedSpeciesId = pose.speciesId;
       lastSelectedX = pose.x;
       lastSelectedZ = pose.z;
+    } else {
+      selectedAnimalGen = null;
     }
   };
 
   const resolveFollowTarget = (): FollowTargetPose | null => {
     if (selectedAnimalId !== null) {
       const currentPose = faunaRenderer.followPose(
-        faunaSimulation.getFollowTargetPose(selectedAnimalId),
+        faunaSimulation.getFollowTargetPose(
+          selectedAnimalId,
+          selectedAnimalGen ?? undefined,
+        ),
       );
       if (currentPose) {
+        selectedAnimalGen = currentPose.generation;
         lastSelectedSpeciesId = currentPose.speciesId;
         lastSelectedX = currentPose.x;
         lastSelectedZ = currentPose.z;
         return currentPose;
       }
 
-      // Target vanished after decay; prefer nearest living animal of the same species.
+      // Target vanished or slot was recycled; prefer nearest living animal of the same species.
       const prevId = selectedAnimalId;
       const fallbackSameSpecies = faunaSimulation.getNearestLivingAnimalId(
         lastSelectedX,
@@ -519,10 +535,16 @@ function bootstrap(): void {
 
       if (fallbackId !== null) {
         selectAnimal(fallbackId);
-        return faunaRenderer.followPose(faunaSimulation.getFollowTargetPose(fallbackId));
+        return faunaRenderer.followPose(
+          faunaSimulation.getFollowTargetPose(
+            fallbackId,
+            selectedAnimalGen ?? undefined,
+          ),
+        );
       }
 
       selectedAnimalId = null;
+      selectedAnimalGen = null;
       lastSelectedSpeciesId = undefined;
       if (!isExitingFollow && cameraManager.getMode() === 'follow') {
         isExitingFollow = true;
@@ -539,6 +561,7 @@ function bootstrap(): void {
     const orderedIds = faunaSimulation.getOrderedActiveIds();
     if (orderedIds.length === 0) {
       selectedAnimalId = null;
+      selectedAnimalGen = null;
       lastSelectedSpeciesId = undefined;
       cameraManager.setMode('drone');
       pushHudTelemetry();
@@ -586,14 +609,24 @@ function bootstrap(): void {
 
     const currentCard: InfoCardData | null = infoCard.getData();
     if (currentCard?.kind === 'animal') {
-      const trackedId =
-        cameraManager.getMode() === 'follow' && selectedAnimalId !== null
-          ? selectedAnimalId
-          : currentCard.animalId;
+      let trackedId = currentCard.animalId;
+      let trackedGen: number | undefined = infoCardAnimalGen ?? undefined;
+      let following = false;
+      if (cameraManager.getMode() === 'follow' && selectedAnimalId !== null) {
+        trackedId = selectedAnimalId;
+        trackedGen = selectedAnimalGen ?? undefined;
+        following = true;
+      }
       const nextAnimalData = buildAnimalInfoCardData(
         faunaSimulation,
         trackedId,
+        trackedGen,
       );
+      if (!nextAnimalData) {
+        infoCardAnimalGen = null;
+      } else if (following) {
+        infoCardAnimalGen = selectedAnimalGen;
+      }
       infoCard.setData(nextAnimalData);
     }
   };
@@ -611,7 +644,10 @@ function bootstrap(): void {
     faunaVisibleCount: faunaRenderer.getVisibleCount(),
     followTarget:
       cameraManager.getMode() === 'follow' && selectedAnimalId !== null
-        ? faunaSimulation.getFollowTargetPose(selectedAnimalId)
+        ? faunaSimulation.getFollowTargetPose(
+            selectedAnimalId,
+            selectedAnimalGen ?? undefined,
+          )
         : null,
     disasterStats: disasterManager.getStats(),
     meteorAllowed: disasterManager.canTriggerMeteor(),
@@ -651,9 +687,16 @@ function bootstrap(): void {
     scene.remove(disasterManager.group);
 
     selectedAnimalId = null;
+    selectedAnimalGen = null;
+    infoCardAnimalGen = null;
     selectedPlantId = null;
     infoCard?.setData(null);
     lastSelectedSpeciesId = undefined;
+    lastAudioSpatialMs = -Infinity;
+    lastAudioCamX = Number.NaN;
+    lastAudioCamZ = Number.NaN;
+    cachedWaterProximity = 0;
+    cachedNearbyAnimalCall = null;
     if (cameraManager.getMode() === 'follow') {
       cameraManager.setMode('drone', true);
     }
@@ -977,13 +1020,21 @@ function bootstrap(): void {
     i18n,
     onClose: () => {
       selectedPlantId = null;
+      infoCardAnimalGen = null;
       infoCard?.setData(null);
     },
     onFollowAnimal: (animalId) => {
       selectedPlantId = null;
       selectAnimal(animalId);
+      infoCardAnimalGen = selectedAnimalGen;
       cameraManager.setMode('follow');
-      infoCard?.setData(buildAnimalInfoCardData(faunaSimulation, animalId));
+      infoCard?.setData(
+        buildAnimalInfoCardData(
+          faunaSimulation,
+          animalId,
+          selectedAnimalGen ?? undefined,
+        ),
+      );
       pushHudTelemetry();
     },
   });
@@ -1101,13 +1152,23 @@ function bootstrap(): void {
       forestFloor.update(simTime,camera,plants,floraEnv,lastAtmosphere,sky.sunDirection);
       canopy.update(simTime,camera.position,qualityManager.getLevel(),plants,sky.sunDirection,
         lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h);
+      const activeSelectedId =
+        cameraManager.getMode() === 'follow' &&
+        selectedAnimalId !== null &&
+        faunaSimulation.getAnimalById(
+          selectedAnimalId,
+          selectedAnimalGen ?? undefined,
+        ) !== undefined
+          ? selectedAnimalId
+          : null;
       faunaRenderer.update(
         Math.max(0, simTime - (1 - alpha) * clock.fixedStepSeconds),
         realDeltaSeconds,
         cameraManager.camera,
-        cameraManager.getMode() === 'follow' ? selectedAnimalId : null,
+        activeSelectedId,
       );
 
+      const nowMs = performance.now();
       {
         const ds = disasterManager.getStats();
         audioInputScratch.realDeltaSeconds = realDeltaSeconds;
@@ -1117,11 +1178,6 @@ function bootstrap(): void {
         audioInputScratch.lightningTime = weatherState.lastLightning
           ? weatherState.lastLightning.simTimeSeconds
           : null;
-        audioInputScratch.waterProximity = computeWaterProximity(
-          terrain,
-          cameraManager.camera.position.x,
-          cameraManager.camera.position.z,
-        );
         audioInputScratch.sunlightLevel = lastAtmosphere.sunlightLevel;
         audioInputScratch.humidity = currentEra.atmosphere.humidity;
         audioInputScratch.volcanoIntensity = ds.volcanoIntensity;
@@ -1129,12 +1185,34 @@ function bootstrap(): void {
           ? Math.min(1, ds.burningCells / 18)
           : 0;
         audioInputScratch.meteorPhase = ds.meteorPhase;
-        audioInputScratch.nearbyAnimalCall = findNearestAudibleAnimalCall(
-          faunaSimulation,
-          cameraManager.camera.position.x,
-          cameraManager.camera.position.z,
-          nearestCallScratch,
-        );
+
+        if (soundscape.isUnlocked() && !soundscape.isMuted()) {
+          const camX = cameraManager.camera.position.x;
+          const camZ = cameraManager.camera.position.z;
+          const movedSq =
+            Number.isFinite(lastAudioCamX) && Number.isFinite(lastAudioCamZ)
+              ? (camX - lastAudioCamX) * (camX - lastAudioCamX) +
+                (camZ - lastAudioCamZ) * (camZ - lastAudioCamZ)
+              : Infinity;
+          if (nowMs - lastAudioSpatialMs >= 100 || movedSq > 0.25) {
+            lastAudioSpatialMs = nowMs;
+            lastAudioCamX = camX;
+            lastAudioCamZ = camZ;
+            cachedWaterProximity = computeWaterProximity(terrain, camX, camZ);
+            cachedNearbyAnimalCall = findNearestAudibleAnimalCall(
+              faunaSimulation,
+              camX,
+              camZ,
+              nearestCallScratch,
+            );
+          }
+          audioInputScratch.waterProximity = cachedWaterProximity;
+          audioInputScratch.nearbyAnimalCall = cachedNearbyAnimalCall;
+        } else {
+          audioInputScratch.waterProximity = cachedWaterProximity;
+          audioInputScratch.nearbyAnimalCall = null;
+        }
+
         soundscape.update(audioInputScratch);
       }
 
@@ -1151,7 +1229,6 @@ function bootstrap(): void {
         }
       }
 
-      const nowMs = performance.now();
       if (nowMs - lastHudSyncMs >= 100) {
         lastHudSyncMs = nowMs;
         pushHudTelemetry();
@@ -1228,9 +1305,14 @@ function bootstrap(): void {
     if (pickedAnimalId !== null) {
       selectedPlantId = null;
       selectAnimal(pickedAnimalId);
+      infoCardAnimalGen = selectedAnimalGen;
       cameraManager.setMode('follow');
       infoCard?.setData(
-        buildAnimalInfoCardData(faunaSimulation, pickedAnimalId),
+        buildAnimalInfoCardData(
+          faunaSimulation,
+          pickedAnimalId,
+          selectedAnimalGen ?? undefined,
+        ),
       );
       pushHudTelemetry();
       return;
@@ -1243,6 +1325,7 @@ function bootstrap(): void {
     );
     if (pickedPlantId !== null) {
       selectedPlantId = pickedPlantId;
+      infoCardAnimalGen = null;
       infoCard?.setData(buildPlantInfoCardData(floraSimulation, pickedPlantId));
       pushHudTelemetry();
       return;
@@ -1250,6 +1333,7 @@ function bootstrap(): void {
 
     if (selectedPlantId !== null || infoCard?.getData() !== null) {
       selectedPlantId = null;
+      infoCardAnimalGen = null;
       infoCard?.setData(null);
       pushHudTelemetry();
     }
@@ -1333,7 +1417,9 @@ if (location.hash === '#ecology') {
 } else if (location.hash === '#gallery') {
   showForestPreview(document.getElementById('app')!,new I18n(loadStoredLocale()??'th'));
 } else if (location.hash === '#models') {
-  showModels();
+  void import('./modelViewer').then(({ showModels }) => {
+    showModels();
+  });
 } else {
   bootstrap();
   if (localPreview && !document.querySelector('.study')) {

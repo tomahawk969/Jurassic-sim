@@ -679,11 +679,13 @@ export class WildfireDisaster {
     const windTiltX = weather.windDirectionX * Math.min(0.45, weather.windStrength * 0.24);
     const windTiltZ = weather.windDirectionZ * Math.min(0.45, weather.windStrength * 0.24);
 
-    // Emit up to 2 flame clusters per cell when budget allows.
+    // Emit up to 2 flame clusters per cell when budget allows; stride across
+    // the full active firefront when burning cells exceed maxFlames.
+    const stride = Math.max(1, Math.ceil(burningCount / this.maxFlames));
     const perCell = burningCount * 2 <= this.maxFlames ? 2 : 1;
     let instanceIdx = 0;
 
-    for (let i = 0; i < burningCount && instanceIdx < this.maxFlames; i += 1) {
+    for (let i = 0; i < burningCount && instanceIdx < this.maxFlames; i += stride) {
       const idx = this.burningList[i];
       const gx = idx % GRID_DIM;
       const gz = Math.floor(idx / GRID_DIM);
