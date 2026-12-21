@@ -146,17 +146,20 @@ export function showPrototype(
     if (!paused) motion.step(dt * (slow ? 0.5 : 1), action);
     const rough = Boolean(accelerated) && legs > 0.99 && action !== 'sleep';
     motion.pose(model, rough ? slope : flat);
-    skull.set(0.54, 0, 0).applyMatrix4(model.nodes.head.matrixWorld);
+    skull.set(0.52, 0.006, 0).applyMatrix4(model.nodes.head.matrixWorld);
     const full = 1 - focus - legs;
     const center = [
-      -0.98 * full + skull.x * focus,
-      (1.5 - 0.42 * motion.weights.sleep) * full + skull.y * focus + legs * 1.04,
+      -1.16 * full + skull.x * focus,
+      (1.5 - 0.42 * motion.weights.sleep) * full +
+        (skull.y - 0.055 * motion.weights.watch) * focus +
+        legs * 1.04,
       skull.z * focus,
     ];
-    const extent = Math.abs(Math.cos(yaw)) * 7.75 + Math.abs(Math.sin(yaw)) * 1.05;
+    const extent = Math.abs(Math.cos(yaw)) * 8.0 + Math.abs(Math.sin(yaw)) * 1.05;
     const span =
-      full * Math.max(1.11 * extent, (w / h) * (3.73 + 0.44 * Math.abs(Math.sin(yaw)))) +
-      focus * Math.max(1.9, (w / h) * 1.2) +
+      full * Math.max(1.073 * extent, (w / h) * (3.73 + 0.44 * Math.abs(Math.sin(yaw)))) +
+      focus *
+        Math.max(1.67, (w / h) * (1.12 + 0.32 * (motion.weights.feed + motion.weights.drink))) +
       legs * Math.max(3.2, (w / h) * 2.8);
     render({ center, yaw, span, motion, rough });
   }

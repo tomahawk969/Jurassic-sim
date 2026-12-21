@@ -18,6 +18,11 @@ try {
   const attr = g.attributes;
   for (const a of Object.values(attr)) assert(a.array.every(Number.isFinite));
   for (let i = 0; i < attr.position.count; i++) {
+    const normalLength = p.fromBufferAttribute(attr.normal, i).length();
+    assert(
+      Math.abs(normalLength - 1) < 1e-5,
+      'invalid normal at vertex ' + i + ' length ' + normalLength,
+    );
     assert(attr.skinIndex.getX(i) < model.rig.bones.length);
     assert(attr.skinIndex.getY(i) < model.rig.bones.length);
     assert(Math.abs(attr.skinWeight.getX(i) + attr.skinWeight.getY(i) - 1) < 1e-5);
@@ -53,7 +58,10 @@ try {
       }
     }
     assert(maxError < 1e-5, a + ' foot target missed');
-    assert(bottom >= -0.005 && bottom < 0.01, a + ' floor contact failed');
+    assert(
+      bottom >= -0.005 && bottom < 0.01,
+      a + ' floor contact failed at ' + lowBone + ' y=' + bottom,
+    );
     console.log(
       a,
       'min',

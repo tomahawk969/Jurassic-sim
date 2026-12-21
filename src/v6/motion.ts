@@ -95,7 +95,7 @@ export class Motion {
       down = feed + drink;
     const breathe = sin(t * 2.15);
     const lift = (0.037 * walk + 0.09 * run) * -cos(2 * phase + 0.5);
-    const hipY = 2.08 + lift - 0.1 * run - 0.35 * down - 1.225 * sleep;
+    const hipY = 2.08 + lift - 0.1 * run - 0.35 * down - 1.191 * sleep;
     b.hips.position.y = hipY;
     b.hips.position.z = 0.043 * v * sin(phase);
     b.chest.scale.set(1, 1 + 0.009 * breathe, 1 + 0.022 * breathe + 0.018 * run);
@@ -110,6 +110,7 @@ export class Motion {
       0.042 * sin(t * 1.6) + 0.31 * watch * sin(t * 1.8) + 0.42 * sleep,
       0.032 * v * cos(phase * 2 - 0.34) +
         0.09 * watch -
+        0.115 * (1 - down - sleep) -
         0.94 * down -
         0.52 * sleep -
         0.09 * run +
@@ -119,13 +120,18 @@ export class Motion {
     b.head.rotation.set(
       0.075 * watch * sin(t * 2),
       0.12 * watch * sin(t * 1.8 + 0.35) - 0.015 * v * sin(phase),
-      -0.022 * v * cos(2 * phase) + 0.023 * sin(t * 1.7) - 0.18 * down + 0.265 * sleep + 0.07 * run,
+      -0.022 * v * cos(2 * phase) +
+        0.023 * sin(t * 1.7) -
+        0.18 * down +
+        0.223 * sleep +
+        0.07 * run +
+        0.063 * (1 - down - sleep),
     );
     b.jaw.rotation.z =
       -(
-        0.018 +
+        0.004 +
         0.06 * run +
-        0.23 * watch * (0.5 - 0.5 * cos(t * 2.6)) +
+        0.29 * watch * (0.5 - 0.5 * cos(t * 2.6)) +
         feed * (0.13 + 0.108 * chew) +
         drink * (0.063 + 0.049 * sin(4 * t))
       ) *
@@ -148,8 +154,13 @@ export class Motion {
       b['eye' + s].scale.y = Math.max(0.012, (1 - blink) * (1 - sleep));
       b['iris' + s].rotation.y = s * (0.22 * sin(2 * t) + 0.2 * watch * sin(t * 3));
       b['arm' + s].rotation.z =
-        s * 0.18 * v * sin(phase - 0.36) + 0.11 * watch - 0.65 * down - 0.77 * sleep;
-      b['forearm' + s].rotation.z = -0.14 * run + 0.07 * sin(t * 1.9) + 0.05 * down + 0.94 * sleep;
+        s * 0.18 * v * sin(phase - 0.36) +
+        0.11 * watch -
+        0.24 * (1 - down - sleep) -
+        0.65 * down -
+        0.77 * sleep;
+      b['forearm' + s].rotation.z =
+        -0.14 * run + 0.23 * (1 - down - sleep) + 0.07 * sin(t * 1.9) + 0.05 * down + 0.94 * sleep;
       b['hand' + s].rotation.z = 0.11 * sin(phase + 0.6) * v * s + 0.2 * down + 0.94 * sleep;
       const f = (this.stride + 0.5 * i) % 1;
       const step = clearance(f, duty) * v;

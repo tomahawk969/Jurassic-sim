@@ -16,6 +16,10 @@ function hidePixels() {
       0.61 + data[j] * 0.00086 + data[j + 1] * 0.00097 + data[j + 2] * 0.00087 + relief * 0.00052;
   }
   texture.dispose();
+  return mipChain(full, levels);
+}
+
+function mipChain(full: Float32Array, levels: Float32Array[] = []) {
   levels.push(full);
   for (let n = 256; n >= 32; n /= 2) {
     const prev = levels[levels.length - 1];
@@ -32,7 +36,10 @@ function hidePixels() {
 
 export class SkinRaster {
   buffer!: ImageData;
-  private readonly scales = hidePixels();
+  private readonly scales: Float32Array[];
+  constructor(shading?: Float32Array) {
+    this.scales = shading ? mipChain(shading) : hidePixels();
+  }
   private depth!: Float32Array;
   private mip = 0;
 
@@ -45,6 +52,34 @@ export class SkinRaster {
     this.mip = Math.min(this.scales.length - 1, Math.max(0, Math.floor(Math.log2(texels))));
     this.depth.fill(-Infinity);
     this.buffer.data.fill(0);
+  }
+
+  // Approximate contact darkening where a neighbouring surface rises
+  // toward the viewer. Use pairs of
+  // opposite depth samples, ignoring silhouettes and distant occluders.
+  shadeCreases(pixelsPerMetre: number) {
+    const { width, height, data } = this.buffer,
+      depth = this.depth;
+    const radius = Math.max(2, Math.round(0.016 * pixelsPerMetre));
+    const offset = radius * width;
+    const inv = pixelsPerMetre / radius;
+    const horizon = (delta: number) =>
+      delta > 0 && delta < 0.36 ? Math.min(1, delta * inv) * (1 - delta / 0.36) : 0;
+    for (let y = radius; y < height - radius; y++) {
+      const end = (y + 1) * width - radius;
+      for (let i = y * width + radius; i < end; i++) {
+        const z = depth[i];
+        if (z === -Infinity) continue;
+        const dx = horizon(depth[i + radius] - z) + horizon(depth[i - radius] - z);
+        const dy = horizon(depth[i + offset] - z) + horizon(depth[i - offset] - z);
+        const shade = 1 - 0.21 * Math.max(0, dx + dy - 0.72);
+        if (shade < 1) {
+          data[4 * i] *= shade;
+          data[4 * i + 1] *= shade;
+          data[4 * i + 2] *= shade;
+        }
+      }
+    }
   }
 
   triangle(v: Float32Array, uv: Float32Array, a: number, b: number, c: number) {

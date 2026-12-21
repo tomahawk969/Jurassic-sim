@@ -1,3 +1,4 @@
+import { integument } from './integument';
 import { SkinRaster } from '../ui/skinRaster';
 import type { sculpt } from './sculpt';
 import type { Motion } from './motion';
@@ -11,7 +12,7 @@ export type Render = (frame: Frame) => void;
 export function portrait(canvas: HTMLCanvasElement, model: Model): Render {
   const ctx = canvas.getContext('2d')!;
   const { geometry: g, rig } = model;
-  const raster = new SkinRaster();
+  const raster = new SkinRaster(integument().shading);
   const layer = document.createElement('canvas');
   const p = g.attributes.position.array,
     n = g.attributes.normal.array,
@@ -52,7 +53,7 @@ export function portrait(canvas: HTMLCanvasElement, model: Model): Render {
     shade(0, 0, -0.14, 2.32, 0.32);
     for (const point of motion.contacts)
       shade(point.x + 0.09, 0, point.z, 0.54, 0.62 * Math.max(0, 1.1 - point.y * 2));
-    raster.clear(580 / scale);
+    raster.clear(720 / scale);
     const matrices = rig.boneMatrices!;
     for (let i = 0, j = 0, k = 0; i < p.length; i += 3, j += 4, k += 6) {
       const a = 16 * bones[j],
@@ -70,13 +71,17 @@ export function portrait(canvas: HTMLCanvasElement, model: Model): Render {
       const ny = n[i] * m[1] + n[i + 1] * m[5] + n[i + 2] * m[9];
       const nz = n[i] * m[2] + n[i + 1] * m[6] + n[i + 2] * m[10];
       const front = nx * sa + nz * ca;
-      const diffuse = Math.max(0, ny * 0.76 + front * 0.53 + (nx * ca - nz * sa) * 0.375);
+      const right = nx * ca - nz * sa;
+      const diffuse = Math.max(0, ny * 0.775 + front * 0.47 + right * 0.42);
+      const gloss = Math.max(0, ny * 0.45 + front * 0.857 + right * 0.23) ** 14;
       const rim = Math.max(0, ny * 0.64 - front * 0.77) ** 3;
-      const light = (0.45 + 1.37 * diffuse + rim * 0.9) * Math.min(1, 0.83 + 0.35 * (y + cy));
-      for (let l = 0; l < 3; l++) v[k + 3 + l] = 255 * Math.sqrt(color[i + l] * light) + rim * 67;
+      const light = (0.34 + 1.48 * diffuse + rim * 1.1) * Math.min(1, 0.83 + 0.35 * (y + cy));
+      for (let l = 0; l < 3; l++)
+        v[k + 3 + l] = 255 * Math.sqrt(color[i + l] * light) + rim * 67 + gloss * 12;
     }
     for (let i = 0; i < index.length; i += 3)
       raster.triangle(v, uv, index[i] * 6, index[i + 1] * 6, index[i + 2] * 6);
+    raster.shadeCreases(scale);
     layer.getContext('2d')!.putImageData(raster.buffer, 0, 0);
     ctx.drawImage(layer, 0, 0);
   };

@@ -2,7 +2,9 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
-## V6 Allosaurus prototype
+## V6.1 Allosaurus prototype
+
+This revision reshapes the brow crests, eye sockets, muzzle and tooth rows, deepens the ribcage and blends the hips into the tail base. The face and body use the same deterministic scale pattern in both viewers. Switch to the face camera and scanning motion to inspect the eyelids and jaw.
 
 Open `/#v6` to inspect a single Allosaurus before replacing any forest models. Drag to orbit or press the 45° button. The Thai controls select walking, running, scanning, feeding, drinking or sleeping, with full-body, face and foot cameras, pause and half speed. The animal walks in place for inspection. The WebGL foot camera shows a gently uneven surface. The CPU fallback draws the same skeleton on a flat floor. The original ecosystem and its population are unchanged.
 

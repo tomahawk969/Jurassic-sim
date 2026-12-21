@@ -64,7 +64,7 @@ function studio(canvas: HTMLCanvasElement, model: Model): Render | null {
   };
 }
 export function openStudio(app: HTMLElement) {
-  document.title = 'Allosaurus fragilis · Jurassic Sim V6';
+  document.title = 'Allosaurus fragilis · Jurassic Sim V6.1';
   document.documentElement.lang = 'th';
   app.className = 'allo-studio';
   app.innerHTML = layout;

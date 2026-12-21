@@ -11,7 +11,7 @@ const bundle = await build({
 const js = bundle[0].output.find((x) => x.type === 'chunk').code;
 const css = bundle[0].output.find((x) => x.fileName.endsWith('.css')).source;
 const file =
-  '<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Allosaurus · V6</title><style>body{margin:0}' +
+  '<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Allosaurus · V6.1</title><style>body{margin:0}' +
   css +
   '</style><div id="app"></div><script>' +
   js.replace(/<\/script/gi, '<\\/script') +
