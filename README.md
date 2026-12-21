@@ -2,6 +2,14 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## V5.1 field observations
+
+In the ecosystem map, select a marker to follow the individual. Drag the portrait or press the rotate button to turn the animal, even while paused. A small software renderer draws the original procedural rigs, including their gait and skin pattern, without WebGL. The backdrop illustrates the light and weather in a representative habitat. It does not reproduce the selected animal’s exact surroundings. Motion in the portrait plays at an observation pace even when the simulation clock runs faster.
+
+The population graph counts living animals by diet at 12-minute intervals on the simulation clock. It includes the latest readings and retains up to one day. Shading marks forced rain and drought periods. Switching era or restarting clears the history.
+
+Run `node tools/inline/build.mjs` to build a self-contained Thai fragment in `dist/jurassic-valley.html` for the conversation viewer. The compact edition uses the same FieldStudy simulation. It restores the selected controls when supported by the host. Each load starts a fresh population. The full 3D forest remains available at the application root.
+
 ## V5 animal behavior and ecosystem
 
 Open `/#ecology` or choose **Ecosystem map** in the 3D view. Browsers without WebGL 2 open the live map automatically. Tap an animal or use the arrows to follow individuals. The trail shows recent movement, dashes connect the selected animal to its goal, and circles mark remembered water, food and danger. The water gauge shows meters above or below the baseline. The gallery at `/#gallery` contains six previously captured views of the forest. All views are included in the offline HTML.

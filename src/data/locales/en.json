@@ -292,5 +292,8 @@
   "study.hazard": "Lost to a disaster",
   "study.note": "Independent run from the 3D scene · Dashes show targets, circles show memories",
   "study.gallery": "Gallery",
-  "study.unsupported": "3D unavailable. Showing the live map."
+  "study.unsupported": "3D unavailable. Showing the live map.",
+  "study.history": "Population over the past day",
+  "study.turn": "Rotate animal model",
+  "study.portrait": "Tracked animal illustration"
 }

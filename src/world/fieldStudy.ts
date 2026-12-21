@@ -1,3 +1,4 @@
+import { Population } from './population';
 import { QUALITY_PRESETS } from '../core/quality';
 import { SimulationClock } from '../core/time';
 import { getEraConfig } from '../data/eras/eraRegistry';
@@ -14,6 +15,7 @@ export type Climate = 'auto' | 'dry' | 'rain';
 export class FieldStudy {
   readonly terrain: TerrainSystem;
   readonly flora: FloraSimulation;
+  readonly population: Population;
   readonly fauna: FaunaSimulation;
   private readonly season: SeasonSystem;
   private readonly weather: WeatherSystem;
@@ -30,10 +32,16 @@ export class FieldStudy {
     this.terrain = new TerrainSystem(seed, quality, era);
     this.flora = new FloraSimulation(this.terrain, era, seed, quality);
     this.fauna = new FaunaSimulation(this.terrain, this.flora, era, seed, quality);
+    this.population = new Population(this.fauna.speciesList);
+    this.population.record(0, this.climate, this.fauna.getStats().bySpecies);
     this.season = new SeasonSystem(era, seed);
     this.weather = new WeatherSystem(era, seed, quality);
     this.offset = this.season.getState().waterLevelOffset;
     this.terrain.setWaterLevelOffset(this.offset);
+  }
+
+  get rainIntensity() {
+    return this.weather.getState().rainIntensity;
   }
 
   get days() {
@@ -76,6 +84,9 @@ export class FieldStudy {
       thirstRateMultiplier: dry ? 1.42 : rain ? 0.82 : season.thirstRateMultiplier,
       shadeSeekingBias: dry ? 0.92 : rain ? 0.22 : season.shadeSeekingBias,
     });
+    if (this.time % 5 === 0) {
+      this.population.record(this.time, this.climate, this.fauna.getStats().bySpecies);
+    }
   }
 
   dispose() {

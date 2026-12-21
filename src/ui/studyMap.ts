@@ -20,6 +20,7 @@ export class StudyMap {
   constructor(
     readonly canvas: HTMLCanvasElement,
     private study: FieldStudy,
+    private palette: typeof colors = colors,
   ) {
     this.terrain.width = canvas.width = size;
     this.terrain.height = canvas.height = size;
@@ -139,7 +140,7 @@ export class StudyMap {
       }
     }
     for (const a of animals) {
-      const color = colors[study.fauna.speciesList.find((s) => s.id === a.speciesId)!.diet];
+      const color = this.palette[study.fauna.speciesList.find((s) => s.id === a.speciesId)!.diet];
       const trail = this.trails.get(a.mind.serial) ?? [];
       if (sample) {
         trail.push({ x: a.x, z: a.z });

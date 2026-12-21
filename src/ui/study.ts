@@ -1,3 +1,5 @@
+import { Specimen } from './specimen';
+import { drawPopulation, clockLabel, symbols } from './populationPlot';
 import { activityKey } from '../fauna/ecology';
 import { SimulationClock } from '../core/time';
 import { ERA_ORDER } from '../data/eras/eraRegistry';
@@ -8,11 +10,6 @@ import { StudyMap, colors } from './studyMap';
 import './study.css';
 
 const memoryColors = { water: '#77d9f7', food: colors.herbivore, danger: colors.carnivore };
-const timeLabel = (days: number) => {
-  const minutes = Math.floor((days % 1) * 1440);
-  return [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, '0')).join(':');
-};
-
 export function showStudy(root: HTMLElement, fallback = false) {
   const i18n = new I18n(loadStoredLocale() ?? 'th');
   const t = (key: string) => i18n.t('study.' + key);
@@ -23,7 +20,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
   root.innerHTML = `<div class="study-wrap">
     <header><div class="study-brand"><svg viewBox="0 0 44 44" width="42" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
       <circle cx="22" cy="22" r="21"/><path d="M11 35L32 9Q6 12 15 30Q33 33 32 9M19 25L18 16M23 20L23 14M19 25L29 24M23 20L30 19"/></svg>
-      <div><small>JURASSIC SIM &nbsp; / &nbsp; V5</small><h1 data-label="title"></h1></div></div>
+      <div><small>JURASSIC SIM &nbsp; / &nbsp; V5.1</small><h1 data-label="title"></h1></div></div>
       <nav><select id="study-era">${ERA_ORDER.map((id) => '<option value="' + id + '"></option>').join('')}</select>
       <select id="study-lang">${SUPPORTED_LOCALES.map((l) => '<option value="' + l + '">' + i18n.t('language.' + l) + '</option>').join('')}</select>
       ${button('gallery')}<button id="scene">3D</button></nav>
@@ -33,9 +30,9 @@ export function showStudy(root: HTMLElement, fallback = false) {
       <div class="compass">N<svg viewBox="0 0 24 32" width="21" fill="currentColor"><path d="M12 0L22 30L12 23L2 30Z"/><path fill="#526957" d="M12 5L19 26L12 21Z"/></svg></div>
       <div class="map-scale">50 <span data-label="meter"></span></div>
       <div class="map-time"></div></div>
-      <div class="legend">${Object.entries(colors)
-        .map(([key, color]) => '<span style="--dot:' + color + '" data-label="' + key + '"></span>')
-        .join('')}</div>
+      <div class="history"><b data-label="history"></b>
+      <div class="legend"></div>
+      <canvas class="population" role="img"></canvas></div>
     </section>
     <aside><section class="study-block controls">
       <div class="study-row"><button id="pause"></button><div class="seg speed">${[1, 5, 20].map((n) => '<button data-speed="' + n + '">' + n + '×</button>').join('')}</div>${button('reset')}</div>
@@ -44,6 +41,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
     </section>
     <section class="study-block detail">
       <div class="study-row"><small data-label="track"></small><div class="cycle"><button id="prevAnimal">‹</button><button id="nextAnimal">›</button></div></div>
+      <div class="portrait"><canvas></canvas><button id="turn">↻</button></div>
       <div class="animal"></div>
     </section>
     <section class="study-block journal"><div class="study-row"><b data-label="log"></b><small class="water-level"></small></div><div class="events"></div></section>
@@ -53,6 +51,11 @@ export function showStudy(root: HTMLElement, fallback = false) {
   const el = <T extends HTMLElement = HTMLElement>(selector: string) =>
     root.querySelector<T>(selector)!;
   const canvas = el<HTMLCanvasElement>('canvas');
+  const graph = el<HTMLCanvasElement>('.population');
+  const portrait = el<HTMLCanvasElement>('.portrait canvas');
+  const viewer = new Specimen(portrait);
+  let tracked: FaunaRecord | undefined;
+  el('#turn').onclick = () => viewer.turn(Math.PI / 4);
   const era = el<HTMLSelectElement>('#study-era');
   const lang = el<HTMLSelectElement>('#study-lang');
   const pause = el('#pause');
@@ -68,7 +71,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
   lang.value = i18n.getLocale();
 
   function localize() {
-    document.title = 'Jurassic Sim V5 · ' + t('title');
+    document.title = 'Jurassic Sim V5.1 · ' + t('title');
     root
       .querySelectorAll<HTMLElement>('[data-label]')
       .forEach((e) => (e.textContent = t(e.dataset.label!)));
@@ -76,6 +79,9 @@ export function showStudy(root: HTMLElement, fallback = false) {
     era.setAttribute('aria-label', i18n.t('era.label'));
     lang.setAttribute('aria-label', i18n.t('language.label'));
     canvas.setAttribute('aria-label', t('track'));
+    portrait.setAttribute('aria-label', t('portrait'));
+    el('#turn').setAttribute('aria-label', t('turn'));
+    el('#turn').title = t('turn');
     el('#prevAnimal').setAttribute('aria-label', t('animals') + ' −1');
     el('#nextAnimal').setAttribute('aria-label', t('animals') + ' +1');
   }
@@ -114,7 +120,27 @@ export function showStudy(root: HTMLElement, fallback = false) {
   function render() {
     const list = living();
     const a = list.find((a) => a.mind.serial === selected) ?? list[0];
+    tracked = a;
     selected = a?.mind.serial ?? -1;
+    drawPopulation(graph, study, colors, t);
+    el('.legend').innerHTML = study.population.groups
+      .map((key) => {
+        const count = list.filter(
+          (r) => study.fauna.speciesList.find((s) => s.id === r.speciesId)?.diet === key,
+        ).length;
+        return (
+          '<span><i style="color:' +
+          colors[key] +
+          '">' +
+          symbols[key] +
+          '</i> ' +
+          t(key) +
+          ' ' +
+          count +
+          '</span>'
+        );
+      })
+      .join('');
     map.draw(list, a, a ? name(a.speciesId) + '  #' + selected : '');
     const s = study.fauna.getStats();
     el('.map-time').textContent =
@@ -123,7 +149,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
       ' ' +
       (Math.floor(study.days) + 1) +
       '   ·   ' +
-      timeLabel(study.days);
+      clockLabel(study.days);
     el('.water-level').textContent =
       t('level') +
       ' ' +
@@ -147,7 +173,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
         .map(
           (ev) =>
             '<div><time>' +
-            timeLabel(study.days - (study.time - ev.time) / SimulationClock.DAY_DURATION_SECONDS) +
+            clockLabel(study.days - (study.time - ev.time) / SimulationClock.DAY_DURATION_SECONDS) +
             '</time><span>' +
             name(ev.species) +
             ' #' +
@@ -222,6 +248,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
   document.fonts.ready.then(() => render());
   localize();
   restart();
+  new ResizeObserver(() => drawPopulation(graph, study, colors, t)).observe(graph);
   let previous = -1;
   function animate(now: number) {
     if (!paused) {
@@ -235,6 +262,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
         render();
       }
     }
+    if (!document.hidden) viewer.draw(study, tracked, now, paused);
     last = now;
     requestAnimationFrame(animate);
   }
