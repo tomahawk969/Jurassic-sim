@@ -322,6 +322,10 @@ function bootstrap(): void {
     qualityManager.getConfig(),
     currentEra,
   );
+  let seasonSystem = new SeasonSystem(currentEra, currentSeed);
+  let seasonState: SeasonState = seasonSystem.update(clock.getSimTime());
+  terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
+
   let forestFloor = new ForestFloor(terrain,currentEra,qualityManager.getLevel());
   let traces=new AnimalTraces();
   let canopy = new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
@@ -332,7 +336,6 @@ function bootstrap(): void {
     terrain.getVolcanoSummit(),
     qualityManager.getConfig(),
   );
-  let seasonSystem = new SeasonSystem(currentEra, currentSeed);
   let weatherSystem = new WeatherSystem(
     currentEra,
     currentSeed,
@@ -405,9 +408,7 @@ function bootstrap(): void {
     nearbyAnimalCall: null,
   };
 
-  let seasonState: SeasonState = seasonSystem.update(clock.getSimTime());
   let weatherState: WeatherState = weatherSystem.getState();
-  terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
 
   const floraAtmosphereScratch = {
     sunDirection: sky.sunDirection,
@@ -496,6 +497,7 @@ function bootstrap(): void {
       lastSelectedX = pose.x;
       lastSelectedZ = pose.z;
     } else {
+      selectedAnimalId = null;
       selectedAnimalGen = null;
     }
   };
@@ -679,6 +681,7 @@ function bootstrap(): void {
     const preservedCameraShake = disasterManager.isCameraShakeEnabled();
 
     scene.remove(terrain.group);
+    scene.remove(forestFloor.group, canopy.group, traces.group);
     scene.remove(water.mesh);
     scene.remove(sky.group);
     scene.remove(weatherSystem.group);
@@ -721,6 +724,11 @@ function bootstrap(): void {
     currentSeed = nextSeed;
 
     terrain = new TerrainSystem(currentSeed, activeQuality, currentEra);
+    const simTime = clock.getSimTime();
+    seasonSystem = new SeasonSystem(currentEra, currentSeed);
+    seasonState = seasonSystem.update(simTime);
+    terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
+
     forestFloor=new ForestFloor(terrain,currentEra,activeQuality.level);
     traces=new AnimalTraces();
     canopy=new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
@@ -731,7 +739,6 @@ function bootstrap(): void {
       terrain.getVolcanoSummit(),
       activeQuality,
     );
-    seasonSystem = new SeasonSystem(currentEra, currentSeed);
     weatherSystem = new WeatherSystem(currentEra, currentSeed, activeQuality);
     if (activeWeatherMode !== 'auto') {
       weatherSystem.setMode(activeWeatherMode);
@@ -777,10 +784,7 @@ function bootstrap(): void {
     scene.add(faunaRenderer.group);
     scene.add(disasterManager.group);
 
-    const simTime = clock.getSimTime();
-    seasonState = seasonSystem.update(simTime);
     weatherState = weatherSystem.getState();
-    terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
 
     cameraManager.setObstacleQuery((x, z, r) =>
       floraSimulation.isBlockedByTree(x, z, r),
@@ -836,14 +840,44 @@ function bootstrap(): void {
     floraAtmosphereScratch.sunDirection = sky.sunDirection;
     floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
     floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
+    const camera = cameraManager.camera;
+    const plants = floraSimulation.getPool();
+    terrain.forestLight.update(
+      simTime,
+      camera.position,
+      weatherState.rainIntensity,
+      lastAtmosphere.sunlightLevel,
+      plants,
+      faunaSimulation.getPool(),
+    );
+    floraRenderer.rainFilm = terrain.forestLight.film.value;
     floraRenderer.update(
       simTime,
-      cameraManager.camera,
+      camera,
       floraEnv,
       selectedPlantId,
       floraAtmosphereScratch,
     );
-    faunaRenderer.update(simTime, 0, cameraManager.camera, null);
+    traces.update(simTime, terrain, faunaSimulation, camera.position);
+    forestFloor.update(
+      simTime,
+      camera,
+      plants,
+      floraEnv,
+      lastAtmosphere,
+      sky.sunDirection,
+    );
+    canopy.update(
+      simTime,
+      camera.position,
+      activeQuality.level,
+      plants,
+      sky.sunDirection,
+      lastAtmosphere,
+      weatherState,
+      camera.position.y - terrain.sampleSurface(camera.position.x, camera.position.z).h,
+    );
+    faunaRenderer.update(simTime, 0, camera, null);
     adaptiveQuality.reset();
   };
 
@@ -1413,9 +1447,15 @@ function bootstrap(): void {
 
 const localPreview = Boolean(document.getElementById('embedded-models'));
 if (location.hash === '#ecology') {
-  showStudy(document.getElementById('app')!);
+  const appRoot = document.getElementById('app');
+  if (appRoot) {
+    showStudy(appRoot);
+  }
 } else if (location.hash === '#gallery') {
-  showForestPreview(document.getElementById('app')!,new I18n(loadStoredLocale()??'th'));
+  const appRoot = document.getElementById('app');
+  if (appRoot) {
+    showForestPreview(appRoot, new I18n(loadStoredLocale() ?? 'th'));
+  }
 } else if (location.hash === '#models') {
   void import('./modelViewer').then(({ showModels }) => {
     showModels();
