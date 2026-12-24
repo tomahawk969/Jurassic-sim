@@ -633,4 +633,12 @@ export interface AudioEnvironmentInput {
     archetype: FaunaArchetype;
     distanceNorm: number;
   } | null;
+  /** Stereo pan for nearby animal calls, normalized from -1 (left) to +1 (right). */
+  animalCallPan?: number;
+  /** Stereo pan for volcanic rumble bed, normalized from -1 (left) to +1 (right). */
+  volcanoPan?: number;
+  /** Stereo pan for wildfire roar and crackles, normalized from -1 (left) to +1 (right). */
+  wildfirePan?: number;
+  /** Stereo pan for thunder strikes, normalized from -1 (left) to +1 (right). */
+  lightningPan?: number;
 }

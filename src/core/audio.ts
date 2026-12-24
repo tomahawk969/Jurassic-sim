@@ -31,6 +31,14 @@ function clamp01(value: number): number {
 }
 
 /**
+ * Clamps an optional stereo pan value to [-1, 1], defaulting non-finite values to center (0).
+ */
+function clampPan(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  return value < -1 ? -1 : value > 1 ? 1 : value;
+}
+
+/**
  * Linearly interpolates between a and b by t.
  */
 function lerp(a: number, b: number, t: number): number {
@@ -221,8 +229,10 @@ export class SoundscapeManager {
   private volcanoFilter: BiquadFilterNode | null = null;
   private volcanoGain: GainNode | null = null;
   private volcanoSubGain: GainNode | null = null;
+  private volcanoPanner: StereoPannerNode | null = null;
   private wildfireBedFilter: BiquadFilterNode | null = null;
   private wildfireBedGain: GainNode | null = null;
+  private wildfirePanner: StereoPannerNode | null = null;
   private meteorApproachFilter: BiquadFilterNode | null = null;
   private meteorApproachGain: GainNode | null = null;
 
@@ -421,7 +431,7 @@ export class SoundscapeManager {
     }
 
     if (isNewLightning) {
-      this.triggerThunder();
+      this.triggerThunder(clampPan(input.lightningPan));
     }
 
     // 3. Water wash modulation
@@ -471,6 +481,14 @@ export class SoundscapeManager {
       this.volcanoSubGain.gain.setTargetAtTime(volcano * 0.18, now, 0.28);
     }
 
+    if (this.volcanoPanner) {
+      this.volcanoPanner.pan.setTargetAtTime(
+        clampPan(input.volcanoPan),
+        now,
+        0.25,
+      );
+    }
+
     if (this.wildfireBedFilter && this.wildfireBedGain) {
       this.wildfireBedFilter.frequency.setTargetAtTime(
         lerp(280, 560, wildfire),
@@ -481,6 +499,14 @@ export class SoundscapeManager {
         Math.pow(wildfire, 0.95) * 0.18,
         now,
         0.2,
+      );
+    }
+
+    if (this.wildfirePanner) {
+      this.wildfirePanner.pan.setTargetAtTime(
+        clampPan(input.wildfirePan),
+        now,
+        0.25,
       );
     }
 
@@ -519,7 +545,7 @@ export class SoundscapeManager {
     if (wildfire > 0.04) {
       this.nextFireCrackleTimer -= realDt;
       if (this.nextFireCrackleTimer <= 0) {
-        this.triggerFireCrackle(wildfire);
+        this.triggerFireCrackle(wildfire, clampPan(input.wildfirePan));
         this.nextFireCrackleTimer = lerp(0.55, 0.09, wildfire) * (0.65 + this.nextRand() * 0.75);
       }
     }
@@ -529,7 +555,11 @@ export class SoundscapeManager {
       this.nextAnimalCallTimer -= realDt;
       if (this.nextAnimalCallTimer <= 0) {
         const distNorm = clamp01(input.nearbyAnimalCall.distanceNorm);
-        this.triggerAnimalCall(input.nearbyAnimalCall.archetype, distNorm);
+        this.triggerAnimalCall(
+          input.nearbyAnimalCall.archetype,
+          distNorm,
+          clampPan(input.animalCallPan),
+        );
         this.nextAnimalCallTimer =
           ANIMAL_CALL_MIN_INTERVAL_SEC +
           this.nextRand() *
@@ -599,8 +629,10 @@ export class SoundscapeManager {
     this.volcanoFilter = null;
     this.volcanoGain = null;
     this.volcanoSubGain = null;
+    this.volcanoPanner = null;
     this.wildfireBedFilter = null;
     this.wildfireBedGain = null;
+    this.wildfirePanner = null;
     this.meteorApproachFilter = null;
     this.meteorApproachGain = null;
     this.muteListeners.clear();
@@ -831,10 +863,17 @@ export class SoundscapeManager {
     volcanoLfoDepth.connect(volcanoFilter.frequency);
     volcanoSrc.connect(volcanoFilter);
     volcanoFilter.connect(volcanoGain);
-    volcanoGain.connect(submixBus);
+
+    const volcanoPanner = this.createStereoPanner(ctx, 0);
+    const volcanoDest: AudioNode = volcanoPanner ?? submixBus;
+    volcanoGain.connect(volcanoDest);
 
     volcanoSubOsc.connect(volcanoSubGain);
-    volcanoSubGain.connect(submixBus);
+    volcanoSubGain.connect(volcanoDest);
+
+    if (volcanoPanner) {
+      volcanoPanner.connect(submixBus);
+    }
 
     volcanoSrc.start();
     volcanoSubOsc.start();
@@ -843,12 +882,16 @@ export class SoundscapeManager {
     this.volcanoFilter = volcanoFilter;
     this.volcanoGain = volcanoGain;
     this.volcanoSubGain = volcanoSubGain;
+    this.volcanoPanner = volcanoPanner;
     this.continuousNodes.push(
       volcanoFilter,
       volcanoGain,
       volcanoSubGain,
       volcanoLfoDepth,
     );
+    if (volcanoPanner) {
+      this.continuousNodes.push(volcanoPanner);
+    }
 
     // --- Layer 6b: Wildfire low roaring bed ---
     const wildfireSrc = this.createLoopingSource(ctx, this.pinkNoiseBuffer);
@@ -861,12 +904,16 @@ export class SoundscapeManager {
 
     wildfireSrc.connect(wildfireBedFilter);
     wildfireBedFilter.connect(wildfireBedGain);
-    wildfireBedGain.connect(submixBus);
+    const wildfirePanner = this.connectWithPan(ctx, wildfireBedGain, submixBus, 0);
     wildfireSrc.start();
 
     this.wildfireBedFilter = wildfireBedFilter;
     this.wildfireBedGain = wildfireBedGain;
+    this.wildfirePanner = wildfirePanner;
     this.continuousNodes.push(wildfireBedFilter, wildfireBedGain);
+    if (wildfirePanner) {
+      this.continuousNodes.push(wildfirePanner);
+    }
 
     // --- Layer 6c: Meteor approach atmospheric roar ---
     const meteorApproachSrc = this.createLoopingSource(ctx, this.pinkNoiseBuffer);
@@ -925,9 +972,45 @@ export class SoundscapeManager {
   }
 
   /**
+   * Creates a StereoPannerNode when supported by the current AudioContext.
+   * Returns null in headless or legacy environments without createStereoPanner.
+   */
+  private createStereoPanner(
+    ctx: AudioContext,
+    pan: number,
+  ): StereoPannerNode | null {
+    if (typeof ctx.createStereoPanner !== 'function') {
+      return null;
+    }
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = clampPan(pan);
+    return panner;
+  }
+
+  /**
+   * Routes a node through a StereoPannerNode when supported, or connects directly to dest.
+   * Returns the created panner so callers can track or disconnect it onended.
+   */
+  private connectWithPan(
+    ctx: AudioContext,
+    source: AudioNode,
+    dest: AudioNode,
+    pan: number,
+  ): StereoPannerNode | null {
+    const panner = this.createStereoPanner(ctx, pan);
+    if (panner) {
+      source.connect(panner);
+      panner.connect(dest);
+      return panner;
+    }
+    source.connect(dest);
+    return null;
+  }
+
+  /**
    * Synthesizes a distant or near thunder crack followed by a rolling low rumble.
    */
-  private triggerThunder(): void {
+  private triggerThunder(pan = 0): void {
     if (this.muted) return;
     const ctx = this.ctx;
     const dest = this.submixBus;
@@ -935,6 +1018,7 @@ export class SoundscapeManager {
     const pink = this.pinkNoiseBuffer;
     if (!ctx || !dest || !white || !pink) return;
 
+    const capturedPan = clampPan(pan);
     const distanceDelayMs = Math.floor(80 + this.nextRand() * 380);
     const strength = lerp(0.55, 1.0, this.nextRand());
 
@@ -956,12 +1040,18 @@ export class SoundscapeManager {
 
       crackSrc.connect(crackFilter);
       crackFilter.connect(crackGain);
-      crackGain.connect(this.submixBus);
+      const crackPanner = this.connectWithPan(
+        this.ctx,
+        crackGain,
+        this.submixBus,
+        capturedPan,
+      );
       crackSrc.start(now, this.nextRand() * 1.5, 0.65);
       crackSrc.onended = () => {
         crackSrc.disconnect();
         crackFilter.disconnect();
         crackGain.disconnect();
+        crackPanner?.disconnect();
       };
 
       // Deep rolling rumble
@@ -983,12 +1073,18 @@ export class SoundscapeManager {
 
       rumbleSrc.connect(rumbleFilter);
       rumbleFilter.connect(rumbleGain);
-      rumbleGain.connect(this.submixBus);
+      const rumblePanner = this.connectWithPan(
+        this.ctx,
+        rumbleGain,
+        this.submixBus,
+        capturedPan,
+      );
       rumbleSrc.start(now, this.nextRand() * 2.0, duration + 0.1);
       rumbleSrc.onended = () => {
         rumbleSrc.disconnect();
         rumbleFilter.disconnect();
         rumbleGain.disconnect();
+        rumblePanner?.disconnect();
       };
 
       // Low sub-bass thunder swell
@@ -1002,12 +1098,18 @@ export class SoundscapeManager {
       subGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.0);
 
       subOsc.connect(subGain);
-      subGain.connect(this.submixBus);
+      const subPanner = this.connectWithPan(
+        this.ctx,
+        subGain,
+        this.submixBus,
+        capturedPan,
+      );
       subOsc.start(now);
       subOsc.stop(now + 2.05);
       subOsc.onended = () => {
         subOsc.disconnect();
         subGain.disconnect();
+        subPanner?.disconnect();
       };
     }, distanceDelayMs);
   }
@@ -1078,7 +1180,7 @@ export class SoundscapeManager {
   /**
    * Synthesizes a crisp high-frequency wildfire ember crackle pop.
    */
-  private triggerFireCrackle(wildfireIntensity: number): void {
+  private triggerFireCrackle(wildfireIntensity: number, pan = 0): void {
     if (this.muted) return;
     const ctx = this.ctx;
     const dest = this.submixBus;
@@ -1101,14 +1203,16 @@ export class SoundscapeManager {
     gain.gain.linearRampToValueAtTime(peak, now + 0.002);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
+    const cracklePan = clampPan(pan + (this.nextRand() * 2 - 1) * 0.15);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(dest);
+    const panner = this.connectWithPan(ctx, gain, dest, cracklePan);
     src.start(now, this.nextRand() * 2.5, dur + 0.01);
     src.onended = () => {
       src.disconnect();
       filter.disconnect();
       gain.disconnect();
+      panner?.disconnect();
     };
   }
 
@@ -1234,6 +1338,7 @@ export class SoundscapeManager {
   private triggerAnimalCall(
     archetype: FaunaArchetype,
     distanceNorm: number,
+    pan = 0,
   ): void {
     if (this.muted) return;
     const attenuation = Math.pow(clamp01(1 - distanceNorm), 1.35);
@@ -1241,18 +1346,23 @@ export class SoundscapeManager {
       return;
     }
 
+    const callPan = clampPan(pan);
     switch (archetype) {
       case 'brachiosaurus':
       case 'diplodocus':
       case 'plateosaurus':
-        this.playSauropodBellow(attenuation, archetype === 'plateosaurus');
+        this.playSauropodBellow(
+          attenuation,
+          archetype === 'plateosaurus',
+          callPan,
+        );
         break;
       case 'parasaurolophus':
       case 'edmontosaurus':
       case 'triceratops':
       case 'stegosaurus':
       case 'ankylosaurus':
-        this.playHerbivoreHorn(attenuation, archetype);
+        this.playHerbivoreHorn(attenuation, archetype, callPan);
         break;
       case 'tyrannosaurus':
       case 'allosaurus':
@@ -1261,14 +1371,15 @@ export class SoundscapeManager {
         this.playPredatorGrowl(
           attenuation,
           archetype === 'tyrannosaurus' ? 0.85 : 1.0,
+          callPan,
         );
         break;
       case 'compsognathus':
       case 'coelophysis':
-        this.playSmallTheropodChirp(attenuation);
+        this.playSmallTheropodChirp(attenuation, callPan);
         break;
       case 'pterosaur':
-        this.playPterosaurCry(attenuation);
+        this.playPterosaurCry(attenuation, callPan);
         break;
     }
   }
@@ -1276,7 +1387,11 @@ export class SoundscapeManager {
   /**
    * Deep resonant sauropod bellow with slow pitch drop and warm lowpass swell.
    */
-  private playSauropodBellow(gainScale: number, lighter: boolean): void {
+  private playSauropodBellow(
+    gainScale: number,
+    lighter: boolean,
+    pan = 0,
+  ): void {
     const ctx = this.ctx;
     const dest = this.submixBus;
     if (!ctx || !dest) return;
@@ -1322,7 +1437,7 @@ export class SoundscapeManager {
     oscA.connect(filter);
     oscB.connect(filter);
     filter.connect(env);
-    env.connect(dest);
+    const panner = this.connectWithPan(ctx, env, dest, pan);
 
     oscA.start(now);
     oscB.start(now);
@@ -1338,6 +1453,7 @@ export class SoundscapeManager {
       lfoGain.disconnect();
       filter.disconnect();
       env.disconnect();
+      panner?.disconnect();
     };
   }
 
@@ -1347,6 +1463,7 @@ export class SoundscapeManager {
   private playHerbivoreHorn(
     gainScale: number,
     archetype: FaunaArchetype,
+    pan = 0,
   ): void {
     const ctx = this.ctx;
     const dest = this.submixBus;
@@ -1388,7 +1505,7 @@ export class SoundscapeManager {
 
     osc.connect(formant);
     formant.connect(env);
-    env.connect(dest);
+    const panner = this.connectWithPan(ctx, env, dest, pan);
 
     osc.start(now);
     osc.stop(now + dur + 0.05);
@@ -1396,13 +1513,18 @@ export class SoundscapeManager {
       osc.disconnect();
       formant.disconnect();
       env.disconnect();
+      panner?.disconnect();
     };
   }
 
   /**
    * Guttural FM growl blended with breath noise for large theropods and Postosuchus.
    */
-  private playPredatorGrowl(gainScale: number, pitchScale: number): void {
+  private playPredatorGrowl(
+    gainScale: number,
+    pitchScale: number,
+    pan = 0,
+  ): void {
     const ctx = this.ctx;
     const dest = this.submixBus;
     const pink = this.pinkNoiseBuffer;
@@ -1455,7 +1577,7 @@ export class SoundscapeManager {
     breathFilter.connect(breathMix);
     breathMix.connect(env);
 
-    env.connect(dest);
+    const panner = this.connectWithPan(ctx, env, dest, pan);
 
     carrier.start(now);
     mod.start(now);
@@ -1472,13 +1594,14 @@ export class SoundscapeManager {
       breathFilter.disconnect();
       breathMix.disconnect();
       env.disconnect();
+      panner?.disconnect();
     };
   }
 
   /**
    * Light quick bird-like chirps for Compsognathus and Coelophysis.
    */
-  private playSmallTheropodChirp(gainScale: number): void {
+  private playSmallTheropodChirp(gainScale: number, pan = 0): void {
     const ctx = this.ctx;
     const dest = this.submixBus;
     if (!ctx || !dest) return;
@@ -1504,12 +1627,13 @@ export class SoundscapeManager {
       env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
 
       osc.connect(env);
-      env.connect(dest);
+      const panner = this.connectWithPan(ctx, env, dest, pan);
       osc.start(start);
       osc.stop(start + dur + 0.02);
       osc.onended = () => {
         osc.disconnect();
         env.disconnect();
+        panner?.disconnect();
       };
     }
   }
@@ -1517,7 +1641,7 @@ export class SoundscapeManager {
   /**
    * Soaring airy cry for Pterosaurs with swept pitch and soft wind breath.
    */
-  private playPterosaurCry(gainScale: number): void {
+  private playPterosaurCry(gainScale: number, pan = 0): void {
     const ctx = this.ctx;
     const dest = this.submixBus;
     const white = this.whiteNoiseBuffer;
@@ -1568,7 +1692,7 @@ export class SoundscapeManager {
     noiseSrc.connect(noiseFilter);
     noiseFilter.connect(noiseMix);
     noiseMix.connect(env);
-    env.connect(dest);
+    const panner = this.connectWithPan(ctx, env, dest, pan);
 
     osc.start(now);
     vib.start(now);
@@ -1585,6 +1709,7 @@ export class SoundscapeManager {
       noiseFilter.disconnect();
       noiseMix.disconnect();
       env.disconnect();
+      panner?.disconnect();
     };
   }
 }

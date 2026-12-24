@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { QualityPresetConfig, RenderStats } from '../data/types';
 
 /**
@@ -13,6 +17,13 @@ export class RendererManager {
   private quality: QualityPresetConfig;
   private width = 1;
   private height = 1;
+  private pixelRatio = 1;
+  private composer: EffectComposer | null = null;
+  private renderPass: RenderPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private outputPass: OutputPass | null = null;
+  private lastScene: THREE.Scene | null = null;
+  private lastCamera: THREE.Camera | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
   private contextLost = false;
@@ -93,6 +104,16 @@ export class RendererManager {
     this.renderer.shadowMap.enabled = quality.shadowsEnabled;
     this.renderer.shadowMap.needsUpdate = true;
     this.resize();
+    if (quality.postProcessing) {
+      if (!this.composer && !this.contextLost) {
+        this.ensureComposer(
+          this.lastScene ?? new THREE.Scene(),
+          this.lastCamera ?? new THREE.PerspectiveCamera(),
+        );
+      }
+    } else {
+      this.disposeComposer();
+    }
   }
 
   resize(): void {
@@ -117,9 +138,14 @@ export class RendererManager {
 
     this.width = nextWidth;
     this.height = nextHeight;
+    this.pixelRatio = pixelRatio;
 
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(nextWidth, nextHeight, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(pixelRatio);
+      this.composer.setSize(nextWidth, nextHeight);
+    }
   }
 
   /**
@@ -151,7 +177,15 @@ export class RendererManager {
     if (this.disposed || this.contextLost) {
       return;
     }
-    this.renderer.render(scene, camera);
+    this.lastScene = scene;
+    this.lastCamera = camera;
+    if (this.quality.postProcessing) {
+      const composer = this.ensureComposer(scene, camera);
+      this.renderer.info.reset();
+      composer.render();
+    } else {
+      this.renderer.render(scene, camera);
+    }
     const { render, memory } = this.renderer.info;
     this.lastStats = {
       drawCalls: render.calls,
@@ -192,10 +226,68 @@ export class RendererManager {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
+    this.disposeComposer();
+    this.lastScene = null;
+    this.lastCamera = null;
     this.renderer.dispose();
     if (this.domElement.parentNode === this.container) {
       this.container.removeChild(this.domElement);
     }
+  }
+
+  private ensureComposer(
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+  ): EffectComposer {
+    if (this.composer && this.renderPass) {
+      this.renderPass.scene = scene;
+      this.renderPass.camera = camera;
+      return this.composer;
+    }
+
+    const composer = new EffectComposer(this.renderer);
+    const renderPass = new RenderPass(scene, camera);
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(this.width, this.height),
+      0.35, // strength
+      0.4, // radius
+      0.88, // threshold
+    );
+    const outputPass = new OutputPass();
+
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(outputPass);
+    composer.setPixelRatio(this.pixelRatio);
+    composer.setSize(this.width, this.height);
+
+    this.composer = composer;
+    this.renderPass = renderPass;
+    this.bloomPass = bloomPass;
+    this.outputPass = outputPass;
+    this.renderer.info.autoReset = false;
+
+    return composer;
+  }
+
+  private disposeComposer(): void {
+    if (this.bloomPass) {
+      this.bloomPass.dispose();
+      this.bloomPass = null;
+    }
+    if (this.outputPass) {
+      this.outputPass.dispose();
+      this.outputPass = null;
+    }
+    if (this.renderPass) {
+      this.renderPass.dispose();
+      this.renderPass = null;
+    }
+    if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+    }
+    this.renderer.info.autoReset = true;
   }
 
   private readonly handleWindowResize = (): void => {
