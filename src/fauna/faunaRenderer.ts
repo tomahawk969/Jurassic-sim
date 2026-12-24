@@ -1,3 +1,4 @@
+import { Closeups } from '../v6/closeups';
 import { makeHide, dress } from './hide';
 import { prepareLegs, poseLegs } from './limbMotion';
 import { FaunaFrames } from './frames';
@@ -111,6 +112,11 @@ export class FaunaRenderer {
   private readonly smoothedClimbRate: Float32Array;
   private readonly smoothedGlide: Float32Array;
 
+  private readonly details = new Closeups(this.group);
+  private readonly inDetail: Uint8Array;
+  private readonly detailOrder: number[] = [];
+  private readonly detailDistance: Float32Array;
+  private readonly detailScale: Float32Array;
   private readonly hide = makeHide();
   private quality: QualityPresetConfig;
   private previousSimTime: number | null = null;
@@ -121,10 +127,14 @@ export class FaunaRenderer {
     simulation: Pick<FaunaSimulation, 'getPoolCapacity' | 'getPool'>,
     era: EraConfig,
     quality: QualityPresetConfig,
+    private readonly studio = false,
   ) {
     this.simulation = simulation;
     this.quality = quality;
     this.capacity = Math.max(1, simulation.getPoolCapacity());
+    this.inDetail = new Uint8Array(this.capacity);
+    this.detailDistance = new Float32Array(this.capacity);
+    this.detailScale = new Float32Array(this.capacity);
     this.gaits = Array.from({ length: this.capacity }, () => new GaitBlend());
     this.slotSerial = new Int32Array(this.capacity);
     this.slotSerial.fill(-1);
@@ -338,6 +348,8 @@ export class FaunaRenderer {
       bucket.gltfActiveCount = 0;
     }
 
+    this.details.begin();
+    this.detailOrder.length = 0;
     let visibleTotal = 0;
     let selectedRecord: FaunaRecord | null = null;
     let selectedBucket: SpeciesRenderBucket | null = null;
@@ -412,8 +424,51 @@ export class FaunaRenderer {
       }
 
       this.hideGltfSlotInBucket(bucket, i);
-      this.updateProceduralInstance(bucket, i, record, renderScale, simTimeSeconds, safeDelta);
+      const radius =
+        Math.max(6, bucket.species.bodyLengthM * 4.3) *
+        this.quality.lodDistanceMultiplier *
+        (this.inDetail[i] ? 1.15 : 1);
+      const detailed =
+        !bucket.gltfModel &&
+        bucket.species.isDinosaur &&
+        (isSelected || this.studio || distSq < radius * radius);
+      this.inDetail[i] = 0;
+      if (detailed) {
+        this.detailOrder.push(i);
+        this.detailDistance[i] = isSelected ? -1 : distSq / (radius * radius);
+        this.detailScale[i] = renderScale;
+      } else {
+        this.updateProceduralInstance(bucket, i, record, renderScale, simTimeSeconds, safeDelta);
+      }
       visibleTotal += 1;
+    }
+
+    // Prioritize the followed individual and the largest nearby silhouettes.
+    // Bound the number of skinned draw calls even inside a dense herd.
+    const budget = this.quality.level === 'low' ? 2 : this.quality.level === 'medium' ? 4 : 10;
+    this.detailOrder.sort((a, b) => this.detailDistance[a] - this.detailDistance[b]);
+    for (let j = 0; j < this.detailOrder.length; j++) {
+      const i = this.detailOrder[j],
+        record = pool[i];
+      const bucket = this.bucketBySpeciesId.get(record.speciesId)!;
+      if (j < budget) {
+        this.inDetail[i] = 1;
+        this.details.draw(
+          bucket.species,
+          record,
+          this.detailScale[i],
+          safeDelta,
+          this.quality.shadowsEnabled,
+        );
+      } else
+        this.updateProceduralInstance(
+          bucket,
+          i,
+          record,
+          this.detailScale[i],
+          simTimeSeconds,
+          safeDelta,
+        );
     }
 
     // Flush counts and dirty flags to GPU for each species bucket.
@@ -454,6 +509,7 @@ export class FaunaRenderer {
 
     const reset =
       this.slotInitialized[slotIndex] === 0 || this.slotSerial[slotIndex] !== record.mind.serial;
+    if (reset) this.inDetail[slotIndex] = 0;
     const speed = Math.hypot(record.vx, record.vz);
     const pose = groundPose(record, speed);
     const running = pose === 'hunt' || pose === 'flee';
@@ -1077,6 +1133,7 @@ export class FaunaRenderer {
       return;
     }
     this.disposed = true;
+    this.details.dispose();
     this.hide.dispose();
 
     for (const bucket of this.buckets) {

@@ -2,6 +2,33 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## V6.2 Dinosaur models
+
+Open `/#models` to select a species. For any of the 13 dinosaurs, choose a pose and press **ใบหน้า** to follow the head. **เต็มตัว** returns to the whole animal. Pause, orbit and zoom work in either view. **คืนมุมกล้อง** restores the default camera.
+
+All three eras now use the same skinned dinosaur models in the forest, the turntable and the ecosystem portrait. The 12 additional profiles in `src/v6/profiles.ts` describe proportions and joint locations in metres. The sculptor adds species-specific facial sections, movable jaws, lids, markings and structures such as the ceratopsian shield and the stegosaur plates. Plateosaurus now walks on two legs at both distances. Postosuchus and the pterosaur retain their original rigs. Colours, soft tissues and movement are illustrative reconstructions.
+
+Low, medium and high quality show up to 2, 4 and 10 nearby dinosaur skins respectively. A followed animal takes priority. Individuals share geometry and textures with separate skeletons. Distant animals use the lightweight instanced meshes. Foot placement is solved in the local ground plane. Pitch and bank follow the animal on a slope.
+
+After building, `node tools/offline.mjs --models` produces a standalone turntable at `dist/Jurassic-Models.html`.
+
+Run `node tools/check-species.mjs` to check skin weights, finite geometry, floor contact and drinking height across all six poses. These checks also run in `npm run verify`.
+
+## V6.1 Allosaurus prototype
+
+This revision reshapes the brow crests, eye sockets, muzzle and tooth rows, deepens the ribcage and blends the hips into the tail base. The face and body use the same deterministic scale pattern in both viewers. Switch to the face camera and scanning motion to inspect the eyelids and jaw.
+
+Open `/#v6` to inspect the original Allosaurus study. Drag to orbit or press the 45° button. The Thai controls select walking, running, scanning, feeding, drinking or sleeping, with full-body, face and foot cameras, pause and half speed. The animal walks in place for inspection. The WebGL foot camera shows a gently uneven surface. The CPU fallback draws the same skeleton on a flat floor. The original ecosystem and its population are unchanged.
+
+The 29-bone rig uses distance-based foot travel and a two-link leg solver. Muscle movement is approximated with weighted deformation, breathing and changes in thigh volume. Colours, skin pattern and movement are artistic reconstructions.
+
+After `npm run build`, use Node 24 to build each review copy.
+
+- `node tools/v6-studio.mjs` writes a self-contained viewer at `dist/v6.html`.
+- `node tools/v6-glb.mjs` writes `dist/Allosaurus-V6.glb` with six baked flat-floor clips, a colour map and a normal map. Runtime terrain adjustment lives in the viewer.
+- `node tools/inline/allosaurus.mjs` builds the lightweight conversation fragment at `dist/allosaurus.html`.
+- `node tools/check-v6.mjs` checks skin weights, floor clearance and foot targets.
+
 ## V5.2 animal detail and motion
 
 The portrait renders at up to 1620 × 684 pixels, with filtered scale patterns and a smoother silhouette. Drag or press **Rotate** while paused to inspect the skin. During playback the portrait follows the browser refresh cycle. Actual frame rate depends on the device and scene.
@@ -55,7 +82,7 @@ Each of the ten plant types has near and far geometry with curved sprays and a g
 
 Use Node 24. Run `npm ci`, then `npm run dev` and open `/#models` for the turntable. The root URL opens the forest. Drag to orbit, zoom with a mouse wheel or pinch, and use the pause control to inspect a pose. Use the forest button to enter the ecosystem.
 
-Run `npm run build` and then `node tools/offline.mjs` to generate `Jurassic-Sim.html`. The file contains the application, fonts and three GLBs. Open the downloaded file in a WebGL 2 browser with JavaScript enabled. It opens in the forest. Select **ดูโมเดล 3D** to inspect the animal models.
+Run `npm run build` and then `node tools/offline.mjs` to generate `Jurassic-Sim.html`. The file contains the application, fonts, model generators and any enabled GLBs. Open the downloaded file in a WebGL 2 browser with JavaScript enabled. It opens in the forest. Select **ดูโมเดล 3D** to inspect the animal models.
 
 The renderer projects a shared tile of simulated scales and pigmentation in rest space. This skin effect is applied in Three.js, so a separate GLB viewer will only show the base colors. The gait uses distance traveled to set stride phase. Terrestrial animals have separate stance and lift phases for each foot. Local slopes are approximated by torso pitch without per-foot terrain contact. Colors and locomotion are visual interpretations.
 
@@ -104,7 +131,7 @@ The renderer projects a shared tile of simulated scales and pigmentation in rest
 
 ## Swapping External `.glb` Models
 
-All 15 species use animated instanced rigs. Brachiosaurus, Stegosaurus and Allosaurus also use detailed GLB models at close range and in Follow mode. The switch distance scales with the quality preset. The source meshes are generated locally with Three.js. Skin colors and markings are artistic reconstructions.
+All 15 species use animated instanced rigs at a distance. The three legacy GLB files for Brachiosaurus, Stegosaurus and Allosaurus are disabled by default so the V6 skins appear at close range and in Follow mode. The switch distance scales with the quality preset. The source meshes are generated locally with Three.js. Skin colors and markings are artistic reconstructions.
 
 Run `node tools/check-fauna.mjs` to verify the meshes, foot heights and animation clips after installing dependencies. Run `node tools/fauna.mjs` after `npm ci` to regenerate the three bundled GLBs. Their forward axis is +X, so their manifest entries use a rotation of −π/2 about Y. The simulation uses +Z. Set an entry to `"enabled": false` to keep its procedural rig at every distance.
 

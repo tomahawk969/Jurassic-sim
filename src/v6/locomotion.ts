@@ -1,0 +1,111 @@
+import { Vector3 } from 'three';
+import type { FaunaRecord, FaunaSpeciesConfig } from '../data/types';
+import { clearance, contactFraction, reach, strideMetres } from '../fauna/gait';
+import { Motion, sides, type Rig, type Activity } from './motion';
+import { profiles } from './profiles';
+import { kneeBend } from './species';
+
+const { sin, cos, hypot, atan2, PI } = Math;
+const turn = PI * 2;
+
+export function activity(a: FaunaRecord): Activity {
+  if (a.state === 'die' || a.state === 'sleep') return 'sleep';
+  if (a.mind.feeding > 0) {
+    if (a.state === 'drink') return 'drink';
+    if (a.state === 'graze') return 'feed';
+  }
+  if (Math.hypot(a.vx, a.vz) < 0.03) return 'watch';
+  return a.state === 'hunt' || a.state === 'flee' ? 'run' : 'walk';
+}
+
+// The knee is the intersection of two circles centred on the hip and
+// planted foot. Reverse the bend for an elbow. Anchor the toe pad directly
+// so long strides never pull a planted foot out of contact.
+export function poseSpecies(spec: FaunaSpeciesConfig, rig: Rig, motion: Motion) {
+  const stride = strideMetres(spec.id, spec.bodyHeightM, spec.locomotion === 'biped');
+  if (spec.id === 'allosaurus') {
+    motion.pose(rig, undefined, stride);
+    return;
+  }
+  const p = profiles[spec.id],
+    b = rig.nodes;
+  const { walk, run, feed, drink, sleep, watch } = motion.weights;
+  const speed = walk + run,
+    down = feed + drink;
+  const time = motion.time,
+    cycle = motion.stride * turn;
+  const hip = p.hip[1],
+    biped = !!p.arm;
+  const drop =
+    p.rest * sleep +
+    hip * ((0.018 + 0.022 * run) * speed * (1 + cos(cycle * 2 + 0.24)) + 0.079 * down);
+  const sway = hip * (biped ? 0.026 : 0.014) * speed * sin(cycle);
+  b.hips.position.set(0, hip - drop, sway);
+  b.chest.scale.set(1, 1 + 0.007 * sin(time * 2.1), 1 + 0.019 * sin(time * 2.1));
+  const glance = sin(time * 1.52) * (0.039 + 0.198 * watch);
+  const dip = p.bow * down + sleep * p.bow * 0.459;
+  const breathe = 0.011 * sin(time * 2.1);
+  b.neck.rotation.set(
+    0,
+    glance + 0.288 * sleep,
+    breathe + 0.017 * speed * cos(cycle * 2) - dip + 0.082 * watch,
+  );
+  const nod = sin(time * 5.6) * 0.04 * feed + 0.094 * drink * (0.5 + 0.5 * sin(time * 2.11)) ** 6;
+  b.head.rotation.set(
+    0.061 * watch * cos(time),
+    glance * 0.55,
+    -breathe + nod - 0.013 * speed * cos(cycle * 2) + dip * 0.65 - 0.056 * watch,
+  );
+  b.jaw.rotation.z = -(
+    0.026 * run +
+    (0.089 + 0.072 * cos(time * 6)) * feed +
+    0.051 * drink +
+    watch * (biped ? 0.207 : 0.077) * (0.5 + 0.5 * sin(time * 2.44))
+  );
+  for (let j = 1; j <= 6; j++) {
+    b['tail' + j].rotation.set(
+      0,
+      0.026 * speed * sin(cycle - j * 0.42) + 0.011 * sin(time * 1.34 - j * 0.43) + 0.168 * sleep,
+      0.006 * speed * sin(2 * cycle - j * 0.39) - 0.014 * down - (j < 3 ? 0.038 : 0) * sleep,
+    );
+  }
+  const duty = contactFraction(biped, false) * (1 - run) + contactFraction(biped, true) * run;
+  for (const [i, side] of sides.entries()) {
+    const blink = (((time + 0.29) % 3.41) - 1.7) / 0.073;
+    b['eye' + side].scale.y = Math.max(0.016, (1 - Math.exp(-blink * blink)) * (1 - sleep));
+    if (p.arm)
+      b['arm' + side].rotation.z =
+        0.136 * side * speed * sin(cycle - 0.43) +
+        0.029 * sin(time * 2) +
+        1.023 * sleep -
+        0.093 * down;
+    for (const front of [false, true]) {
+      if (front && biped) continue;
+      const [x, y, spread] = front ? p.shoulder : p.hip;
+      const k = (front ? 'front' : 'back') + side;
+      const phase = (motion.stride + i * 0.5 + (front ? 0.76 - 0.24 * run : 0)) % 1;
+      const lift = clearance(phase, duty) * speed;
+      const dx = stride * speed * reach(phase, duty) + sleep * (front ? 0.18 : -0.116) * y;
+      const dy = -0.939 * y + drop + lift * y * (0.114 + 0.057 * run);
+      const bend = kneeBend(p, front) * y;
+      const len = hypot(dx, dy),
+        a = hypot(bend, 0.399 * y),
+        d = hypot(bend, 0.54 * y);
+      const along = (a * a - d * d + len * len) / (2 * len);
+      const off = Math.sqrt(Math.max(0, a * a - along * along)) * (front ? -1 : 1);
+      const kx = (dx * along - dy * off) / len,
+        ky = (dy * along + dx * off) / len;
+      b[k].position.z = side * spread - sway * 0.42;
+      b[k].rotation.z = atan2(ky, kx) - atan2(-0.399 * y, bend);
+      b[k].scale.z = 1 + 0.047 * speed * cos(phase * turn);
+      b[k + 'Knee'].position.set(x + kx, y - hip + ky, side * spread - sway);
+      b[k + 'Knee'].rotation.z = atan2(dy - ky, dx - kx) - atan2(-0.54 * y, -bend);
+      b[k + 'Foot'].position.set(x + dx, y - hip + dy, side * spread - sway);
+      b[k + 'Foot'].rotation.z = -0.192 * lift;
+      const index = i + (front ? 2 : 0);
+      (motion.contacts[index] ??= new Vector3()).set(x + dx, y + dy - drop, side * spread);
+    }
+  }
+  b.hips.updateMatrixWorld(true);
+  rig.rig.update();
+}

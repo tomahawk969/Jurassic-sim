@@ -38,4 +38,9 @@ const html = read('index.html')
   );
 if (!html.includes('embedded-models') || html.includes('crossorigin src='))
   throw Error('Unexpected Vite HTML layout');
-writeFileSync('Jurassic-Sim.html', html);
+if (process.argv.includes('--models')) {
+  const start = '<script>if (!location.hash) location.hash = "models";</script>';
+  writeFileSync('dist/Jurassic-Models.html', html.replace('<script type="module">', start + '<script type="module">'));
+} else {
+  writeFileSync('Jurassic-Sim.html', html);
+}

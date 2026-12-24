@@ -1,4 +1,9 @@
-import { makeHide } from '../fauna/hide';
+import { dinosaur } from '../v6/species';
+import { profiles } from '../v6/profiles';
+import { Motion } from '../v6/motion';
+import { activity, poseSpecies } from '../v6/locomotion';
+import { portrait } from '../v6/portrait';
+import { SkinRaster } from './skinRaster';
 import { Euler, Matrix4 } from 'three';
 import type { FaunaRecord, FaunaSpeciesConfig } from '../data/types';
 import { createProceduralDinoParts } from '../fauna/proceduralDinos';
@@ -11,37 +16,6 @@ const segments = ['body', 'neckHead', 'tail', 'limbsA', 'limbsB'] as const;
 const width = 900,
   height = 380;
 const tau = Math.PI * 2;
-// Cache shaded scales and their half-size levels once. Filtering in the
-// rest frame keeps the smallest scutes from sparkling during a step.
-const levels: Float32Array[] = [];
-function hidePixels() {
-  if (levels.length) return levels;
-  const texture = makeHide();
-  const data = texture.image.data as Uint8Array;
-  const full = new Float32Array(512 * 512);
-  for (let i = 0; i < full.length; i++) {
-    const j = i * 4;
-    const nextX = (i + 1) % 512,
-      nextY = (Math.floor(i / 512) + 1) % 512;
-    const relief = data[j] - data[4 * (nextY * 512 + nextX)];
-    full[i] =
-      0.61 + data[j] * 0.00086 + data[j + 1] * 0.00097 + data[j + 2] * 0.00087 + relief * 0.00052;
-  }
-  texture.dispose();
-  levels.push(full);
-  for (let n = 256; n >= 32; n /= 2) {
-    const prev = levels[levels.length - 1];
-    const level = new Float32Array(n * n);
-    for (let y = 0; y < n; y++)
-      for (let x = 0; x < n; x++) {
-        const i = 4 * y * n + 2 * x;
-        level[y * n + x] = (prev[i] + prev[i + 1] + prev[i + 2 * n] + prev[i + 2 * n + 1]) * 0.25;
-      }
-    levels.push(level);
-  }
-  return levels;
-}
-
 function model(spec: FaunaSpeciesConfig) {
   const rig = createProceduralDinoParts(spec);
   let minZ = Infinity,
@@ -97,23 +71,38 @@ function model(spec: FaunaSpeciesConfig) {
   };
 }
 
-// A small, orthographic software renderer for the actual five-part rigs. No
+// Use the forest skin and skeleton for dinosaurs, including on software-only devices.
+function detailed(spec: FaunaSpeciesConfig, canvas: HTMLCanvasElement) {
+  const mesh = dinosaur(spec);
+  mesh.geometry.computeBoundingBox();
+  const box = mesh.geometry.boundingBox!;
+  const size = (profiles[spec.id]?.hip[1] ?? 2.08) / 2.08;
+  const draw = portrait(canvas, mesh, size, Math.max(0.71, 1.4 / size));
+  return {
+    mesh,
+    draw,
+    motion: new Motion(),
+    center: (box.min.x + box.max.x) * 0.5,
+    length: box.max.x - box.min.x,
+    height: box.max.y,
+    spec,
+  };
+}
+
+// A small, orthographic software renderer for the selected animal. No
 // WebGL context, readbacks, network loading or separately drawn animal sprites.
 export class Specimen {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly layer = document.createElement('canvas');
-  private buffer!: ImageData;
+  private readonly raster = new SkinRaster();
   private factor = 1;
-  private mip = 0;
   private readonly gait = new GaitBlend();
   private speed = 0;
   private sleep = 0;
   private scan = 0;
   private targetYaw = 0.24;
-  private readonly scales = hidePixels();
-  private depth!: Float32Array;
   private readonly habitat = new Habitat(width, height);
-  private current?: ReturnType<typeof model>;
+  private current?: ReturnType<typeof model> | ReturnType<typeof detailed>;
   private time = 0;
   private phase = 0;
   private dip = 0;
@@ -160,22 +149,23 @@ export class Specimen {
     // edges on standard displays and use the native density on retina screens.
     const density = Math.max(1.75, window.devicePixelRatio);
     const units = Math.min(36, Math.max(16, Math.ceil((this.canvas.clientWidth * density) / 45)));
-    if (this.buffer?.width !== units * 45) {
+    if (this.raster.buffer?.width !== units * 45) {
       const w = (this.canvas.width = this.layer.width = units * 45);
       const h = (this.canvas.height = this.layer.height = units * 19);
       this.factor = w / width;
       this.ctx.setTransform(this.factor, 0, 0, this.factor, 0, 0);
-      this.buffer = this.ctx.createImageData(w, h);
-      this.depth = new Float32Array(w * h);
+      this.raster.resize(this.ctx, w, h);
       this.dirty = true;
     }
     if (!change && paused && !this.dirty) return;
     this.yaw = damp(this.yaw, this.targetYaw, dt, this.prevX === null ? 18 : 38);
     this.dirty = Math.abs(this.yaw - this.targetYaw) > 0.0002;
     if (!this.dirty) this.yaw = this.targetYaw = this.targetYaw % tau;
-    if (!this.current || this.current.spec.id !== a.speciesId)
-      this.current = model(study.fauna.speciesList.find((s) => s.id === a.speciesId)!);
-    const { parts, spec, top, bottom, minZ, maxZ, halfWidth } = this.current;
+    if (!this.current || this.current.spec.id !== a.speciesId) {
+      const species = study.fauna.speciesList.find((s) => s.id === a.speciesId)!;
+      this.current = species.isDinosaur ? detailed(species, this.layer) : model(species);
+    }
+    const { spec } = this.current;
     const flight = spec.locomotion === 'flying',
       biped = spec.locomotion === 'biped';
     if (change) {
@@ -203,6 +193,32 @@ export class Specimen {
     const c = this.ctx,
       t = this.time;
     this.habitat.paint(c, study, t);
+    if ('mesh' in this.current) {
+      const detail = this.current;
+      const action = activity(a);
+      if (change) detail.motion = new Motion(action);
+      detail.motion.step(elapsed, action);
+      detail.motion.stride = this.phase;
+      poseSpecies(spec, detail.mesh, detail.motion);
+      const stretch = 1 + 0.28 * (detail.motion.weights.drink + detail.motion.weights.feed);
+      const span = Math.max(
+        detail.length * (0.52 + 0.63 * Math.abs(Math.cos(this.yaw))) * stretch,
+        ((detail.height + 0.11 * detail.length * Math.abs(Math.sin(this.yaw))) * width) /
+          (height * 0.74),
+      );
+      detail.draw({
+        motion: detail.motion,
+        center: [detail.center, (span * 0.35 * height) / width, 0],
+        yaw: this.yaw,
+        span,
+        rough: false,
+        brightness: this.habitat.brightness,
+      });
+      c.drawImage(this.layer, 0, 0, width, height);
+      this.habitat.foreground(c, study, t);
+      return;
+    }
+    const { parts, top, bottom, minZ, maxZ, halfWidth } = this.current;
     const sy = Math.sin(this.yaw),
       cy = Math.cos(this.yaw);
     const extent = Math.abs(cy) * (maxZ - minZ) + Math.abs(sy) * halfWidth * 2;
@@ -211,7 +227,6 @@ export class Specimen {
       (height * (flight ? 0.45 : 0.74)) / Math.max(0.1, top - bottom),
     );
     const texels = this.current.skinFrequency / (scale * this.factor);
-    this.mip = Math.min(this.scales.length - 1, Math.max(0, Math.floor(Math.log2(texels))));
     const airborne = flight ? 1 - this.sleep : 0;
     const horizon = height * (0.855 - airborne * 0.365);
     const eyeTilt = flight ? 0.25 : 0.085;
@@ -232,8 +247,7 @@ export class Specimen {
       c.fillRect(-1, -1, 2, 2);
       c.restore();
     }
-    this.depth.fill(-Infinity);
-    this.buffer.data.fill(0);
+    this.raster.clear(texels);
     const cycle = this.phase * tau;
     // Move the ribcage toward the supporting leg. Blend the translation
     // down the upper leg, keeping feet fixed throughout the stance.
@@ -301,95 +315,10 @@ export class Specimen {
           v[j + 3 + k] = 255 * Math.sqrt(Math.max(0, color[i + k] * light)) + rim * 65;
       }
       for (let i = 0; i < indices.length; i += 3)
-        this.triangle(v, part.uv, 6 * indices[i], 6 * indices[i + 1], 6 * indices[i + 2]);
+        this.raster.triangle(v, part.uv, 6 * indices[i], 6 * indices[i + 1], 6 * indices[i + 2]);
     }
-    this.layer.getContext('2d')!.putImageData(this.buffer, 0, 0);
+    this.layer.getContext('2d')!.putImageData(this.raster.buffer, 0, 0);
     c.drawImage(this.layer, 0, 0, width, height);
     this.habitat.foreground(c, study, t);
-  }
-
-  private triangle(v: Float32Array, uv: Float32Array, a: number, b: number, c: number) {
-    const x = v[a],
-      y = v[a + 1],
-      u = v[b] - x,
-      w = v[b + 1] - y,
-      r = v[c] - x,
-      s = v[c + 1] - y;
-    const det = u * s - w * r;
-    // The model uses outward CCW winding and paired faces for sheets.
-    // Screen Y points down, so the visible faces have negative area.
-    if (det >= -0.001) return;
-    // Sort by Y for scanline bounds. The barycentric weights below still
-    // refer to the original triangle, including at flat tops and bottoms.
-    let top = a,
-      middle = b,
-      bottom = c;
-    if (v[top + 1] > v[middle + 1]) {
-      const tmp = top;
-      top = middle;
-      middle = tmp;
-    }
-    if (v[middle + 1] > v[bottom + 1]) {
-      const tmp = bottom;
-      bottom = middle;
-      middle = tmp;
-    }
-    if (v[top + 1] > v[middle + 1]) {
-      const tmp = top;
-      top = middle;
-      middle = tmp;
-    }
-    const { width, height, data: rgb } = this.buffer;
-    const inv = 1 / det;
-    const level = this.scales[this.mip],
-      size = 512 >> this.mip,
-      mask = size - 1;
-    const mul = size / 512;
-    const y0 = v[top + 1],
-      y1 = v[middle + 1],
-      y2 = v[bottom + 1];
-    const first = Math.max(0, Math.ceil(y0));
-    const last = Math.min(height - 1, Math.ceil(y2) - 1);
-    if (first > last) return;
-    const long = (v[bottom] - v[top]) / (y2 - y0);
-    const upper = y1 === y0 ? 0 : (v[middle] - v[top]) / (y1 - y0);
-    const lower = y2 === y1 ? 0 : (v[bottom] - v[middle]) / (y2 - y1);
-    const ua = uv[a / 3],
-      va = uv[a / 3 + 1],
-      ub = uv[b / 3],
-      vb = uv[b / 3 + 1],
-      uc = uv[c / 3],
-      vc = uv[c / 3 + 1];
-    for (let row = first; row <= last; row++) {
-      const from = v[top] + (row - y0) * long;
-      const to = row < y1 ? v[top] + (row - y0) * upper : v[middle] + (row - y1) * lower;
-      const left = Math.max(0, Math.ceil(Math.min(from, to)));
-      const right = Math.min(width - 1, Math.ceil(Math.max(from, to)) - 1);
-      for (let col = left; col <= right; col++) {
-        const f = ((col - x) * s - (row - y) * r) * inv;
-        const g = ((row - y) * u - (col - x) * w) * inv;
-        const h = 1 - f - g;
-        const p = row * width + col;
-        const depth = h * v[a + 2] + f * v[b + 2] + g * v[c + 2];
-        if (depth <= this.depth[p]) continue;
-        this.depth[p] = depth;
-        const tx = (h * ua + f * ub + g * uc) * mul;
-        const ty = (h * va + f * vb + g * vc) * mul;
-        const ix = Math.floor(tx),
-          iy = Math.floor(ty);
-        const fx = tx - ix,
-          fy = ty - iy;
-        const x0 = ix & mask,
-          x1 = (ix + 1) & mask;
-        const row0 = (iy & mask) * size,
-          row1 = ((iy + 1) & mask) * size;
-        const grain =
-          (level[row0 + x0] * (1 - fx) + level[row0 + x1] * fx) * (1 - fy) +
-          (level[row1 + x0] * (1 - fx) + level[row1 + x1] * fx) * fy;
-        for (let k = 3; k < 6; k++)
-          rgb[p * 4 + k - 3] = (h * v[a + k] + f * v[b + k] + g * v[c + k]) * grain;
-        rgb[p * 4 + 3] = 255;
-      }
-    }
   }
 }

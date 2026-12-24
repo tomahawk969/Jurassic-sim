@@ -6,6 +6,7 @@ import { getAllFaunaSpecies } from './fauna/faunaRegistry';
 import { FaunaRenderer } from './fauna/faunaRenderer';
 import { createEmptyRecord } from './fauna/faunaSimulation';
 import { strideMetres } from './fauna/gait';
+import { profiles } from './v6/profiles';
 import './modelViewer.css';
 
 export function showModels() {
@@ -18,9 +19,16 @@ export function showModels() {
     <section><p>ลากเพื่อหมุน · เลื่อนหรือจีบเพื่อซูม</p>
     <nav><button id="prev" aria-label="ตัวก่อนหน้า">‹</button>
     <select id="species" aria-label="เลือกชนิดสัตว์"></select><button id="next" aria-label="ตัวถัดไป">›</button>
+    <select id="action" aria-label="ท่าทาง">
+      <option value="walk">เดิน</option><option value="run">วิ่ง</option>
+      <option value="watch">มองรอบตัว</option><option value="feed">กินอาหาร</option>
+      <option value="drink">ดื่มน้ำ</option><option value="sleep">นอน</option>
+    </select>
+    <button id="face" aria-pressed="false">ใบหน้า</button>
     <button id="play">หยุด</button><button id="reset">คืนมุมกล้อง</button></nav></section>`;
   const el = (id: string) => document.getElementById(id)!;
   const picker = el('species') as HTMLSelectElement;
+  const action = el('action') as HTMLSelectElement;
   const list = [...getAllFaunaSpecies()];
   const featured = ['allosaurus', 'stegosaurus', 'brachiosaurus'];
   list.sort(
@@ -66,18 +74,51 @@ export function showModels() {
     layer: FaunaRenderer,
     paused = false;
   let time = 0;
+  let close = false,
+    refocus = false;
+  const aim = new T.Vector3();
+  function focus(on: boolean) {
+    close = on;
+    refocus = on;
+    el('face').textContent = on ? 'เต็มตัว' : 'ใบหน้า';
+    el('face').setAttribute('aria-pressed', String(on));
+  }
+  function trackHead() {
+    const animal = layer.group.getObjectByName('detail-' + species.id);
+    const skull = animal?.getObjectByName('head');
+    if (!skull) return;
+    const h = profiles[species.id]?.head;
+    const length = h?.[2] ?? 1.08;
+    const frill = species.id === 'triceratops',
+      crest = species.id === 'parasaurolophus';
+    const angle = ((h?.[5] ?? 0) * Math.PI) / 180;
+    aim.set(
+      length * (crest ? -0.05 : frill ? 0.21 : 0.48),
+      length * (frill ? 0.086 : crest ? -0.08 : 0.48 * Math.sin(angle) - 0.058),
+      0,
+    );
+    skull.localToWorld(aim);
+    if (refocus) {
+      const span = length * (frill ? 2.59 : crest ? 2.56 : 1.67);
+      const dist =
+        Math.max(span / camera.aspect, span * 0.895) / (2 * Math.tan((camera.fov * Math.PI) / 360));
+      camera.position.set(-1, 0.075, 0.42).normalize().multiplyScalar(dist).add(aim);
+      controls.minDistance = length * 0.52;
+      refocus = false;
+    } else camera.position.add(aim).sub(controls.target);
+    controls.target.copy(aim);
+    controls.update();
+  }
   function frame() {
     const flying = species.locomotion === 'flying';
-    const len = flying ? 5.6 : species.bodyLengthM,
+    const len = flying ? 7.6 : species.id === 'postosuchus' ? 7.3 : species.bodyLengthM,
       h = species.bodyHeightM;
-    const offset =
-      species.id === 'brachiosaurus'
-        ? 0
-        : species.id === 'allosaurus'
-          ? -0.98
-          : species.id === 'stegosaurus'
-            ? -0.6
-            : -0.06 * len;
+    const p = profiles[species.id];
+    const offset = p
+      ? (p.spine[0][0] + p.head[0] + p.head[2]) * 0.5
+      : species.id === 'allosaurus'
+        ? -1.16
+        : -0.06 * len;
     const d =
       (Math.max(h * 1.63, (len * 1.25) / camera.aspect) * 0.5) /
       Math.tan((camera.fov * Math.PI) / 360);
@@ -88,6 +129,7 @@ export function showModels() {
     controls.minDistance = len * 0.07;
     controls.maxDistance = d * 2.4;
     controls.update();
+    refocus = close;
   }
   function resize() {
     const w = app.clientWidth,
@@ -106,13 +148,18 @@ export function showModels() {
         scene.remove(layer.group);
         layer.dispose();
       }
-      layer = new FaunaRenderer(source, getEraConfig(era), QUALITY_PRESETS.high);
+      layer = new FaunaRenderer(source, getEraConfig(era), QUALITY_PRESETS.high, true);
       scene.add(layer.group);
       period = era;
     }
     record.speciesId = species.id;
     record.stridePhase = 0.12;
-    record.vz = species.walkSpeedMps * 0.76;
+    action.hidden = el('face').hidden = !species.isDinosaur;
+    if (!species.isDinosaur) {
+      action.value = 'walk';
+      focus(false);
+    }
+    setPose();
     record.y = species.locomotion === 'flying' ? 1.6 : 0;
     const size = Math.max(2, species.bodyLengthM * 0.86);
     key.position.set(-size, size * 1.6, size * 0.66);
@@ -134,10 +181,35 @@ export function showModels() {
     picker.selectedIndex = (picker.selectedIndex + n + list.length) % list.length;
     choose();
   }
+  function setPose() {
+    const key = action.value;
+    record.state =
+      key === 'feed'
+        ? 'graze'
+        : key === 'drink'
+          ? 'drink'
+          : key === 'sleep'
+            ? 'sleep'
+            : key === 'run'
+              ? 'flee'
+              : 'wander';
+    record.mind.feeding = Number(key === 'feed' || key === 'drink');
+    record.vz =
+      key === 'run' ? species.runSpeedMps * 0.73 : key === 'walk' ? species.walkSpeedMps * 0.76 : 0;
+    if (paused) record.mind.serial++;
+  }
+  action.onchange = setPose;
+  el('face').onclick = () => {
+    focus(!close);
+    if (!close) frame();
+  };
   picker.onchange = choose;
   el('prev').onclick = () => step(-1);
   el('next').onclick = () => step(1);
-  el('reset').onclick = frame;
+  el('reset').onclick = () => {
+    focus(false);
+    frame();
+  };
   el('play').onclick = () => {
     paused = !paused;
     el('play').textContent = paused ? 'เล่นต่อ' : 'หยุด';
@@ -161,6 +233,7 @@ export function showModels() {
     record.animPhase += dt * (species.locomotion === 'flying' ? 4.2 : 2);
     controls.update();
     layer.update(time, dt, camera, null);
+    if (close) trackHead();
     renderer.render(scene, camera);
     requestAnimationFrame(draw);
   }

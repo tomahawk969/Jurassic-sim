@@ -1,0 +1,33 @@
+<div id="allo-study" lang="th">
+  <div class="viz-row allo-title">
+    <h2><i>Allosaurus fragilis</i></h2>
+    <span class="text-muted text-small">Jurassic Sim · V6.1</span>
+  </div>
+  <canvas class="cursor-interaction" aria-label="อัลโลซอรัสสามมิติ ลากในแนวนอนเพื่อหมุน"></canvas>
+  <div class="viz-row" data-actions aria-label="ท่าทาง">
+    <button type="button" class="btn" data-act="walk">เดิน</button>
+    <button type="button" class="btn" data-act="run">วิ่ง</button>
+    <button type="button" class="btn" data-act="watch">มองรอบตัว</button>
+    <button type="button" class="btn" data-act="feed">กินอาหาร</button>
+    <button type="button" class="btn" data-act="drink">ดื่มน้ำ</button>
+    <button type="button" class="btn" data-act="sleep">นอน</button>
+  </div>
+  <div class="viz-row">
+    <button type="button" class="btn btn-primary" data-play>หยุด</button>
+    <button type="button" class="btn" data-turn>หมุน 45°</button>
+    <label><span class="sr-only">มุมกล้อง</span><select class="form-select" aria-label="มุมกล้อง">
+      <option value="full">เต็มตัว</option>
+      <option value="head">ใบหน้า</option>
+      <option value="feet">ขาและเท้า</option>
+    </select></label>
+    <button type="button" class="btn" data-rate>ช้า 0.5×</button>
+  </div>
+  <span class="sr-only" aria-live="polite" data-status></span>
+</div>
+<style>
+#allo-study{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);color:var(--foreground)}
+#allo-study .allo-title{padding-inline-end:90px}
+#allo-study canvas{display:block;width:100%;aspect-ratio:1.88;touch-action:pan-y;border-radius:15px;background:radial-gradient(ellipse at 48% 88%,#e5dfcb,transparent 65%),linear-gradient(#777f79,#b6b9aa 67%,#929789)}
+@media(prefers-color-scheme:dark){#allo-study canvas{background:radial-gradient(ellipse at 48% 88%,#999d86,transparent 65%),linear-gradient(#1b2b2b,#475551 67%,#344344)}}
+@media(max-width:490px){#allo-study canvas{aspect-ratio:1.39}}
+</style>

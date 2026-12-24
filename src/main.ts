@@ -1784,7 +1784,14 @@ function bootstrap(): void {
 }
 
 const localPreview = Boolean(document.getElementById('embedded-models'));
-if (location.hash === '#ecology') {
+if (location.hash === '#v6') {
+  const appRoot = document.getElementById('app');
+  if (appRoot) {
+    void import('./v6/studio').then(({ openStudio }) => {
+      openStudio(appRoot);
+    });
+  }
+} else if (location.hash === '#ecology') {
   const appRoot = document.getElementById('app');
   if (appRoot) {
     showStudy(appRoot);
