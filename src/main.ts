@@ -11,10 +11,12 @@ import { AdaptiveQuality } from './core/adaptiveQuality';
 import { QualityManager } from './core/quality';
 import { RendererManager } from './core/renderer';
 import { SimulationClock } from './core/time';
+import { buildShareUrl, parseShareState } from './core/urlState';
 import { getEraConfig } from './data/eras/eraRegistry';
 import type {
   AnimalInfoCardData,
   AudioEnvironmentInput,
+  DayPhase,
   EraConfig,
   EraId,
   FaunaArchetype,
@@ -26,6 +28,7 @@ import type {
   QualityLevel,
   QualityPresetConfig,
   SeasonState,
+  WeatherMode,
   WeatherState,
 } from './data/types';
 import { DisasterManager } from './disasters/disasterManager';
@@ -40,6 +43,7 @@ import { getFloraSpecies } from './flora/speciesRegistry';
 import { HudController } from './ui/hud';
 import { I18n, loadStoredLocale } from './ui/i18n';
 import { InfoCardController } from './ui/infoCard';
+import type { MinimapDotKind, MinimapFrame } from './ui/minimap';
 import { TouchControls } from './ui/touchControls';
 import { SeasonSystem } from './world/season';
 import { SkySystem, type SkyAtmosphereOutput } from './world/sky';
@@ -52,6 +56,204 @@ const AUDIBLE_ANIMAL_RANGE_M = 90;
 const AUDIBLE_ANIMAL_RANGE_SQ = AUDIBLE_ANIMAL_RANGE_M * AUDIBLE_ANIMAL_RANGE_M;
 const WATER_PROBE_RADII = [6, 14, 24, 38] as const;
 const WATER_PROBE_ANGLES = 8;
+const ECOSYSTEM_SAMPLE_INTERVAL_SECONDS = 5;
+
+interface WorldLayer {
+  readonly object: THREE.Object3D;
+  applyQuality?(quality: QualityPresetConfig): void;
+  dispose(): void;
+}
+
+interface WorldBundle {
+  terrain: TerrainSystem;
+  seasonSystem: SeasonSystem;
+  seasonState: SeasonState;
+  forestFloor: ForestFloor;
+  traces: AnimalTraces;
+  canopy: CanopyAir;
+  water: WaterSystem;
+  sky: SkySystem;
+  weatherSystem: WeatherSystem;
+  floraSimulation: FloraSimulation;
+  floraRenderer: FloraRenderer;
+  faunaSimulation: FaunaSimulation;
+  faunaRenderer: FaunaRenderer;
+  disasterManager: DisasterManager;
+  layers: WorldLayer[];
+  volcanoSummitX: number;
+  volcanoSummitZ: number;
+  lakeX: number;
+  lakeZ: number;
+  lakeRadius: number;
+  worldHalfSize: number;
+}
+
+interface AudibleAnimalCallScratch {
+  archetype: FaunaArchetype;
+  distanceNorm: number;
+  x: number;
+  z: number;
+}
+
+function createWorld(
+  era: EraConfig,
+  seed: string,
+  quality: QualityPresetConfig,
+  simTime: number,
+  weatherMode: WeatherMode,
+): WorldBundle {
+  const terrain = new TerrainSystem(seed, quality, era);
+  const seasonSystem = new SeasonSystem(era, seed);
+  const seasonState: SeasonState = seasonSystem.update(simTime);
+  terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
+
+  const forestFloor = new ForestFloor(terrain, era, quality.level);
+  const traces = new AnimalTraces();
+  const canopy = new CanopyAir(seed, era.atmosphere.humidity);
+  const water = new WaterSystem(terrain, era, quality);
+  const volcanoSummit = terrain.getVolcanoSummit();
+  const sky = new SkySystem(era, seed, volcanoSummit, quality);
+  const weatherSystem = new WeatherSystem(era, seed, quality);
+  if (weatherMode !== 'auto') {
+    weatherSystem.setMode(weatherMode);
+  }
+  const floraSimulation = new FloraSimulation(terrain, era, seed, quality);
+  const floraRenderer = new FloraRenderer(floraSimulation, era, quality);
+  const faunaSimulation = new FaunaSimulation(
+    terrain,
+    floraSimulation,
+    era,
+    seed,
+    quality,
+  );
+  const faunaRenderer = new FaunaRenderer(faunaSimulation, era, quality);
+  const disasterManager = new DisasterManager(terrain, era, seed, quality);
+  const lake = terrain.getLakeInfo();
+
+  // Ordered by dependency: disposeWorld runs in reverse so renderers dispose before
+  // their simulations and terrain disposes last after everything reading it.
+  const layers: WorldLayer[] = [
+    {
+      object: terrain.group,
+      applyQuality: (q) => terrain.applyQuality(q),
+      dispose: () => terrain.dispose(),
+    },
+    {
+      object: water.mesh,
+      applyQuality: (q) => water.applyQuality(q),
+      dispose: () => water.dispose(),
+    },
+    {
+      object: sky.group,
+      applyQuality: (q) => sky.applyQuality(q),
+      dispose: () => sky.dispose(),
+    },
+    {
+      object: weatherSystem.group,
+      applyQuality: (q) => weatherSystem.applyQuality(q),
+      dispose: () => weatherSystem.dispose(),
+    },
+    {
+      object: forestFloor.group,
+      applyQuality: (q) => forestFloor.applyQuality(q.level),
+      dispose: () => forestFloor.dispose(),
+    },
+    {
+      object: canopy.group,
+      dispose: () => canopy.dispose(),
+    },
+    {
+      object: traces.group,
+      dispose: () => traces.dispose(),
+    },
+    {
+      object: floraRenderer.group,
+      applyQuality: (q) => floraRenderer.applyQuality(q),
+      dispose: () => floraRenderer.dispose(),
+    },
+    {
+      object: faunaRenderer.group,
+      applyQuality: (q) => faunaRenderer.applyQuality(q),
+      dispose: () => faunaRenderer.dispose(),
+    },
+    {
+      object: disasterManager.group,
+      applyQuality: (q) => disasterManager.applyQuality(q),
+      dispose: () => disasterManager.dispose(),
+    },
+  ];
+
+  return {
+    terrain,
+    seasonSystem,
+    seasonState,
+    forestFloor,
+    traces,
+    canopy,
+    water,
+    sky,
+    weatherSystem,
+    floraSimulation,
+    floraRenderer,
+    faunaSimulation,
+    faunaRenderer,
+    disasterManager,
+    layers,
+    volcanoSummitX: volcanoSummit.x,
+    volcanoSummitZ: volcanoSummit.z,
+    lakeX: lake.center.x,
+    lakeZ: lake.center.y,
+    lakeRadius: lake.radius,
+    worldHalfSize: terrain.bounds.halfSize,
+  };
+}
+
+function disposeWorld(scene: THREE.Scene, world: WorldBundle): void {
+  for (let i = 0; i < world.layers.length; i += 1) {
+    scene.remove(world.layers[i].object);
+  }
+  for (let i = world.layers.length - 1; i >= 0; i -= 1) {
+    const layer = world.layers[i];
+    layer.dispose();
+    if (layer.object === world.faunaRenderer.group) {
+      world.faunaSimulation.dispose();
+    } else if (layer.object === world.floraRenderer.group) {
+      world.floraSimulation.dispose();
+    }
+  }
+}
+
+function computeHorizontalPan(
+  sourceX: number,
+  sourceZ: number,
+  camX: number,
+  camZ: number,
+  rightX: number,
+  rightZ: number,
+): number {
+  const dx = sourceX - camX;
+  const dz = sourceZ - camZ;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4) {
+    return 0;
+  }
+  const dot = (dx * rightX + dz * rightZ) / len;
+  return dot < -1 ? -1 : dot > 1 ? 1 : dot;
+}
+
+function classifyMinimapSpecies(speciesId: string): MinimapDotKind {
+  const species = getFaunaSpecies(speciesId);
+  if (!species) {
+    return 'herbivore';
+  }
+  if (species.locomotion === 'flying') {
+    return 'flyer';
+  }
+  if (species.diet === 'carnivore' || species.diet === 'piscivore') {
+    return 'carnivore';
+  }
+  return 'herbivore';
+}
 
 function computePlantWorldHeight(
   heightScale: number,
@@ -180,12 +382,14 @@ function findNearestAudibleAnimalCall(
   faunaSimulation: FaunaSimulation,
   camX: number,
   camZ: number,
-  outCall: { archetype: FaunaArchetype; distanceNorm: number },
-): { archetype: FaunaArchetype; distanceNorm: number } | null {
+  outCall: AudibleAnimalCallScratch,
+): AudibleAnimalCallScratch | null {
   const pool = faunaSimulation.getPool();
   const len = pool.length;
   let bestDistSq = AUDIBLE_ANIMAL_RANGE_SQ;
   let bestSpeciesId: string | null = null;
+  let bestX = 0;
+  let bestZ = 0;
 
   for (let i = 0; i < len; i += 1) {
     const rec = pool[i];
@@ -198,6 +402,8 @@ function findNearestAudibleAnimalCall(
     if (distSq < bestDistSq) {
       bestDistSq = distSq;
       bestSpeciesId = rec.speciesId;
+      bestX = rec.x;
+      bestZ = rec.z;
     }
   }
 
@@ -213,6 +419,8 @@ function findNearestAudibleAnimalCall(
     1,
     Math.sqrt(bestDistSq) / AUDIBLE_ANIMAL_RANGE_M,
   );
+  outCall.x = bestX;
+  outCall.z = bestZ;
   return outCall;
 }
 
@@ -292,12 +500,19 @@ function bootstrap(): void {
   canvasHost.className = 'viewport-canvas-host';
   appRoot.appendChild(canvasHost);
 
-  let currentEra: EraConfig = getEraConfig('jurassic');
+  const initialShareState = parseShareState(location.search, {
+    era: 'jurassic',
+    seed: DEFAULT_SEED,
+    weather: 'auto',
+    time: SimulationClock.FOREST_START,
+  });
+
+  let currentEra: EraConfig = getEraConfig(initialShareState.era);
   const i18n = new I18n();
   const soundscape = new SoundscapeManager();
   const qualityManager = new QualityManager();
   const adaptiveQuality = new AdaptiveQuality();
-  const clock = new SimulationClock(1 / 30, SimulationClock.FOREST_START);
+  const clock = new SimulationClock(1 / 30, initialShareState.time);
   let rendererManager: RendererManager;
   try {
     rendererManager = new RendererManager(canvasHost, qualityManager.getConfig());
@@ -316,60 +531,30 @@ function bootstrap(): void {
   scene.background = fogColor;
   scene.fog = sceneFog;
 
-  let currentSeed = DEFAULT_SEED;
-  let terrain = new TerrainSystem(
-    currentSeed,
-    qualityManager.getConfig(),
-    currentEra,
-  );
-  let seasonSystem = new SeasonSystem(currentEra, currentSeed);
-  let seasonState: SeasonState = seasonSystem.update(clock.getSimTime());
-  terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
-
-  let forestFloor = new ForestFloor(terrain,currentEra,qualityManager.getLevel());
-  let traces=new AnimalTraces();
-  let canopy = new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
-  let water = new WaterSystem(terrain, currentEra, qualityManager.getConfig());
-  let sky = new SkySystem(
-    currentEra,
-    currentSeed,
-    terrain.getVolcanoSummit(),
-    qualityManager.getConfig(),
-  );
-  let weatherSystem = new WeatherSystem(
+  let currentSeed = initialShareState.seed;
+  let world = createWorld(
     currentEra,
     currentSeed,
     qualityManager.getConfig(),
+    clock.getSimTime(),
+    initialShareState.weather,
   );
-  let floraSimulation = new FloraSimulation(
+  let {
     terrain,
-    currentEra,
-    currentSeed,
-    qualityManager.getConfig(),
-  );
-  let floraRenderer = new FloraRenderer(
+    seasonSystem,
+    seasonState,
+    forestFloor,
+    traces,
+    canopy,
+    water,
+    sky,
+    weatherSystem,
     floraSimulation,
-    currentEra,
-    qualityManager.getConfig(),
-  );
-  let faunaSimulation = new FaunaSimulation(
-    terrain,
-    floraSimulation,
-    currentEra,
-    currentSeed,
-    qualityManager.getConfig(),
-  );
-  let faunaRenderer = new FaunaRenderer(
+    floraRenderer,
     faunaSimulation,
-    currentEra,
-    qualityManager.getConfig(),
-  );
-  let disasterManager = new DisasterManager(
-    terrain,
-    currentEra,
-    currentSeed,
-    qualityManager.getConfig(),
-  );
+    faunaRenderer,
+    disasterManager,
+  } = world;
 
   let selectedAnimalId: number | null = null;
   let selectedAnimalGen: number | null = null;
@@ -386,12 +571,19 @@ function bootstrap(): void {
   let lastAudioSpatialMs = -Infinity;
   let lastAudioCamX = Number.NaN;
   let lastAudioCamZ = Number.NaN;
+  let lastAudioLightningTime: number | null = null;
+  let cachedLightningPan = 0;
   let cachedWaterProximity = 0;
-  let cachedNearbyAnimalCall: { archetype: FaunaArchetype; distanceNorm: number } | null = null;
+  let cachedNearbyAnimalCall: AudibleAnimalCallScratch | null = null;
+  let lastEcoSampleSimTime = -Infinity;
 
-  const nearestCallScratch: { archetype: FaunaArchetype; distanceNorm: number } = {
+  const cameraRightScratch = new THREE.Vector3();
+  const cameraEulerScratch = new THREE.Euler(0, 0, 0, 'YXZ');
+  const nearestCallScratch: AudibleAnimalCallScratch = {
     archetype: 'brachiosaurus',
     distanceNorm: 1,
+    x: 0,
+    z: 0,
   };
   const audioInputScratch: AudioEnvironmentInput = {
     realDeltaSeconds: 0,
@@ -406,6 +598,29 @@ function bootstrap(): void {
     wildfireIntensity: 0,
     meteorPhase: 'idle',
     nearbyAnimalCall: null,
+    animalCallPan: 0,
+    volcanoPan: 0,
+    wildfirePan: 0,
+    lightningPan: 0,
+  };
+  const minimapLakeScratch = {
+    x: world.lakeX,
+    z: world.lakeZ,
+    radius: world.lakeRadius,
+  };
+  const minimapVolcanoScratch = {
+    x: world.volcanoSummitX,
+    z: world.volcanoSummitZ,
+  };
+  const minimapCameraScratch = { x: 0, z: 0, yaw: 0 };
+  const minimapFrameScratch: MinimapFrame = {
+    halfSize: world.worldHalfSize,
+    lake: minimapLakeScratch,
+    volcano: minimapVolcanoScratch,
+    hazards: disasterManager.getActiveHazards(),
+    fauna: faunaSimulation.getPool(),
+    classify: classifyMinimapSpecies,
+    camera: minimapCameraScratch,
   };
 
   let weatherState: WeatherState = weatherSystem.getState();
@@ -440,13 +655,9 @@ function bootstrap(): void {
     cameraZ: 0,
   };
 
-  scene.add(terrain.group,forestFloor.group,canopy.group,traces.group);
-  scene.add(water.mesh);
-  scene.add(sky.group);
-  scene.add(weatherSystem.group);
-  scene.add(floraRenderer.group);
-  scene.add(faunaRenderer.group);
-  scene.add(disasterManager.group);
+  for (let i = 0; i < world.layers.length; i += 1) {
+    scene.add(world.layers[i].object);
+  }
 
   const input = new ExplorationInput(rendererManager.domElement);
   const cameraManager = new CameraManager(terrain, input, 'drone');
@@ -680,15 +891,6 @@ function bootstrap(): void {
     const preservedRandomEvents = disasterManager.isRandomEventsEnabled();
     const preservedCameraShake = disasterManager.isCameraShakeEnabled();
 
-    scene.remove(terrain.group);
-    scene.remove(forestFloor.group, canopy.group, traces.group);
-    scene.remove(water.mesh);
-    scene.remove(sky.group);
-    scene.remove(weatherSystem.group);
-    scene.remove(floraRenderer.group);
-    scene.remove(faunaRenderer.group);
-    scene.remove(disasterManager.group);
-
     selectedAnimalId = null;
     selectedAnimalGen = null;
     infoCardAnimalGen = null;
@@ -698,91 +900,61 @@ function bootstrap(): void {
     lastAudioSpatialMs = -Infinity;
     lastAudioCamX = Number.NaN;
     lastAudioCamZ = Number.NaN;
+    lastAudioLightningTime = null;
+    cachedLightningPan = 0;
     cachedWaterProximity = 0;
     cachedNearbyAnimalCall = null;
+    lastEcoSampleSimTime = -Infinity;
     if (cameraManager.getMode() === 'follow') {
       cameraManager.setMode('drone', true);
     }
 
     cameraManager.setObstacleQuery(null);
     cameraManager.setShakeIntensity(0);
-    disasterManager.dispose();
-    faunaRenderer.dispose();
-    faunaSimulation.dispose();
-    floraRenderer.dispose();
-    floraSimulation.dispose();
-    weatherSystem.dispose();
-    forestFloor.dispose();
-    canopy.dispose();
-    traces.dispose();
-    terrain.dispose();
-    water.dispose();
-    sky.dispose();
+    disposeWorld(scene, world);
     rendererManager.renderer.renderLists.dispose();
 
     currentEra = nextEra;
     currentSeed = nextSeed;
-
-    terrain = new TerrainSystem(currentSeed, activeQuality, currentEra);
     const simTime = clock.getSimTime();
-    seasonSystem = new SeasonSystem(currentEra, currentSeed);
-    seasonState = seasonSystem.update(simTime);
-    terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
 
-    forestFloor=new ForestFloor(terrain,currentEra,activeQuality.level);
-    traces=new AnimalTraces();
-    canopy=new CanopyAir(currentSeed,currentEra.atmosphere.humidity);
-    water = new WaterSystem(terrain, currentEra, activeQuality);
-    sky = new SkySystem(
+    world = createWorld(
       currentEra,
       currentSeed,
-      terrain.getVolcanoSummit(),
       activeQuality,
+      simTime,
+      activeWeatherMode,
     );
-    weatherSystem = new WeatherSystem(currentEra, currentSeed, activeQuality);
-    if (activeWeatherMode !== 'auto') {
-      weatherSystem.setMode(activeWeatherMode);
-    }
-    floraSimulation = new FloraSimulation(
+    ({
       terrain,
-      currentEra,
-      currentSeed,
-      activeQuality,
-    );
-    floraRenderer = new FloraRenderer(
+      seasonSystem,
+      seasonState,
+      forestFloor,
+      traces,
+      canopy,
+      water,
+      sky,
+      weatherSystem,
       floraSimulation,
-      currentEra,
-      activeQuality,
-    );
-    faunaSimulation = new FaunaSimulation(
-      terrain,
-      floraSimulation,
-      currentEra,
-      currentSeed,
-      activeQuality,
-    );
-    faunaRenderer = new FaunaRenderer(
+      floraRenderer,
       faunaSimulation,
-      currentEra,
-      activeQuality,
-    );
-    disasterManager = new DisasterManager(
-      terrain,
-      currentEra,
-      currentSeed,
-      activeQuality,
-    );
+      faunaRenderer,
+      disasterManager,
+    } = world);
+    minimapLakeScratch.x = world.lakeX;
+    minimapLakeScratch.z = world.lakeZ;
+    minimapLakeScratch.radius = world.lakeRadius;
+    minimapVolcanoScratch.x = world.volcanoSummitX;
+    minimapVolcanoScratch.z = world.volcanoSummitZ;
+    minimapFrameScratch.halfSize = world.worldHalfSize;
+
     disasterManager.setRandomEventsEnabled(preservedRandomEvents);
     disasterManager.setCameraShakeEnabled(preservedCameraShake);
     cameraManager.setShakeEnabled(preservedCameraShake);
 
-    scene.add(terrain.group,forestFloor.group,canopy.group,traces.group);
-    scene.add(water.mesh);
-    scene.add(sky.group);
-    scene.add(weatherSystem.group);
-    scene.add(floraRenderer.group);
-    scene.add(faunaRenderer.group);
-    scene.add(disasterManager.group);
+    for (let i = 0; i < world.layers.length; i += 1) {
+      scene.add(world.layers[i].object);
+    }
 
     weatherState = weatherSystem.getState();
 
@@ -878,6 +1050,7 @@ function bootstrap(): void {
       camera.position.y - terrain.sampleSurface(camera.position.x, camera.position.z).h,
     );
     faunaRenderer.update(simTime, 0, camera, null);
+    hud.resetEcosystemGraph();
     adaptiveQuality.reset();
   };
 
@@ -949,6 +1122,46 @@ function bootstrap(): void {
     hud.showToast(i18n.t('screenshot.saved'));
   };
 
+  const handleShareView = (): void => {
+    const shareUrl = buildShareUrl(location.href, {
+      era: currentEra.id,
+      seed: currentSeed,
+      weather: weatherSystem.getMode(),
+      time: clock.getDayProgress(),
+    });
+    const copyFallback = (): boolean => {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = shareUrl;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.left = '-9999px';
+        textarea.style.top = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        return copied;
+      } catch {
+        return false;
+      }
+    };
+    const notify = (ok: boolean): void => {
+      hud.showToast(i18n.t(ok ? 'share.copied' : 'share.failed'));
+    };
+    if (
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      void navigator.clipboard
+        .writeText(shareUrl)
+        .then(() => notify(true))
+        .catch(() => notify(copyFallback()));
+    } else {
+      notify(copyFallback());
+    }
+  };
+
   const hud = new HudController(appRoot, {
     i18n,
     era: currentEra,
@@ -1006,6 +1219,15 @@ function bootstrap(): void {
         regenerateWorld(createRandomSeed(currentSeed, currentEra.id));
       },
       onTakeScreenshot: handleScreenshot,
+      onShareView: handleShareView,
+      onJumpDayPhase: (phase: DayPhase) => {
+        clock.jumpToDayPhase(phase);
+        pushHudTelemetry();
+      },
+      onScrubDayProgress: (progress: number) => {
+        clock.setDayProgress(progress);
+        pushHudTelemetry();
+      },
       onToggleMute: () => {
         soundscape.unlock();
         soundscape.toggleMute();
@@ -1073,10 +1295,63 @@ function bootstrap(): void {
     },
   });
 
-  const pushHudTelemetry = (): void => {
-    hud.update(buildTelemetry());
+  const pushEcosystemSampleIfDue = (
+    simTime: number,
+    floraStats: ReturnType<FloraSimulation['getStats']>,
+    faunaStats: ReturnType<FaunaSimulation['getStats']>,
+  ): void => {
+    if (
+      lastEcoSampleSimTime !== -Infinity &&
+      simTime >= lastEcoSampleSimTime &&
+      simTime - lastEcoSampleSimTime < ECOSYSTEM_SAMPLE_INTERVAL_SECONDS
+    ) {
+      return;
+    }
+    lastEcoSampleSimTime = simTime;
+    let herbivores = 0;
+    let carnivores = 0;
+    const bySpecies = faunaStats.bySpecies;
+    for (const speciesId in bySpecies) {
+      if (!Object.prototype.hasOwnProperty.call(bySpecies, speciesId)) {
+        continue;
+      }
+      const count = bySpecies[speciesId];
+      const species = getFaunaSpecies(speciesId);
+      if (species && (species.diet === 'carnivore' || species.diet === 'piscivore')) {
+        carnivores += count;
+      } else {
+        herbivores += count;
+      }
+    }
+    hud.pushEcosystemSample({
+      flora: Math.max(0, floraStats.totalActive - floraStats.dead),
+      herbivores,
+      carnivores,
+    });
+  };
+
+  const pushHudTelemetry = (nowMs = performance.now()): void => {
+    const telemetry = buildTelemetry();
+    hud.update(telemetry);
+    if (!hud.isUiHidden()) {
+      const cam = cameraManager.camera;
+      cameraEulerScratch.setFromQuaternion(cam.quaternion, 'YXZ');
+      minimapCameraScratch.x = cam.position.x;
+      minimapCameraScratch.z = cam.position.z;
+      minimapCameraScratch.yaw = cameraEulerScratch.y;
+      minimapFrameScratch.hazards = disasterManager.getActiveHazards();
+      minimapFrameScratch.fauna = faunaSimulation.getPool();
+      hud.updateMinimap(minimapFrameScratch, nowMs);
+      pushEcosystemSampleIfDue(
+        telemetry.simTimeSeconds,
+        telemetry.floraStats,
+        telemetry.faunaStats,
+      );
+    }
     syncOpenInfoCard();
   };
+
+  pushHudTelemetry();
 
   let lastHudSyncMs = 0;
 
@@ -1221,8 +1496,15 @@ function bootstrap(): void {
         audioInputScratch.meteorPhase = ds.meteorPhase;
 
         if (soundscape.isUnlocked() && !soundscape.isMuted()) {
-          const camX = cameraManager.camera.position.x;
-          const camZ = cameraManager.camera.position.z;
+          const cam = cameraManager.camera;
+          const camX = cam.position.x;
+          const camZ = cam.position.z;
+          cam.updateMatrixWorld();
+          cameraRightScratch.setFromMatrixColumn(cam.matrixWorld, 0);
+          const rightLen = Math.hypot(cameraRightScratch.x, cameraRightScratch.z);
+          const rightX = rightLen > 1e-6 ? cameraRightScratch.x / rightLen : 1;
+          const rightZ = rightLen > 1e-6 ? cameraRightScratch.z / rightLen : 0;
+
           const movedSq =
             Number.isFinite(lastAudioCamX) && Number.isFinite(lastAudioCamZ)
               ? (camX - lastAudioCamX) * (camX - lastAudioCamX) +
@@ -1240,11 +1522,83 @@ function bootstrap(): void {
               nearestCallScratch,
             );
           }
+
           audioInputScratch.waterProximity = cachedWaterProximity;
           audioInputScratch.nearbyAnimalCall = cachedNearbyAnimalCall;
+          audioInputScratch.animalCallPan = cachedNearbyAnimalCall
+            ? computeHorizontalPan(
+                cachedNearbyAnimalCall.x,
+                cachedNearbyAnimalCall.z,
+                camX,
+                camZ,
+                rightX,
+                rightZ,
+              )
+            : 0;
+          audioInputScratch.volcanoPan = ds.volcanoActive
+            ? computeHorizontalPan(
+                world.volcanoSummitX,
+                world.volcanoSummitZ,
+                camX,
+                camZ,
+                rightX,
+                rightZ,
+              )
+            : 0;
+
+          let wildfirePan = 0;
+          if (ds.wildfireActive) {
+            const hazards = disasterManager.getActiveHazards();
+            let bestDistSq = Infinity;
+            let bestX = 0;
+            let bestZ = 0;
+            for (let i = 0; i < hazards.length; i += 1) {
+              const hazard = hazards[i];
+              if (hazard.type !== 'wildfire') {
+                continue;
+              }
+              const dx = hazard.x - camX;
+              const dz = hazard.z - camZ;
+              const distSq = dx * dx + dz * dz;
+              if (distSq < bestDistSq) {
+                bestDistSq = distSq;
+                bestX = hazard.x;
+                bestZ = hazard.z;
+              }
+            }
+            if (bestDistSq < Infinity) {
+              wildfirePan = computeHorizontalPan(
+                bestX,
+                bestZ,
+                camX,
+                camZ,
+                rightX,
+                rightZ,
+              );
+            }
+          }
+          audioInputScratch.wildfirePan = wildfirePan;
+
+          const lightning = weatherState.lastLightning;
+          if (lightning && lightning.simTimeSeconds !== lastAudioLightningTime) {
+            lastAudioLightningTime = lightning.simTimeSeconds;
+            cachedLightningPan = computeHorizontalPan(
+              lightning.x,
+              lightning.z,
+              camX,
+              camZ,
+              rightX,
+              rightZ,
+            );
+          }
+          audioInputScratch.lightningPan = lightning ? cachedLightningPan : 0;
         } else {
           audioInputScratch.waterProximity = cachedWaterProximity;
           audioInputScratch.nearbyAnimalCall = null;
+          audioInputScratch.animalCallPan = 0;
+          audioInputScratch.volcanoPan = 0;
+          audioInputScratch.wildfirePan = 0;
+          audioInputScratch.lightningPan = 0;
         }
 
         soundscape.update(audioInputScratch);
@@ -1265,7 +1619,7 @@ function bootstrap(): void {
 
       if (nowMs - lastHudSyncMs >= 100) {
         lastHudSyncMs = nowMs;
-        pushHudTelemetry();
+        pushHudTelemetry(nowMs);
       }
     },
   });
@@ -1296,15 +1650,10 @@ function bootstrap(): void {
 
   const unsubscribeQuality = qualityManager.onChange((nextQuality) => {
     rendererManager.applyQuality(nextQuality);
-    terrain.applyQuality(nextQuality);
-    forestFloor.applyQuality(nextQuality.level);
-    water.applyQuality(nextQuality);
-    sky.applyQuality(nextQuality);
-    weatherSystem.applyQuality(nextQuality);
-    floraRenderer.applyQuality(nextQuality);
-    faunaSimulation.applyQuality(nextQuality);
-    faunaRenderer.applyQuality(nextQuality);
-    disasterManager.applyQuality(nextQuality);
+    for (let i = 0; i < world.layers.length; i += 1) {
+      world.layers[i].applyQuality?.(nextQuality);
+    }
+    world.faunaSimulation.applyQuality(nextQuality);
     pushHudTelemetry();
   });
 
@@ -1429,18 +1778,7 @@ function bootstrap(): void {
     cameraManager.setFollowTargetProvider(null);
     cameraManager.dispose();
     input.dispose();
-    forestFloor.dispose();
-    canopy.dispose();
-    traces.dispose();
-    terrain.dispose();
-    water.dispose();
-    sky.dispose();
-    weatherSystem.dispose();
-    floraRenderer.dispose();
-    floraSimulation.dispose();
-    faunaRenderer.dispose();
-    faunaSimulation.dispose();
-    disasterManager.dispose();
+    disposeWorld(scene, world);
     rendererManager.dispose();
   });
 }

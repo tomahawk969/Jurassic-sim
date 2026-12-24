@@ -17,7 +17,12 @@ import type {
   WeatherMode,
   WeatherState,
 } from '../data/types';
+import {
+  EcosystemGraphController,
+  type EcosystemSample,
+} from './ecosystemGraph';
 import { I18n, SUPPORTED_LOCALES } from './i18n';
+import { MinimapController, type MinimapFrame } from './minimap';
 
 export interface HudTelemetry {
   fps: number;
@@ -58,6 +63,9 @@ export interface HudCallbacks {
   onApplySeed: (seed: string) => void;
   onRandomSeed: () => void;
   onTakeScreenshot: () => void;
+  onShareView: () => void;
+  onJumpDayPhase: (phase: DayPhase) => void;
+  onScrubDayProgress: (progress: number) => void;
   onToggleMute: () => void;
   onTriggerVolcano: () => void;
   onTriggerWildfire: () => void;
@@ -79,6 +87,10 @@ const WEATHER_MODES: readonly WeatherMode[] = [
   'thunderstorm',
   'fog',
 ];
+const DAY_PHASES: readonly DayPhase[] = ['dawn', 'day', 'dusk', 'night'];
+
+const SHARE_ICON_PATH =
+  'M14.5 13a2.5 2.5 0 00-1.95.94l-5.2-2.6a2.52 2.52 0 000-2.68l5.2-2.6a2.5 2.5 0 10-.9-1.79l-5.2 2.6a2.5 2.5 0 100 5.26l5.2 2.6A2.5 2.5 0 1014.5 13z';
 
 const PLAY_ICON_PATH = 'M6 4l10 6-10 6V4z';
 const PAUSE_ICON_PATH = 'M5 4h4v12H5V4zm6 0h4v12h-4V4z';
@@ -159,6 +171,8 @@ export class HudController {
   private muteBtn!: HTMLButtonElement;
   private muteIconPathEl!: SVGPathElement;
   private muteLabelEl!: HTMLSpanElement;
+  private shareBtn!: HTMLButtonElement;
+  private shareLabelEl!: HTMLSpanElement;
   private screenshotBtn!: HTMLButtonElement;
   private screenshotLabelEl!: HTMLSpanElement;
   private hideUiBtn!: HTMLButtonElement;
@@ -198,6 +212,9 @@ export class HudController {
   private flashOverlayEl!: HTMLDivElement;
 
   private leftStackEl!: HTMLDivElement;
+  private ecoGraphMountEl!: HTMLDivElement;
+  private ecosystemGraph!: EcosystemGraphController;
+  private minimap!: MinimapController;
   private followPanelEl!: HTMLElement;
   private followTitleEl!: HTMLDivElement;
   private followPrevBtn!: HTMLButtonElement;
@@ -277,6 +294,10 @@ export class HudController {
   private speedGroupEl!: HTMLDivElement;
   private speedLabelEl!: HTMLSpanElement;
   private speedButtons = new Map<TimeScale, HTMLButtonElement>();
+  private timeOfDayLabelEl!: HTMLSpanElement;
+  private timeOfDayButtons = new Map<DayPhase, HTMLButtonElement>();
+  private timeOfDaySliderEl!: HTMLInputElement;
+  private isScrubbingTime = false;
   private statusPillEl!: HTMLSpanElement;
 
   private simTimeLabelEl!: HTMLSpanElement;
@@ -396,6 +417,36 @@ export class HudController {
     return this.leftStackEl;
   }
 
+  getEcosystemGraph(): EcosystemGraphController {
+    return this.ecosystemGraph;
+  }
+
+  getMinimap(): MinimapController {
+    return this.minimap;
+  }
+
+  pushEcosystemSample(sample: EcosystemSample): void {
+    if (this.uiHidden) {
+      return;
+    }
+    this.ecosystemGraph.pushSample(sample);
+  }
+
+  resetEcosystemGraph(): void {
+    this.ecosystemGraph.dispose();
+    this.ecosystemGraph = new EcosystemGraphController(this.ecoGraphMountEl, {
+      i18n: this.i18n,
+    });
+    this.ecosystemGraph.setVisible(!this.uiHidden);
+  }
+
+  updateMinimap(frame: MinimapFrame, nowMs: number): void {
+    if (this.uiHidden) {
+      return;
+    }
+    this.minimap.update(frame, nowMs);
+  }
+
   isDebugVisible(): boolean {
     return this.debugVisible;
   }
@@ -437,6 +488,8 @@ export class HudController {
     this.chromeEl.hidden = hidden;
     this.showUiBtn.hidden = !hidden;
     this.hideUiBtn.setAttribute('aria-pressed', String(hidden));
+    this.ecosystemGraph.setVisible(!hidden);
+    this.minimap.setVisible(!hidden);
     if (!hidden) {
       this.renderTelemetryValues();
     }
@@ -475,6 +528,8 @@ export class HudController {
     }
     document.removeEventListener('pointerdown', this.handleDocumentPointerDown);
     document.removeEventListener('keydown', this.handleDocumentKeyDown);
+    this.ecosystemGraph.dispose();
+    this.minimap.dispose();
     this.unsubscribeI18n();
     if (this.root.parentNode) {
       this.root.parentNode.removeChild(this.root);
@@ -812,6 +867,17 @@ export class HudController {
       this.callbacks.onToggleMute();
     });
 
+    this.shareBtn = document.createElement('button');
+    this.shareBtn.type = 'button';
+    this.shareBtn.className = 'hud-share-btn';
+    this.shareBtn.dataset.action = 'share-view';
+    const shareIcon = createSvgIcon(SHARE_ICON_PATH);
+    this.shareLabelEl = document.createElement('span');
+    this.shareBtn.append(shareIcon, this.shareLabelEl);
+    this.shareBtn.addEventListener('click', () => {
+      this.callbacks.onShareView();
+    });
+
     this.screenshotBtn = document.createElement('button');
     this.screenshotBtn.type = 'button';
     this.screenshotBtn.className = 'hud-btn';
@@ -855,6 +921,7 @@ export class HudController {
       this.studyBtn,
       this.disasterMenuAnchorEl,
       this.muteBtn,
+      this.shareBtn,
       this.screenshotBtn,
       this.hideUiBtn,
       this.debugToggleBtn,
@@ -1123,7 +1190,15 @@ export class HudController {
 
     this.leftStackEl = document.createElement('div');
     this.leftStackEl.className = 'hud-left-stack';
-    this.leftStackEl.append(this.followPanelEl);
+    this.ecoGraphMountEl = document.createElement('div');
+    this.ecoGraphMountEl.style.display = 'contents';
+    this.ecosystemGraph = new EcosystemGraphController(this.ecoGraphMountEl, {
+      i18n: this.i18n,
+    });
+    this.leftStackEl.append(this.followPanelEl, this.ecoGraphMountEl);
+    this.minimap = new MinimapController(this.leftStackEl, {
+      i18n: this.i18n,
+    });
 
     this.debugPanelEl.append(this.debugHeaderEl, debugGrid);
     middle.append(this.leftStackEl, this.debugPanelEl);
@@ -1174,7 +1249,53 @@ export class HudController {
     this.statusPillEl = document.createElement('span');
     this.statusPillEl.className = 'status-pill';
 
-    timeControls.append(this.pauseBtn, speedCluster, this.statusPillEl);
+    const timeOfDayCluster = document.createElement('div');
+    timeOfDayCluster.className = 'hud-time-of-day';
+    this.timeOfDayLabelEl = document.createElement('span');
+    this.timeOfDayLabelEl.className = 'control-label';
+    timeOfDayCluster.appendChild(this.timeOfDayLabelEl);
+
+    for (const phase of DAY_PHASES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'time-of-day-btn';
+      btn.dataset.dayPhase = phase;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', () => {
+        this.callbacks.onJumpDayPhase(phase);
+      });
+      this.timeOfDayButtons.set(phase, btn);
+      timeOfDayCluster.appendChild(btn);
+    }
+
+    this.timeOfDaySliderEl = document.createElement('input');
+    this.timeOfDaySliderEl.type = 'range';
+    this.timeOfDaySliderEl.className = 'time-of-day-slider';
+    this.timeOfDaySliderEl.min = '0';
+    this.timeOfDaySliderEl.max = '1';
+    this.timeOfDaySliderEl.step = '0.001';
+    this.timeOfDaySliderEl.value = String(this.lastTelemetry.dayProgress);
+    const stopScrubbing = (): void => {
+      this.isScrubbingTime = false;
+    };
+    this.timeOfDaySliderEl.addEventListener('pointerdown', () => {
+      this.isScrubbingTime = true;
+    });
+    this.timeOfDaySliderEl.addEventListener('pointerup', stopScrubbing);
+    this.timeOfDaySliderEl.addEventListener('pointercancel', stopScrubbing);
+    this.timeOfDaySliderEl.addEventListener('change', stopScrubbing);
+    this.timeOfDaySliderEl.addEventListener('blur', stopScrubbing);
+    this.timeOfDaySliderEl.addEventListener('input', () => {
+      this.callbacks.onScrubDayProgress(Number(this.timeOfDaySliderEl.value));
+    });
+    timeOfDayCluster.appendChild(this.timeOfDaySliderEl);
+
+    timeControls.append(
+      this.pauseBtn,
+      speedCluster,
+      timeOfDayCluster,
+      this.statusPillEl,
+    );
 
     const footerMeta = document.createElement('div');
     footerMeta.className = 'footer-meta';
@@ -1367,6 +1488,10 @@ export class HudController {
 
     this.updateMuteButton();
 
+    this.shareLabelEl.textContent = t('share.button');
+    this.shareBtn.title = t('share.tooltip');
+    this.shareBtn.setAttribute('aria-label', t('share.tooltip'));
+
     this.screenshotLabelEl.textContent = t('screenshot.button');
     this.screenshotBtn.title = t('screenshot.tooltip');
     this.screenshotBtn.setAttribute('aria-label', t('screenshot.tooltip'));
@@ -1443,6 +1568,13 @@ export class HudController {
       btn.textContent = t(`time.scale${scale}x`);
     }
 
+    this.timeOfDayLabelEl.textContent = t('timeOfDay.label');
+    for (const [phase, btn] of this.timeOfDayButtons) {
+      btn.textContent = t(`timeOfDay.${phase}`);
+    }
+    this.timeOfDaySliderEl.title = t('timeOfDay.sliderTooltip');
+    this.timeOfDaySliderEl.setAttribute('aria-label', t('timeOfDay.sliderTooltip'));
+
     this.simTimeLabelEl.textContent = t('time.simTime');
   }
 
@@ -1484,6 +1616,14 @@ export class HudController {
 
     for (const [scale, btn] of this.speedButtons) {
       btn.setAttribute('aria-pressed', String(scale === telemetry.timeScale));
+    }
+
+    for (const [phase, btn] of this.timeOfDayButtons) {
+      btn.setAttribute('aria-pressed', String(phase === telemetry.dayPhase));
+    }
+
+    if (!this.isScrubbingTime) {
+      this.timeOfDaySliderEl.value = telemetry.dayProgress.toFixed(3);
     }
 
     if (

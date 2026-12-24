@@ -1,4 +1,20 @@
-import type { TimeScale } from '../data/types';
+import type { DayPhase, TimeScale } from '../data/types';
+
+const DAY_PHASE_PROGRESS: Record<DayPhase, number> = {
+  night: 0.0,
+  dawn: 0.25,
+  day: 0.5,
+  dusk: 0.75,
+};
+
+function wrapUnit(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const wrapped = value % 1;
+  const normalized = wrapped < 0 ? wrapped + 1 : wrapped;
+  return normalized >= 1 ? 0 : normalized;
+}
 
 /**
  * Fixed-timestep simulation clock with pause, speed multipliers (1x / 10x / 100x),
@@ -13,6 +29,7 @@ export class SimulationClock {
   readonly fixedStepSeconds: number;
   private simTimeSeconds = 0;
   private accumulatorSeconds = 0;
+  private dayProgressOffset = 0;
   private paused = false;
   private timeScale: TimeScale = 1;
 
@@ -57,14 +74,35 @@ export class SimulationClock {
 
   /**
    * Returns normalized [0, 1) progress through the current simulation day,
-   * starting at the configured time (default 0.25) when simTime is 0.
+   * starting at the configured time (default 0.25) when simTime is 0 and
+   * shifted by any manual time-of-day offset.
    */
   getDayProgress(): number {
-    const offset = SimulationClock.DAY_DURATION_SECONDS * this.initialDayProgress;
-    const wrapped =
-      ((this.simTimeSeconds + offset) % SimulationClock.DAY_DURATION_SECONDS) /
-      SimulationClock.DAY_DURATION_SECONDS;
-    return wrapped < 0 ? wrapped + 1 : wrapped;
+    const base =
+      this.simTimeSeconds / SimulationClock.DAY_DURATION_SECONDS +
+      this.initialDayProgress +
+      this.dayProgressOffset;
+    return wrapUnit(base);
+  }
+
+  /**
+   * Adjusts only the visual day-progress offset so `getDayProgress()` immediately
+   * returns `progress` wrapped to [0, 1), leaving monotonic `simTimeSeconds` untouched.
+   */
+  setDayProgress(progress: number): void {
+    const target = wrapUnit(progress);
+    const base =
+      this.simTimeSeconds / SimulationClock.DAY_DURATION_SECONDS +
+      this.initialDayProgress;
+    this.dayProgressOffset = wrapUnit(target - base);
+  }
+
+  /**
+   * Jumps the visual day-progress offset to the canonical progress for a day phase:
+   * night 0.0, dawn 0.25, day 0.5, dusk 0.75.
+   */
+  jumpToDayPhase(phase: DayPhase): void {
+    this.setDayProgress(DAY_PHASE_PROGRESS[phase]);
   }
 
   /**
