@@ -3,6 +3,7 @@ export function strideMetres(id: string, height: number, biped: boolean): number
   if (id === 'brachiosaurus') return 3.95;
   if (id === 'stegosaurus') return 1.84;
   if (id === 'allosaurus') return 2.95;
+  if (id === 'plateosaurus') return 2.36;
   if (id === 'diplodocus') return 3.22;
   return height * (biped ? 0.92 : 0.53);
 }

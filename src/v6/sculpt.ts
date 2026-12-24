@@ -10,7 +10,7 @@ const smooth = (x: number) => {
 const band = (x: number) => exp(-x * x);
 const dark = 0x191c16,
   horn = 0x342f24;
-type Tint =
+export type Tint =
   | number
   | 'hide'
   | 'limb'
@@ -22,7 +22,7 @@ type Tint =
   | 'chin'
   | 'lid';
 export type Row = [x: number, y: number, depth: number, width: number, z?: number, tilt?: number];
-type Weights = string | [string, string, number];
+export type Weights = string | [string, string, number];
 type Binding = Weights | ((x: number, t: number) => Weights);
 
 export type Loft = (rows: Row[], tint: Tint, bind: Binding, n?: number, steps?: number) => void;
@@ -118,144 +118,7 @@ function paint(tint: Tint, x: number, y: number, z: number, up: number) {
 // Interpolated radii give the neck, knees and toes a continuous profile.
 export function sculpt() {
   const rig = skeleton();
-  const names = rig.rig.bones.map((b) => b.name);
-  const seams: number[] = [];
-  const positions: number[] = [],
-    indices: number[] = [],
-    colors: number[] = [],
-    uv: number[] = [],
-    skin: number[] = [],
-    weights: number[] = [];
-  function vertex(
-    x: number,
-    y: number,
-    z: number,
-    u: number,
-    v: number,
-    col: Color,
-    bind: Weights,
-  ) {
-    const [a, b, w] = typeof bind === 'string' ? [bind, bind, 0] : bind;
-    positions.push(x, y, z);
-    colors.push(col.r, col.g, col.b);
-    uv.push(u, v);
-    skin.push(names.indexOf(a), names.indexOf(b), 0, 0);
-    weights.push(1 - w, w, 0, 0);
-  }
-  function loft(rows: Row[], tint: Tint, bind: Binding, n = 12, steps = 3) {
-    const first = positions.length / 3;
-    const count = steps * (rows.length - 1);
-    // Measure distance along the centre line. Continuous cylindrical UVs
-    // prevent the snout, throat and inner legs stretching on a frontal view.
-    const trunk = tint === 'hide';
-    const longLimb = tint === 'limb' && rows.length >= 8;
-    const wraps = trunk
-      ? 4
-      : tint === 'skull'
-        ? 2
-        : tint === 'mandible'
-          ? 1
-          : longLimb
-            ? rows.length > 8
-              ? 2
-              : 1
-            : 0;
-    const stride = n + Number(wraps > 0);
-    let distance = 0,
-      prevX = rows[0][0],
-      prevY = rows[0][1];
-
-    for (let i = 0; i <= count; i++) {
-      const k = Math.min(rows.length - 2, Math.floor(i / steps)),
-        t = i / steps - k;
-      const value = (key: number) => {
-        const a = rows[Math.max(0, k - 1)][key] ?? 0,
-          b = rows[k][key] ?? 0,
-          c = rows[k + 1][key] ?? 0,
-          d = rows[Math.min(k + 2, rows.length - 1)][key] ?? 0;
-        return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
-      };
-      const x = value(0),
-        y = value(1),
-        d = Math.max(0.0005, value(2)),
-        w = Math.max(0.0005, value(3)),
-        z = value(4),
-        angle = (value(5) * PI) / 180;
-      const joint = typeof bind === 'function' ? bind(x, i / steps) : bind;
-      distance += Math.hypot(x - prevX, y - prevY);
-      prevX = x;
-      prevY = y;
-      if (wraps) seams.push(positions.length / 3, positions.length / 3 + n);
-      for (let j = 0; j < stride; j++) {
-        const a = (2 * j * PI) / n + (wraps ? PI : 0),
-          up = cos(a),
-          side = sin(a);
-        const neck = band((x - 1.34) / 0.34);
-        const ribs = band((x - 0.54) / 0.42);
-        const flank = sin(6 * a + 1.2 * sin(5 * x) + 38 * x);
-        // Narrow skin pleats cross the underside of the neck, widening over the ribs.
-        const pleat = sin(53 * x - 3.6 * up + sin(7 * up + 8 * x));
-        const fold = trunk ? neck * (0.009 * pleat - 0.009 * pleat ** 6) + 0.009 * ribs * flank : 0;
-        const face = tint === 'skull' || tint === 'mandible';
-        const lat = face ? Math.sign(up) * abs(up) ** 0.71 : up;
-        const px = x - d * lat * sin(angle),
-          py = y + d * lat * cos(angle);
-        // Flatten the lips and keep a tall, shallow-sided maxilla.
-        const lateral = face ? Math.sign(side) * abs(side) ** 0.48 : side;
-        const contour = tint === 'skull' ? cheek(px, py) : 0;
-        const muscle = longLimb
-          ? 0.065 * cos(3 * a + 0.8 * y) * band((y - 1.8) / 0.42) +
-            0.081 * cos(3 * a + 2 * y) * band((y - 0.88) / 0.27)
-          : 0;
-        const pz = z + lateral * (w * (1 + muscle) + fold + contour);
-
-        const col = paint(tint, px, py, pz, up);
-        if (trunk) col.multiplyScalar(1 + fold * 8);
-        const textured = typeof tint !== 'number';
-        const scale = trunk ? 1.38 : longLimb ? 1.64 : face ? 1.55 : 2.07;
-        const u = wraps ? distance + 0.012 * sin(4 * a + 10 * distance) : px + 0.44 * pz;
-        const v = wraps
-          ? (wraps * j) / n + 0.046 * sin(3 * a + 6 * distance)
-          : scale * (py + 0.28 * pz);
-        vertex(px, py, pz, textured ? u * scale : 0, textured ? v : 0, col, joint);
-        if (i > 0 && j < n) {
-          const q = first + i * stride + j,
-            r = first + i * stride + ((j + 1) % stride);
-          indices.push(q - stride, r - stride, q, r - stride, r, q);
-        }
-      }
-    }
-    const end = first + count * stride;
-    for (let i = 1; i < n - 1; i++)
-      indices.push(first, first + i + 1, first + i, end, end + i, end + i + 1);
-  }
-  function oval(
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    d: number,
-    color: Tint,
-    bind: string,
-    angle = 0,
-    n = 12,
-  ) {
-    const r = (angle * PI) / 180;
-    const rings: Row[] = [];
-    for (let i = 0; i <= 8; i++) {
-      const a = (PI * i) / 8;
-      rings.push([
-        x - w * cos(a) * cos(r),
-        y - w * cos(a) * sin(r),
-        h * sin(a),
-        d * sin(a),
-        z,
-        angle,
-      ]);
-    }
-    loft(rings, color, bind, n, 1);
-  }
+  const { loft, oval, finish } = surface(rig);
   loft(
     [
       [-5.14, 1.77, 0.004, 0.004],
@@ -410,44 +273,211 @@ export function sculpt() {
       2,
     );
   }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
-  geometry.setAttribute('uv', new Float32BufferAttribute(uv, 2));
-  geometry.setAttribute('skinIndex', new Uint16BufferAttribute(skin, 4));
-  geometry.setAttribute('skinWeight', new Float32BufferAttribute(weights, 4));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  const normal = geometry.getAttribute('normal');
-  // Soften the shoulder and hip insertions with the underlying ribcage
-  // normal. Keep the sharply defined muscle bellies and mobile joints.
-  for (let i = 0; i < normal.count; i++) {
-    const joint = names[skin[i * 4]];
-    const x = positions[i * 3],
-      y = positions[i * 3 + 1],
-      z = positions[i * 3 + 2];
-    const thigh = joint === 'hips' && names[skin[i * 4 + 1]].startsWith('thigh');
-    const shoulder = joint.startsWith('arm');
-    if (!thigh && !shoulder) continue;
-    const fade = thigh ? smooth((y - 1.82) / 0.5) : smooth((y - 1.77) / 0.36);
-    const dx = thigh ? (x - 0.1) * 0.31 : (x - 0.7) * 1.05,
-      dy = (y - 1.99) * 1.15;
-    const nx = normal.getX(i) * (1 - fade) + dx * fade;
-    const ny = normal.getY(i) * (1 - fade) + dy * fade;
-    const nz = normal.getZ(i) * (1 - fade) + z * 1.74 * fade;
-    const len = Math.hypot(nx, ny, nz) || 1;
-    normal.setXYZ(i, nx / len, ny / len, nz / len);
+  return finish();
+}
+
+interface SurfaceStyle {
+  frequency: number;
+  paint: typeof paint;
+  cheek: typeof cheek;
+}
+
+// Both the original study and the species profiles use the same ring
+// interpolation, seam normals, texture coordinates and skinning attributes.
+export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) {
+  const names = rig.rig.bones.map((b) => b.name);
+  const seams: number[] = [];
+  const positions: number[] = [],
+    indices: number[] = [],
+    colors: number[] = [],
+    uv: number[] = [],
+    skin: number[] = [],
+    weights: number[] = [];
+  function vertex(
+    x: number,
+    y: number,
+    z: number,
+    u: number,
+    v: number,
+    col: Color,
+    bind: Weights,
+  ) {
+    const [a, b, w] = typeof bind === 'string' ? [bind, bind, 0] : bind;
+    positions.push(x, y, z);
+    colors.push(col.r, col.g, col.b);
+    uv.push(u, v);
+    skin.push(names.indexOf(a), names.indexOf(b), 0, 0);
+    weights.push(1 - w, w, 0, 0);
   }
-  // The two seam vertices have different UVs but share a shading normal.
-  for (let i = 0; i < seams.length; i += 2) {
-    const a = seams[i],
-      b = seams[i + 1];
-    const x = normal.getX(a) + normal.getX(b),
-      y = normal.getY(a) + normal.getY(b),
-      z = normal.getZ(a) + normal.getZ(b);
-    const length = Math.hypot(x, y, z) || 1;
-    normal.setXYZ(a, x / length, y / length, z / length);
-    normal.setXYZ(b, x / length, y / length, z / length);
+  function loft(rows: Row[], tint: Tint, bind: Binding, n = 12, steps = 3) {
+    const first = positions.length / 3;
+    const count = steps * (rows.length - 1);
+    // Measure distance along the centre line. Continuous cylindrical UVs
+    // prevent the snout, throat and inner legs stretching on a frontal view.
+    const trunk = tint === 'hide';
+    const longLimb = tint === 'limb' && rows.length >= 8;
+    const face = tint === 'skull' || tint === 'mandible';
+    let wraps = 0;
+    if (style && (trunk || longLimb || face)) {
+      const radius = Math.max(...rows.map((row) => row[3]));
+      wraps = Math.max(1, Math.round(5.4 * radius * style.frequency));
+    } else if (trunk) wraps = 4;
+    else if (face) wraps = tint === 'skull' ? 2 : 1;
+    else if (longLimb) wraps = rows.length > 8 ? 2 : 1;
+    const scale = style
+      ? style.frequency * (face ? 1.34 : 1)
+      : trunk
+        ? 1.38
+        : longLimb
+          ? 1.64
+          : face
+            ? 1.55
+            : 2.07;
+    const stride = n + Number(wraps > 0);
+    let distance = 0,
+      prevX = rows[0][0],
+      prevY = rows[0][1];
+
+    for (let i = 0; i <= count; i++) {
+      const k = Math.min(rows.length - 2, Math.floor(i / steps)),
+        t = i / steps - k;
+      const value = (key: number) => {
+        const a = rows[Math.max(0, k - 1)][key] ?? 0,
+          b = rows[k][key] ?? 0,
+          c = rows[k + 1][key] ?? 0,
+          d = rows[Math.min(k + 2, rows.length - 1)][key] ?? 0;
+        return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+      };
+      const x = value(0),
+        y = value(1),
+        d = Math.max(0.0005, value(2)),
+        w = Math.max(0.0005, value(3)),
+        z = value(4),
+        angle = (value(5) * PI) / 180;
+      const joint = typeof bind === 'function' ? bind(x, i / steps) : bind;
+      distance += Math.hypot(x - prevX, y - prevY);
+      prevX = x;
+      prevY = y;
+      if (wraps) seams.push(positions.length / 3, positions.length / 3 + n);
+      for (let j = 0; j < stride; j++) {
+        const a = (2 * j * PI) / n + (wraps ? PI : 0),
+          up = cos(a),
+          side = sin(a);
+        const neck = band((x - 1.34) / 0.34);
+        const ribs = band((x - 0.54) / 0.42);
+        const flank = sin(6 * a + 1.2 * sin(5 * x) + 38 * x);
+        // Narrow skin pleats cross the underside of the neck, widening over the ribs.
+        const pleat = sin(53 * x - 3.6 * up + sin(7 * up + 8 * x));
+        const fold = style
+          ? trunk
+            ? w * 0.015 * sin(34 * x * style.frequency + 4 * up + sin(7 * up + 5 * y))
+            : 0
+          : trunk
+            ? neck * (0.009 * pleat - 0.009 * pleat ** 6) + 0.009 * ribs * flank
+            : 0;
+        const lat = face ? Math.sign(up) * abs(up) ** 0.71 : up;
+        const px = x - d * lat * sin(angle),
+          py = y + d * lat * cos(angle);
+        // Flatten the lips and keep a tall, shallow-sided maxilla.
+        const lateral = face ? Math.sign(side) * abs(side) ** 0.48 : side;
+        const contour = tint === 'skull' ? (style?.cheek ?? cheek)(px, py) : 0;
+        const muscle =
+          style && longLimb
+            ? 0.052 * cos(3 * a + 2 * y * style.frequency)
+            : longLimb
+              ? 0.065 * cos(3 * a + 0.8 * y) * band((y - 1.8) / 0.42) +
+                0.081 * cos(3 * a + 2 * y) * band((y - 0.88) / 0.27)
+              : 0;
+        const pz = z + lateral * (w * (1 + muscle) + fold + contour);
+
+        const col = (style?.paint ?? paint)(tint, px, py, pz, up);
+        if (trunk) col.multiplyScalar(1 + fold * (style ? 4 / w : 8));
+        const textured = typeof tint !== 'number';
+        const u = wraps ? distance + 0.012 * sin(4 * a + 10 * distance) : px + 0.44 * pz;
+        const v = wraps
+          ? (wraps * j) / n + 0.046 * sin(3 * a + 6 * distance)
+          : scale * (py + 0.28 * pz);
+        vertex(px, py, pz, textured ? u * scale : 0, textured ? v : 0, col, joint);
+        if (i > 0 && j < n) {
+          const q = first + i * stride + j,
+            r = first + i * stride + ((j + 1) % stride);
+          indices.push(q - stride, r - stride, q, r - stride, r, q);
+        }
+      }
+    }
+    const end = first + count * stride;
+    for (let i = 1; i < n - 1; i++)
+      indices.push(first, first + i + 1, first + i, end, end + i, end + i + 1);
   }
-  return { geometry, ...rig };
+  function oval(
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    color: Tint,
+    bind: string,
+    angle = 0,
+    n = 12,
+  ) {
+    const r = (angle * PI) / 180;
+    const rings: Row[] = [];
+    for (let i = 0; i <= 8; i++) {
+      const a = (PI * i) / 8;
+      rings.push([
+        x - w * cos(a) * cos(r),
+        y - w * cos(a) * sin(r),
+        h * sin(a),
+        d * sin(a),
+        z,
+        angle,
+      ]);
+    }
+    loft(rings, color, bind, n, 1);
+  }
+  function finish() {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
+    geometry.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+    geometry.setAttribute('skinIndex', new Uint16BufferAttribute(skin, 4));
+    geometry.setAttribute('skinWeight', new Float32BufferAttribute(weights, 4));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    const normal = geometry.getAttribute('normal');
+    // Soften the shoulder and hip insertions with the underlying ribcage
+    // normal. Keep the sharply defined muscle bellies and mobile joints.
+    if (!style)
+      for (let i = 0; i < normal.count; i++) {
+        const joint = names[skin[i * 4]];
+        const x = positions[i * 3],
+          y = positions[i * 3 + 1],
+          z = positions[i * 3 + 2];
+        const thigh = joint === 'hips' && names[skin[i * 4 + 1]].startsWith('thigh');
+        const shoulder = joint.startsWith('arm');
+        if (!thigh && !shoulder) continue;
+        const fade = thigh ? smooth((y - 1.82) / 0.5) : smooth((y - 1.77) / 0.36);
+        const dx = thigh ? (x - 0.1) * 0.31 : (x - 0.7) * 1.05,
+          dy = (y - 1.99) * 1.15;
+        const nx = normal.getX(i) * (1 - fade) + dx * fade;
+        const ny = normal.getY(i) * (1 - fade) + dy * fade;
+        const nz = normal.getZ(i) * (1 - fade) + z * 1.74 * fade;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        normal.setXYZ(i, nx / len, ny / len, nz / len);
+      }
+    // The two seam vertices have different UVs but share a shading normal.
+    for (let i = 0; i < seams.length; i += 2) {
+      const a = seams[i],
+        b = seams[i + 1];
+      const x = normal.getX(a) + normal.getX(b),
+        y = normal.getY(a) + normal.getY(b),
+        z = normal.getZ(a) + normal.getZ(b);
+      const length = Math.hypot(x, y, z) || 1;
+      normal.setXYZ(a, x / length, y / length, z / length);
+      normal.setXYZ(b, x / length, y / length, z / length);
+    }
+    return { geometry, ...rig };
+  }
+  return { loft, oval, finish };
 }

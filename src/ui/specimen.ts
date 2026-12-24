@@ -1,3 +1,8 @@
+import { dinosaur } from '../v6/species';
+import { profiles } from '../v6/profiles';
+import { Motion } from '../v6/motion';
+import { activity, poseSpecies } from '../v6/locomotion';
+import { portrait } from '../v6/portrait';
 import { SkinRaster } from './skinRaster';
 import { Euler, Matrix4 } from 'three';
 import type { FaunaRecord, FaunaSpeciesConfig } from '../data/types';
@@ -66,7 +71,25 @@ function model(spec: FaunaSpeciesConfig) {
   };
 }
 
-// A small, orthographic software renderer for the actual five-part rigs. No
+// Use the forest skin and skeleton for dinosaurs, including on software-only devices.
+function detailed(spec: FaunaSpeciesConfig, canvas: HTMLCanvasElement) {
+  const mesh = dinosaur(spec);
+  mesh.geometry.computeBoundingBox();
+  const box = mesh.geometry.boundingBox!;
+  const size = (profiles[spec.id]?.hip[1] ?? 2.08) / 2.08;
+  const draw = portrait(canvas, mesh, size, Math.max(0.71, 1.4 / size));
+  return {
+    mesh,
+    draw,
+    motion: new Motion(),
+    center: (box.min.x + box.max.x) * 0.5,
+    length: box.max.x - box.min.x,
+    height: box.max.y,
+    spec,
+  };
+}
+
+// A small, orthographic software renderer for the selected animal. No
 // WebGL context, readbacks, network loading or separately drawn animal sprites.
 export class Specimen {
   private readonly ctx: CanvasRenderingContext2D;
@@ -79,7 +102,7 @@ export class Specimen {
   private scan = 0;
   private targetYaw = 0.24;
   private readonly habitat = new Habitat(width, height);
-  private current?: ReturnType<typeof model>;
+  private current?: ReturnType<typeof model> | ReturnType<typeof detailed>;
   private time = 0;
   private phase = 0;
   private dip = 0;
@@ -138,9 +161,11 @@ export class Specimen {
     this.yaw = damp(this.yaw, this.targetYaw, dt, this.prevX === null ? 18 : 38);
     this.dirty = Math.abs(this.yaw - this.targetYaw) > 0.0002;
     if (!this.dirty) this.yaw = this.targetYaw = this.targetYaw % tau;
-    if (!this.current || this.current.spec.id !== a.speciesId)
-      this.current = model(study.fauna.speciesList.find((s) => s.id === a.speciesId)!);
-    const { parts, spec, top, bottom, minZ, maxZ, halfWidth } = this.current;
+    if (!this.current || this.current.spec.id !== a.speciesId) {
+      const species = study.fauna.speciesList.find((s) => s.id === a.speciesId)!;
+      this.current = species.isDinosaur ? detailed(species, this.layer) : model(species);
+    }
+    const { spec } = this.current;
     const flight = spec.locomotion === 'flying',
       biped = spec.locomotion === 'biped';
     if (change) {
@@ -168,6 +193,32 @@ export class Specimen {
     const c = this.ctx,
       t = this.time;
     this.habitat.paint(c, study, t);
+    if ('mesh' in this.current) {
+      const detail = this.current;
+      const action = activity(a);
+      if (change) detail.motion = new Motion(action);
+      detail.motion.step(elapsed, action);
+      detail.motion.stride = this.phase;
+      poseSpecies(spec, detail.mesh, detail.motion);
+      const stretch = 1 + 0.28 * (detail.motion.weights.drink + detail.motion.weights.feed);
+      const span = Math.max(
+        detail.length * (0.52 + 0.63 * Math.abs(Math.cos(this.yaw))) * stretch,
+        ((detail.height + 0.11 * detail.length * Math.abs(Math.sin(this.yaw))) * width) /
+          (height * 0.74),
+      );
+      detail.draw({
+        motion: detail.motion,
+        center: [detail.center, (span * 0.35 * height) / width, 0],
+        yaw: this.yaw,
+        span,
+        rough: false,
+        brightness: this.habitat.brightness,
+      });
+      c.drawImage(this.layer, 0, 0, width, height);
+      this.habitat.foreground(c, study, t);
+      return;
+    }
+    const { parts, top, bottom, minZ, maxZ, halfWidth } = this.current;
     const sy = Math.sin(this.yaw),
       cy = Math.cos(this.yaw);
     const extent = Math.abs(cy) * (maxZ - minZ) + Math.abs(sy) * halfWidth * 2;

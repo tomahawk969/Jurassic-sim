@@ -7,7 +7,7 @@
   "isDinosaur": true,
   "eras": ["triassic"],
   "diet": "herbivore",
-  "locomotion": "quadruped",
+  "locomotion": "biped",
   "bodyLengthM": 8.0,
   "bodyHeightM": 3.4,
   "bodyRadiusM": 1.25,

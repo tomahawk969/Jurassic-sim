@@ -49,7 +49,10 @@ try {
       assert(Math.abs(min) < 0.01, species.id + ' foot height ' + min);
     }
     const entry = manifest[species.id];
-    if (entry.enabled) {
+    // Continue checking the three optional legacy exports, even when the
+    // native V6 skins are selected in the factory manifest.
+    const bundled = ['allosaurus', 'stegosaurus', 'brachiosaurus'].includes(species.id);
+    if (entry.enabled || bundled) {
       const data = Uint8Array.from(readFileSync('public/' + entry.path));
       const { scene, animations } = await new GLTFLoader().parseAsync(data.buffer, '');
       const mixer = new AnimationMixer(scene);
@@ -77,7 +80,7 @@ try {
         action.stop();
       }
     }
-    console.log(species.id, entry.enabled ? 'rig + GLB OK' : 'rig OK');
+    console.log(species.id, entry.enabled || bundled ? 'rig + GLB OK' : 'rig OK');
   }
 } finally {
   await server.close();

@@ -1,6 +1,6 @@
 {
   "brachiosaurus": {
-    "enabled": true,
+    "enabled": false,
     "path": "./assets/models/brachiosaurus.glb",
     "realWorldHeightM": 12.0,
     "yOffset": 0,
@@ -34,7 +34,7 @@
     }
   },
   "stegosaurus": {
-    "enabled": true,
+    "enabled": false,
     "path": "./assets/models/stegosaurus.glb",
     "realWorldHeightM": 4.2,
     "yOffset": 0,
@@ -51,7 +51,7 @@
     }
   },
   "allosaurus": {
-    "enabled": true,
+    "enabled": false,
     "path": "./assets/models/allosaurus.glb",
     "realWorldHeightM": 3.4,
     "yOffset": 0,

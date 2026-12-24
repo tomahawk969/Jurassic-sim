@@ -11,7 +11,7 @@ import type { Model } from './portrait';
 
 export { maps };
 
-export function skinned(model: Model, textured = true) {
+export function skinMaterial(textured = true) {
   const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.79 });
   if (textured) {
     const { albedo, normal, size } = maps();
@@ -28,6 +28,10 @@ export function skinned(model: Model, textured = true) {
     material.map = map(albedo);
     material.normalMap = map(normal);
   }
+  return material;
+}
+
+export function skinned(model: Model, textured = true, material = skinMaterial(textured)) {
   const mesh = new SkinnedMesh(model.geometry, material);
   mesh.name = 'Allosaurus';
   mesh.add(model.nodes.hips);

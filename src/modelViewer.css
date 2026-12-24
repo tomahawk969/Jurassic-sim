@@ -1,5 +1,11 @@
 .studio {
-  background: radial-gradient(ellipse at 50% 64%, #737e6d 0%, #4b5d53 36%, #263b36 76%, #1a302d 100%);
+  background: radial-gradient(
+    ellipse at 50% 64%,
+    #737e6d 0%,
+    #4b5d53 36%,
+    #263b36 76%,
+    #1a302d 100%
+  );
   color: #fffbed;
 }
 .studio canvas {
@@ -130,5 +136,37 @@
   }
   .studio section {
     bottom: 8px;
+  }
+}
+.studio #face[aria-pressed='true'] {
+  color: #1b3227;
+  background: #deedb9;
+}
+@media (max-width: 840px) {
+  .studio nav button,
+  .studio nav select {
+    padding: 7px 10px;
+  }
+  .studio nav {
+    gap: 4px;
+  }
+}
+@media (max-width: 700px) {
+  .studio nav {
+    max-width: min(96%, 340px);
+  }
+}
+@media (max-height: 520px) and (min-width: 540px) {
+  .studio nav {
+    max-width: 98%;
+  }
+  .studio nav button,
+  .studio nav select {
+    padding: 6px 7px;
+    font-size: 13px;
+  }
+  .studio #prev,
+  .studio #next {
+    width: 32px;
   }
 }

@@ -7,7 +7,7 @@ const turn = Math.PI * 2;
 const { sin, cos, atan2, acos, hypot } = Math;
 export const sides = [-1, 1] as const;
 
-export function skeleton() {
+export function boneTree() {
   const nodes: Record<string, Bone> = {};
   const joint = (name: string, parent: string, x: number, y: number, z = 0) => {
     const b = (nodes[name] = new Bone());
@@ -19,6 +19,11 @@ export function skeleton() {
     }
     b.updateWorldMatrix(true, false);
   };
+  return { nodes, joint, finish: () => ({ nodes, rig: new Skeleton(Object.values(nodes)) }) };
+}
+
+export function skeleton() {
+  const { joint, finish } = boneTree();
   joint('hips', '', 0, 2.08);
   joint('chest', 'hips', 0.32, 2.03);
   joint('neck', 'chest', 1.04, 1.97);
@@ -42,7 +47,7 @@ export function skeleton() {
     joint('ankle' + s, 'shin' + s, -0.28, 0.53, s * 0.35);
     joint('foot' + s, 'ankle' + s, -0.1, 0.105, s * 0.35);
   }
-  return { nodes, rig: new Skeleton(Object.values(nodes)) };
+  return finish();
 }
 export type Rig = ReturnType<typeof skeleton>;
 export type Ground = (x: number, z: number) => number;
@@ -87,7 +92,7 @@ export class Motion {
       this.weights[key] = damp(this.weights[key], Number(action === key), dt, 4.2);
     this.stride = (this.stride + dt * (this.weights.walk * 0.79 + this.weights.run * 1.59)) % 1;
   }
-  pose({ nodes: b, rig }: Rig, ground: Ground = flat) {
+  pose({ nodes: b, rig }: Rig, ground: Ground = flat, strideLength?: number) {
     const { walk, run, watch, feed, drink, sleep } = this.weights;
     const t = this.time,
       v = walk + run,
@@ -149,7 +154,10 @@ export class Motion {
     }
     const blinkTime = (((t + 0.22) % 3.45) - 1.725) / 0.067;
     const blink = Math.exp(-blinkTime * blinkTime);
-    const duty = 0.62 - 0.12 * run;
+    // The simulation advances phase by metres travelled. The isolated
+    // study and exported clips retain their individually authored strides.
+    const travel = strideLength === undefined ? 2.45 * walk + 2.96 * run : strideLength * v;
+    const duty = strideLength === undefined ? 0.62 - 0.12 * run : 0.59 - 0.09 * run;
     for (const [i, s] of sides.entries()) {
       b['eye' + s].scale.y = Math.max(0.012, (1 - blink) * (1 - sleep));
       b['iris' + s].rotation.y = s * (0.22 * sin(2 * t) + 0.2 * watch * sin(t * 3));
@@ -166,7 +174,7 @@ export class Motion {
       const step = clearance(f, duty) * v;
       const x =
         -0.1 +
-        (2.45 * walk + 2.96 * run) * reach(f, duty) +
+        travel * reach(f, duty) +
         0.14 * sleep +
         0.11 * s * (1 - v - sleep);
       const z = s * 0.35;

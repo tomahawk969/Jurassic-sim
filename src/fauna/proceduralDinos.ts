@@ -6,10 +6,10 @@ import type { FaunaSpeciesConfig } from '../data/types';
  * for a single fauna species. Feet rest at local `y = 0` and head faces `+Z`.
  *
  * Joint conventions:
- * - Quadrupeds (`brachiosaurus`, `diplodocus`, `stegosaurus`, `plateosaurus`,
+ * - Quadrupeds (`brachiosaurus`, `diplodocus`, `stegosaurus`,
  *   `postosuchus`, `triceratops`, `edmontosaurus`, `ankylosaurus`, `parasaurolophus`):
  *   `limbsA` = front leg pair, `limbsB` = rear leg pair.
- * - Bipeds (`allosaurus`, `compsognathus`, `coelophysis`, `herrerasaurus`, `tyrannosaurus`):
+ * - Bipeds (`plateosaurus`, `allosaurus`, `compsognathus`, `coelophysis`, `herrerasaurus`, `tyrannosaurus`):
  *   `limbsA` = left leg, `limbsB` = right leg.
  * - Flyers (`pterosaur`):
  *   `limbsA` = left wing, `limbsB` = right wing.
@@ -1241,10 +1241,10 @@ function buildPlateosaurus(pal: Palette): ProceduralRigParts {
   // Barrel prosauropod torso, slightly arched over hips (~8.0m total length, ~3.4m tall).
   body.addLoftTube(
     [
-      { x: 0, y: 1.48, z: -1.75, rx: 0.56, ry: 0.58 },
-      { x: 0, y: 1.72, z: -0.65, rx: 0.82, ry: 0.88 },
-      { x: 0, y: 1.82, z: 0.55, rx: 0.84, ry: 0.9 },
-      { x: 0, y: 1.7, z: 1.65, rx: 0.58, ry: 0.62 },
+      { x: 0, y: 1.83, z: -1.12, rx: 0.38, ry: 0.43 },
+      { x: 0, y: 1.87, z: -0.25, rx: 0.54, ry: 0.67 },
+      { x: 0, y: 1.82, z: 0.55, rx: 0.57, ry: 0.71 },
+      { x: 0, y: 1.92, z: 1.52, rx: 0.39, ry: 0.49 },
     ],
     6,
     pal.primary,
@@ -1252,62 +1252,47 @@ function buildPlateosaurus(pal: Palette): ProceduralRigParts {
   );
 
   // Sweeping prosauropod neck + small narrow triangular skull.
-  const neckPivot: [number, number, number] = [0, 1.72, 1.5];
+  const neckPivot: [number, number, number] = [0, 1.92, 1.47];
   neckHead.addLoftTube(
     [
       { x: 0, y: 0.0, z: -0.1, rx: 0.44, ry: 0.46 },
-      { x: 0, y: 0.52, z: 0.85, rx: 0.34, ry: 0.36 },
-      { x: 0, y: 1.12, z: 1.78, rx: 0.27, ry: 0.29 },
-      { x: 0, y: 1.46, z: 2.38, rx: 0.24, ry: 0.24, colorTop: pal.accent },
-      { x: 0, y: 1.38, z: 2.95, rx: 0.14, ry: 0.13, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.47, z: 0.56, rx: 0.34, ry: 0.36 },
+      { x: 0, y: 1.07, z: 1.12, rx: 0.27, ry: 0.29 },
+      { x: 0, y: 1.21, z: 1.68, rx: 0.15, ry: 0.17, colorTop: pal.accent },
+      { x: 0, y: 1.1, z: 2.09, rx: 0.14, ry: 0.13, colorTop: pal.darkPrimary },
     ],
     5,
     pal.primary,
     pal.secondary,
   );
-  neckHead.addEyePair(0.2, 1.52, 2.52, 0.055);
+  neckHead.addEyePair(0.14, 1.25, 1.72, 0.029);
 
   // Long heavy tapering tail.
-  const tailPivot: [number, number, number] = [0, 1.5, -1.65];
+  const tailPivot: [number, number, number] = [0, 1.83, -1.03];
   tail.addLoftTube(
     [
       { x: 0, y: 0.0, z: 0.15, rx: 0.48, ry: 0.5 },
-      { x: 0, y: -0.14, z: -1.35, rx: 0.34, ry: 0.35 },
-      { x: 0, y: -0.32, z: -2.95, rx: 0.2, ry: 0.21 },
-      { x: 0, y: -0.46, z: -4.2, rx: 0.08, ry: 0.08, colorTop: pal.accent },
+      { x: 0, y: -0.10, z: -0.95, rx: 0.34, ry: 0.35 },
+      { x: 0, y: -0.26, z: -1.86, rx: 0.2, ry: 0.21 },
+      { x: 0, y: -0.38, z: -3.04, rx: 0.02, ry: 0.02, colorTop: pal.accent },
     ],
     5,
     pal.primary,
     pal.secondary,
   );
 
-  // Shorter sturdy forelegs with clawed thumbs.
-  const frontPivot: [number, number, number] = [0, 1.32, 1.18];
-  for (const side of [-1, 1] as const) {
-    const lx = side * 0.58;
-    limbsA.addLeg(
+  // Keep the grasping forelimbs above the ground at both detail levels.
+  addTheropodArms(body, pal, 0.4, 1.82, 1.39, 1.2, 5);
+  for (const leg of [limbsA, limbsB]) {
+    leg.addLeg(
       [
-        { x: lx, y: 0.12, z: 0, rx: 0.28, ry: 0.3 },
-        { x: lx, y: -0.68, z: 0.06, rx: 0.22, ry: 0.22 },
-        { x: lx, y: -1.32, z: 0.1, rx: 0.26, ry: 0.24, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+        { x: 0, y: 0.1, z: 0, rx: 0.34, ry: 0.39 },
+        { x: 0, y: -0.76, z: 0.41, rx: 0.22, ry: 0.25 },
+        { x: 0, y: -1.39, z: -0.22, rx: 0.1, ry: 0.13 },
+        { x: 0, y: -1.78, z: 0, rx: 0.1, ry: 0.12 },
+        { x: 0, y: -1.87, z: 0.39, rx: 0.18, ry: 0.08 },
       ],
-      5,
-      pal.primary,
-      pal.darkPrimary,
-    );
-  }
-
-  // Strong longer hind legs.
-  const rearPivot: [number, number, number] = [0, 1.62, -0.78];
-  for (const side of [-1, 1] as const) {
-    const lx = side * 0.64;
-    limbsB.addLeg(
-      [
-        { x: lx, y: 0.14, z: 0, rx: 0.36, ry: 0.4 },
-        { x: lx, y: -0.72, z: -0.12, rx: 0.26, ry: 0.28 },
-        { x: lx, y: -1.62, z: 0.08, rx: 0.3, ry: 0.26, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
-      ],
-      5,
+      8,
       pal.primary,
       pal.darkPrimary,
     );
@@ -1319,7 +1304,7 @@ function buildPlateosaurus(pal: Palette): ProceduralRigParts {
     tail: tail.build(),
     limbsA: limbsA.build(),
     limbsB: limbsB.build(),
-    pivots: { neckHead: neckPivot, tail: tailPivot, limbsA: frontPivot, limbsB: rearPivot },
+    pivots: { neckHead: neckPivot, tail: tailPivot, limbsA: [-0.387, 1.87, 0], limbsB: [0.387, 1.87, 0] },
   };
 }
 
