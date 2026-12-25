@@ -50,10 +50,15 @@ import {
   LoadingOverlayController,
   WelcomeCardController,
 } from './ui/welcome';
+import { HorizonSkirt } from './world/horizonSkirt';
+import { WorldLandmarks } from './world/landmarks';
 import { SeasonSystem } from './world/season';
 import { SkySystem, type SkyAtmosphereOutput } from './world/sky';
+import { SkyEnvironment } from './world/skyEnvironment';
 import { TerrainSystem } from './world/terrain';
 import { WaterSystem } from './world/water';
+import { HeadwaterWaterfall } from './world/waterfall';
+import { LivingWaterfront } from './world/waterfront';
 import { WeatherSystem } from './world/weather';
 
 const DEFAULT_SEED = 'jurassic-valley-001';
@@ -71,6 +76,10 @@ interface WorldLayer {
 
 interface WorldBundle {
   terrain: TerrainSystem;
+  horizonSkirt: HorizonSkirt;
+  landmarks: WorldLandmarks;
+  waterfall: HeadwaterWaterfall;
+  waterfront: LivingWaterfront;
   seasonSystem: SeasonSystem;
   seasonState: SeasonState;
   forestFloor: ForestFloor;
@@ -112,6 +121,10 @@ function createWorld(
   const seasonState: SeasonState = seasonSystem.update(simTime);
   terrain.setWaterLevelOffset(seasonState.waterLevelOffset);
 
+  const horizonSkirt = new HorizonSkirt(terrain, era, seed);
+  const landmarks = new WorldLandmarks(terrain, era, seed, quality);
+  const waterfall = new HeadwaterWaterfall(terrain, era, seed, quality);
+  const waterfront = new LivingWaterfront(terrain, era, seed, quality);
   const forestFloor = new ForestFloor(terrain, era, quality.level);
   const traces = new AnimalTraces();
   const canopy = new CanopyAir(seed, era.atmosphere.humidity);
@@ -144,9 +157,28 @@ function createWorld(
       dispose: () => terrain.dispose(),
     },
     {
+      object: horizonSkirt.mesh,
+      dispose: () => horizonSkirt.dispose(),
+    },
+    {
+      object: landmarks.group,
+      applyQuality: (q) => landmarks.applyQuality(q),
+      dispose: () => landmarks.dispose(),
+    },
+    {
       object: water.mesh,
       applyQuality: (q) => water.applyQuality(q),
       dispose: () => water.dispose(),
+    },
+    {
+      object: waterfall.group,
+      applyQuality: (q) => waterfall.applyQuality(q),
+      dispose: () => waterfall.dispose(),
+    },
+    {
+      object: waterfront.group,
+      applyQuality: (q) => waterfront.applyQuality(q),
+      dispose: () => waterfront.dispose(),
     },
     {
       object: sky.group,
@@ -190,6 +222,10 @@ function createWorld(
 
   return {
     terrain,
+    horizonSkirt,
+    landmarks,
+    waterfall,
+    waterfront,
     seasonSystem,
     seasonState,
     forestFloor,
@@ -554,6 +590,9 @@ async function bootstrap(): Promise<void> {
   );
   let {
     terrain,
+    landmarks,
+    waterfall,
+    waterfront,
     seasonSystem,
     seasonState,
     forestFloor,
@@ -681,6 +720,12 @@ async function bootstrap(): Promise<void> {
   const initialSize = rendererManager.getSize();
   cameraManager.resize(initialSize.width, initialSize.height);
 
+  const skyEnvironment = new SkyEnvironment(
+    rendererManager.renderer,
+    scene,
+    qualityManager.getLevel(),
+  );
+
   let lastAtmosphere: SkyAtmosphereOutput = sky.update(
     clock.getSimTime(),
     clock.getDayProgress(),
@@ -689,6 +734,28 @@ async function bootstrap(): Promise<void> {
     cameraManager.camera.position,
     disasterManager.getAtmosphereEffects(),
   );
+  skyEnvironment.update(
+    lastAtmosphere,
+    sky.sunDirection,
+    terrain.getSoilPalette().valleyDry,
+    performance.now(),
+    rendererManager.isContextLost(),
+  );
+  landmarks.update(
+    clock.getSimTime(),
+    weatherState,
+    lastAtmosphere,
+    sky.sunDirection,
+    0,
+  );
+  waterfall.update(
+    clock.getSimTime(),
+    weatherState,
+    lastAtmosphere,
+    sky.sunDirection,
+    seasonState.waterLevelOffset,
+  );
+  waterfront.update(clock.getSimTime(), weatherState, lastAtmosphere);
   fogColor.copy(lastAtmosphere.fogColor);
   sceneFog.color.copy(lastAtmosphere.fogColor);
   sceneFog.density = lastAtmosphere.fogDensity;
@@ -941,6 +1008,9 @@ async function bootstrap(): Promise<void> {
     );
     ({
       terrain,
+      landmarks,
+      waterfall,
+      waterfront,
       seasonSystem,
       seasonState,
       forestFloor,
@@ -1023,6 +1093,29 @@ async function bootstrap(): Promise<void> {
       weatherState,
       seasonState.waterLevelOffset,
     );
+    skyEnvironment.forceRefresh();
+    skyEnvironment.update(
+      lastAtmosphere,
+      sky.sunDirection,
+      terrain.getSoilPalette().valleyDry,
+      performance.now(),
+      rendererManager.isContextLost(),
+    );
+    landmarks.update(
+      simTime,
+      weatherState,
+      lastAtmosphere,
+      sky.sunDirection,
+      disasterManager.getStats().volcanoIntensity,
+    );
+    waterfall.update(
+      simTime,
+      weatherState,
+      lastAtmosphere,
+      sky.sunDirection,
+      seasonState.waterLevelOffset,
+    );
+    waterfront.update(simTime, weatherState, lastAtmosphere);
     floraAtmosphereScratch.sunDirection = sky.sunDirection;
     floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
     floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
@@ -1203,12 +1296,25 @@ async function bootstrap(): Promise<void> {
         cameraManager.camera.position.z - lake.center.y,
         cameraManager.camera.position.x - lake.center.x,
       );
-      const dist = lake.radius + 22;
+      const dist = lake.radius + 5.5;
       const lx = lake.center.x + Math.cos(angle) * dist;
       const lz = lake.center.y + Math.sin(angle) * dist;
-      const ly = Math.max(terrain.getHeightAt(lx, lz) + 7.5, waterLevel + 8.5);
+      const ly = Math.max(terrain.getHeightAt(lx, lz) + 4.8, waterLevel + 5.5);
       presetPosScratch.set(lx, ly, lz);
-      presetLookScratch.set(lake.center.x, waterLevel + 1.5, lake.center.y);
+      presetLookScratch.set(
+        lake.center.x + Math.cos(angle) * (lake.radius * 0.45),
+        waterLevel + 0.4,
+        lake.center.y + Math.sin(angle) * (lake.radius * 0.45),
+      );
+      cameraManager.flyToPose(presetPosScratch, presetLookScratch);
+      pushHudTelemetry();
+      return;
+    }
+
+    if (preset === 'waterfall') {
+      const pose = waterfall.getViewPose();
+      presetPosScratch.copy(pose.position);
+      presetLookScratch.copy(pose.lookAt);
       cameraManager.flyToPose(presetPosScratch, presetLookScratch);
       pushHudTelemetry();
       return;
@@ -1540,6 +1646,28 @@ async function bootstrap(): Promise<void> {
         weatherState,
         seasonState.waterLevelOffset,
       );
+      skyEnvironment.update(
+        lastAtmosphere,
+        sky.sunDirection,
+        terrain.getSoilPalette().valleyDry,
+        performance.now(),
+        rendererManager.isContextLost(),
+      );
+      landmarks.update(
+        simTime,
+        weatherState,
+        lastAtmosphere,
+        sky.sunDirection,
+        disasterManager.getStats().volcanoIntensity,
+      );
+      waterfall.update(
+        simTime,
+        weatherState,
+        lastAtmosphere,
+        sky.sunDirection,
+        seasonState.waterLevelOffset,
+      );
+      waterfront.update(simTime, weatherState, lastAtmosphere);
       floraAtmosphereScratch.sunDirection = sky.sunDirection;
       floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
       floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
@@ -1734,6 +1862,7 @@ async function bootstrap(): Promise<void> {
     hud.showToast(i18n.t('toast.contextLost'));
   });
   const unsubscribeContextRestored = rendererManager.onContextRestored(() => {
+    skyEnvironment.handleContextRestored();
     const lowered = adaptiveQuality.registerContextLoss(
       performance.now() / 1000,
       qualityManager.getLevel(),
@@ -1748,6 +1877,7 @@ async function bootstrap(): Promise<void> {
 
   const unsubscribeQuality = qualityManager.onChange((nextQuality) => {
     rendererManager.applyQuality(nextQuality);
+    skyEnvironment.applyQuality(nextQuality.level);
     for (let i = 0; i < world.layers.length; i += 1) {
       world.layers[i].applyQuality?.(nextQuality);
     }
@@ -1908,6 +2038,7 @@ async function bootstrap(): Promise<void> {
     cameraManager.setFollowTargetProvider(null);
     cameraManager.dispose();
     input.dispose();
+    skyEnvironment.dispose();
     disposeWorld(scene, world);
     rendererManager.dispose();
   });

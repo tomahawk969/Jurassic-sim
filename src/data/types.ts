@@ -105,7 +105,7 @@ export type CameraMode = 'drone' | 'firstPerson' | 'follow';
 /**
  * Curated cinematic camera vantage point identifiers.
  */
-export type CameraPresetId = 'overview' | 'lake' | 'volcano' | 'herd';
+export type CameraPresetId = 'overview' | 'lake' | 'waterfall' | 'volcano' | 'herd';
 
 /**
  * Coarse terrain biome zone classification for a world coordinate.

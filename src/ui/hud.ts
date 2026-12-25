@@ -84,7 +84,7 @@ export interface HudCallbacks {
 const QUALITY_LEVELS: readonly QualityLevel[] = ['low', 'medium', 'high'];
 const TIME_SCALES: readonly TimeScale[] = [1, 10, 100];
 const CAMERA_MODES: readonly CameraMode[] = ['drone', 'firstPerson', 'follow'];
-const CAMERA_PRESETS: readonly CameraPresetId[] = ['overview', 'lake', 'volcano', 'herd'];
+const CAMERA_PRESETS: readonly CameraPresetId[] = ['overview', 'lake', 'waterfall', 'volcano', 'herd'];
 const WEATHER_MODES: readonly WeatherMode[] = [
   'auto',
   'clear',

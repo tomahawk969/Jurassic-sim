@@ -1,0 +1,1033 @@
+import * as THREE from 'three';
+import { SeededRandom } from '../core/seededRandom';
+import type {
+  EraConfig,
+  QualityLevel,
+  QualityPresetConfig,
+  WeatherState,
+} from '../data/types';
+import type { SkyAtmosphereOutput } from './sky';
+import { TerrainSystem, WORLD_HALF_SIZE } from './terrain';
+
+interface OutcropPlacement {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  shade: number;
+  warmth: number;
+}
+
+interface BasaltPlacement {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  height: number;
+  rotY: number;
+  tiltX: number;
+  tiltZ: number;
+  shade: number;
+}
+
+interface SteamVentSite {
+  x: number;
+  y: number;
+  z: number;
+  riseHeight: number;
+  baseRadius: number;
+  maxRadius: number;
+  intensity: number;
+}
+
+interface SteamWispRecord {
+  ventIndex: number;
+  phaseOffset: number;
+  cycleDuration: number;
+  swirlRadius: number;
+  swirlPhase: number;
+  driftMul: number;
+}
+
+const OUTCROP_BUDGET: Record<QualityLevel, number> = {
+  low: 48,
+  medium: 90,
+  high: 140,
+};
+
+const BASALT_BUDGET: Record<QualityLevel, number> = {
+  low: 56,
+  medium: 118,
+  high: 186,
+};
+
+const STEAM_BUDGET: Record<QualityLevel, number> = {
+  low: 20,
+  medium: 36,
+  high: 56,
+};
+
+const MAX_STEAM_WISPS = 56;
+
+/**
+ * Geological landmarks and volcanic geothermal features:
+ * - Stratified hero rock outcrops on steep slopes, valley ridges, and riverbanks
+ * - Hexagonal columnar basalt clusters flanking the volcano cone
+ * - Smoldering caldera magma fissure glow (blooms subtly at dusk/night)
+ * - Mineral-rimmed turquoise hot spring pool near the volcano base
+ * - Wind-drifted geothermal fumarole and hot-spring steam wisps
+ */
+export class WorldLandmarks {
+  readonly group = new THREE.Group();
+
+  private readonly outcropGeometry: THREE.BufferGeometry;
+  private readonly outcropMaterial: THREE.MeshStandardMaterial;
+  private readonly outcropMesh: THREE.InstancedMesh;
+  private readonly outcropRecords: OutcropPlacement[] = [];
+
+  private readonly basaltGeometry: THREE.BufferGeometry;
+  private readonly basaltMaterial: THREE.MeshStandardMaterial;
+  private readonly basaltMesh: THREE.InstancedMesh;
+  private readonly basaltRecords: BasaltPlacement[] = [];
+
+  private readonly calderaGeometry: THREE.CircleGeometry;
+  private readonly calderaMaterial: THREE.ShaderMaterial;
+  private readonly calderaMesh: THREE.Mesh;
+
+  private readonly hotSpringAnchor: THREE.Vector3 | null;
+  private readonly hotSpringRimGeometry: THREE.BufferGeometry | null = null;
+  private readonly hotSpringRimMaterial: THREE.MeshStandardMaterial | null = null;
+  private readonly hotSpringPoolGeometry: THREE.CircleGeometry | null = null;
+  private readonly hotSpringPoolMaterial: THREE.ShaderMaterial | null = null;
+
+  private readonly steamGeometry: THREE.IcosahedronGeometry;
+  private readonly steamMaterial: THREE.ShaderMaterial;
+  private readonly steamMesh: THREE.InstancedMesh;
+  private readonly steamAlphaArray: Float32Array;
+  private readonly steamAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly steamVents: SteamVentSite[] = [];
+  private readonly steamWisps: SteamWispRecord[] = [];
+  private activeSteamCount = MAX_STEAM_WISPS;
+
+  private readonly tempPos = new THREE.Vector3();
+  private readonly tempEuler = new THREE.Euler();
+  private readonly tempQuat = new THREE.Quaternion();
+  private readonly tempScale = new THREE.Vector3();
+  private readonly tempMat = new THREE.Matrix4();
+  private readonly tempColor = new THREE.Color();
+
+  constructor(
+    terrain: TerrainSystem,
+    era: EraConfig,
+    seed: string,
+    quality: QualityPresetConfig,
+  ) {
+    this.group.name = 'WorldLandmarks';
+
+    const rng = new SeededRandom(`${seed}::landmarks::${era.id}`);
+    const palette = terrain.getSoilPalette();
+    const volcano = terrain.getVolcanoInfo();
+    const spawn = terrain.getRecommendedSpawnPoint();
+    const lake = terrain.getLakeInfo();
+
+    // 1. Stratified Hero Rock Outcrops
+    this.outcropGeometry = createHeroOutcropGeometry();
+    this.outcropMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.9,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    this.generateOutcropPlacements(rng.fork('outcrops'), terrain, spawn, lake, volcano);
+    this.outcropMesh = new THREE.InstancedMesh(
+      this.outcropGeometry,
+      this.outcropMaterial,
+      Math.max(1, this.outcropRecords.length),
+    );
+    this.outcropMesh.name = 'HeroOutcrops';
+    this.outcropMesh.receiveShadow = true;
+    this.populateOutcrops(palette.rock, palette.hill);
+    this.group.add(this.outcropMesh);
+
+    // 2. Hexagonal Columnar Basalt around volcano flanks
+    this.basaltGeometry = createBasaltColumnGeometry();
+    this.basaltMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.06,
+      flatShading: true,
+    });
+    this.generateBasaltPlacements(rng.fork('basalt'), terrain, volcano);
+    this.basaltMesh = new THREE.InstancedMesh(
+      this.basaltGeometry,
+      this.basaltMaterial,
+      Math.max(1, this.basaltRecords.length),
+    );
+    this.basaltMesh.name = 'ColumnarBasalt';
+    this.basaltMesh.receiveShadow = true;
+    this.populateBasalt(palette.volcano, palette.rock);
+    this.group.add(this.basaltMesh);
+
+    // 3. Caldera Magma Fissure Glow inside volcano crater bottom
+    const calderaRadius = Math.max(4.5, volcano.rimRadius * 0.62);
+    this.calderaGeometry = new THREE.CircleGeometry(calderaRadius, 28);
+    this.calderaGeometry.rotateX(-Math.PI / 2);
+    this.calderaMaterial = createCalderaGlowMaterial(era);
+    this.calderaMesh = new THREE.Mesh(this.calderaGeometry, this.calderaMaterial);
+    this.calderaMesh.name = 'CalderaEmberGlow';
+    this.calderaMesh.position.set(volcano.x, volcano.calderaFloorY + 0.6, volcano.z);
+    this.calderaMesh.castShadow = false;
+    this.calderaMesh.receiveShadow = false;
+    this.group.add(this.calderaMesh);
+
+    // 4. Geothermal Mineral Hot Spring Pool near volcano base
+    this.hotSpringAnchor = this.findHotSpringSite(
+      rng.fork('hotspring'),
+      terrain,
+      volcano,
+      spawn,
+    );
+    if (this.hotSpringAnchor) {
+      const springRadius = 5.6;
+      const rimGeo = createHotSpringRimGeometry(springRadius, rng.fork('rim'));
+      const rimMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.82,
+        metalness: 0.03,
+      });
+      const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+      rimMesh.name = 'HotSpringRim';
+      rimMesh.position.copy(this.hotSpringAnchor);
+      rimMesh.receiveShadow = true;
+      rimMesh.castShadow = false;
+      this.group.add(rimMesh);
+      this.hotSpringRimGeometry = rimGeo;
+      this.hotSpringRimMaterial = rimMat;
+
+      const poolGeo = new THREE.CircleGeometry(springRadius * 0.78, 28);
+      poolGeo.rotateX(-Math.PI / 2);
+      const poolMat = createHotSpringPoolMaterial(era);
+      const poolMesh = new THREE.Mesh(poolGeo, poolMat);
+      poolMesh.name = 'HotSpringPool';
+      poolMesh.position.set(
+        this.hotSpringAnchor.x,
+        this.hotSpringAnchor.y + 0.42,
+        this.hotSpringAnchor.z,
+      );
+      this.group.add(poolMesh);
+      this.hotSpringPoolGeometry = poolGeo;
+      this.hotSpringPoolMaterial = poolMat;
+
+      this.steamVents.push({
+        x: this.hotSpringAnchor.x,
+        y: this.hotSpringAnchor.y + 0.45,
+        z: this.hotSpringAnchor.z,
+        riseHeight: 9.5,
+        baseRadius: 1.5,
+        maxRadius: 4.4,
+        intensity: 0.9,
+      });
+    }
+
+    // 5. Volcano Flank Fumarole Steam Vents
+    this.populateFumaroleVents(rng.fork('fumaroles'), terrain, volcano);
+
+    this.steamGeometry = new THREE.IcosahedronGeometry(1, 1);
+    this.steamAlphaArray = new Float32Array(MAX_STEAM_WISPS);
+    this.steamAlphaAttr = new THREE.InstancedBufferAttribute(this.steamAlphaArray, 1);
+    this.steamAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.steamGeometry.setAttribute('aAlpha', this.steamAlphaAttr);
+    this.steamMaterial = createGeothermalSteamMaterial(era);
+    this.steamMesh = new THREE.InstancedMesh(
+      this.steamGeometry,
+      this.steamMaterial,
+      MAX_STEAM_WISPS,
+    );
+    this.steamMesh.name = 'GeothermalSteam';
+    this.steamMesh.frustumCulled = false;
+    this.steamMesh.castShadow = false;
+    this.steamMesh.receiveShadow = false;
+    this.steamMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.buildSteamWisps(rng.fork('steam-wisps'));
+    this.group.add(this.steamMesh);
+
+    this.applyQuality(quality);
+  }
+
+  getHotSpringPosition(): THREE.Vector3 | null {
+    return this.hotSpringAnchor ? this.hotSpringAnchor.clone() : null;
+  }
+
+  getOutcropCount(): number {
+    return this.outcropMesh.count;
+  }
+
+  getBasaltCount(): number {
+    return this.basaltMesh.count;
+  }
+
+  applyQuality(quality: QualityPresetConfig): void {
+    const level = quality.level;
+    this.outcropMesh.count = Math.min(this.outcropRecords.length, OUTCROP_BUDGET[level]);
+    this.outcropMesh.castShadow = level !== 'low';
+    this.outcropMesh.visible = this.outcropMesh.count > 0;
+
+    this.basaltMesh.count = Math.min(this.basaltRecords.length, BASALT_BUDGET[level]);
+    this.basaltMesh.castShadow = level === 'high';
+    this.basaltMesh.visible = this.basaltMesh.count > 0;
+
+    this.activeSteamCount =
+      this.steamVents.length > 0 ? Math.min(MAX_STEAM_WISPS, STEAM_BUDGET[level]) : 0;
+    this.steamMesh.count = this.activeSteamCount;
+    this.steamMesh.visible = this.activeSteamCount > 0;
+  }
+
+  update(
+    simTimeSeconds: number,
+    weather: WeatherState,
+    atmosphere: SkyAtmosphereOutput,
+    sunDirection: THREE.Vector3,
+    volcanoIntensity = 0,
+  ): void {
+    const nightWeight = smoothstep(0.14, -0.1, atmosphere.sunElevation);
+
+    // Update caldera magma fissure glow
+    const cu = this.calderaMaterial.uniforms;
+    cu.uTime.value = simTimeSeconds;
+    cu.uGlowStrength.value = 0.42 + nightWeight * 0.95 + volcanoIntensity * 1.45;
+    (cu.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
+    cu.uFogDensity.value = atmosphere.fogDensity;
+
+    // Update hot spring pool shader
+    if (this.hotSpringPoolMaterial) {
+      const pu = this.hotSpringPoolMaterial.uniforms;
+      pu.uTime.value = simTimeSeconds;
+      (pu.uSkyColor.value as THREE.Color).copy(atmosphere.skyHorizonColor);
+      (pu.uSunColor.value as THREE.Color).copy(atmosphere.sunColor);
+      (pu.uSunDir.value as THREE.Vector3).copy(sunDirection);
+      pu.uSunIntensity.value = atmosphere.sunIntensity;
+      pu.uNightWeight.value = nightWeight;
+      (pu.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
+      pu.uFogDensity.value = atmosphere.fogDensity;
+    }
+
+    // Update geothermal steam wisps
+    if (this.activeSteamCount > 0 && this.steamVents.length > 0) {
+      const windSpeed = 0.65 + weather.windStrength * 1.45;
+      const windX = weather.windDirectionX * windSpeed;
+      const windZ = weather.windDirectionZ * windSpeed;
+
+      for (let i = 0; i < this.activeSteamCount; i += 1) {
+        const wisp = this.steamWisps[i];
+        const vent = this.steamVents[wisp.ventIndex];
+        const rawT = (simTimeSeconds / wisp.cycleDuration + wisp.phaseOffset) % 1;
+        const t = rawT < 0 ? rawT + 1 : rawT;
+
+        const rise = Math.pow(t, 0.85) * vent.riseHeight;
+        const drift = t * t * 5.2 * wisp.driftMul;
+        const swirl = t * Math.PI * 2 * 1.4 + wisp.swirlPhase;
+
+        const x = vent.x + windX * drift + Math.cos(swirl) * wisp.swirlRadius * t;
+        const y = vent.y + rise;
+        const z = vent.z + windZ * drift + Math.sin(swirl) * wisp.swirlRadius * t;
+
+        const rad = THREE.MathUtils.lerp(vent.baseRadius, vent.maxRadius, Math.pow(t, 0.62));
+        this.tempPos.set(x, y, z);
+        this.tempEuler.set(t * 0.5, swirl * 0.4, t * 0.25);
+        this.tempQuat.setFromEuler(this.tempEuler);
+        this.tempScale.set(rad, rad * THREE.MathUtils.lerp(0.75, 0.56, t), rad * 0.94);
+        this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
+        this.steamMesh.setMatrixAt(i, this.tempMat);
+
+        const fadeIn = smoothstep(0.0, 0.18, t);
+        const fadeOut = 1.0 - smoothstep(0.42, 1.0, t);
+        // Steam looks denser in cooler dawn/dusk/night air
+        const coolBoost = 0.85 + (1 - atmosphere.sunlightLevel) * 0.35;
+        this.steamAlphaArray[i] = 0.24 * vent.intensity * fadeIn * fadeOut * coolBoost;
+      }
+
+      this.steamMesh.instanceMatrix.needsUpdate = true;
+      this.steamAlphaAttr.needsUpdate = true;
+
+      const su = this.steamMaterial.uniforms;
+      su.uTime.value = simTimeSeconds;
+      (su.uSunColor.value as THREE.Color)
+        .copy(atmosphere.sunColor)
+        .multiplyScalar(0.32 + atmosphere.sunIntensity * 0.36);
+      (su.uSkyColor.value as THREE.Color)
+        .copy(atmosphere.skyHorizonColor)
+        .lerp(atmosphere.fogColor, 0.35);
+      (su.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
+      su.uFogDensity.value = atmosphere.fogDensity;
+    }
+  }
+
+  dispose(): void {
+    this.outcropGeometry.dispose();
+    this.outcropMaterial.dispose();
+    this.outcropMesh.dispose();
+    this.basaltGeometry.dispose();
+    this.basaltMaterial.dispose();
+    this.basaltMesh.dispose();
+    this.calderaGeometry.dispose();
+    this.calderaMaterial.dispose();
+    this.hotSpringRimGeometry?.dispose();
+    this.hotSpringRimMaterial?.dispose();
+    this.hotSpringPoolGeometry?.dispose();
+    this.hotSpringPoolMaterial?.dispose();
+    this.steamGeometry.dispose();
+    this.steamMaterial.dispose();
+    this.steamMesh.dispose();
+  }
+
+  private generateOutcropPlacements(
+    rng: SeededRandom,
+    terrain: TerrainSystem,
+    spawn: THREE.Vector3,
+    lake: { center: THREE.Vector2; radius: number },
+    volcano: ReturnType<TerrainSystem['getVolcanoInfo']>,
+  ): void {
+    const maxCount = OUTCROP_BUDGET.high;
+    const limit = WORLD_HALF_SIZE - 14;
+    const waterLevel = terrain.waterLevel;
+    const attempts = maxCount * 14;
+
+    for (let k = 0; k < attempts && this.outcropRecords.length < maxCount; k += 1) {
+      const x = rng.range(-limit, limit);
+      const z = rng.range(-limit, limit);
+
+      // Keep clear of initial player spawn overlook and caldera interior
+      if (Math.hypot(x - spawn.x, z - spawn.z) < 13) continue;
+      const volDist = Math.hypot(x - volcano.x, z - volcano.z);
+      if (volDist < volcano.rimRadius * 1.45) continue;
+
+      const sample = terrain.sampleAt(x, z);
+      const isSteepHill = sample.slope > 0.23 && sample.height > waterLevel + 2.5;
+      const isShorePromontory =
+        sample.waterDepth === 0 &&
+        sample.height >= waterLevel + 0.15 &&
+        sample.height <= waterLevel + 3.2 &&
+        Math.hypot(x - lake.center.x, z - lake.center.y) < lake.radius * 1.55 &&
+        rng.chance(0.28);
+
+      if (!isSteepHill && !isShorePromontory) continue;
+
+      // Avoid stacking hero boulders right on top of each other
+      let tooClose = false;
+      for (let j = 0; j < this.outcropRecords.length; j += 1) {
+        const prev = this.outcropRecords[j];
+        const minGap = isShorePromontory ? 6.5 : 8.5;
+        if ((prev.x - x) ** 2 + (prev.z - z) ** 2 < minGap * minGap) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const baseScale = isSteepHill ? rng.range(2.2, 5.4) : rng.range(1.3, 2.9);
+      const sx = baseScale * rng.range(0.85, 1.38);
+      const sy = baseScale * rng.range(0.55, 0.96);
+      const sz = baseScale * rng.range(0.82, 1.32);
+
+      // Sink bottom ~35% into slope so outcrops sit firmly grounded without floating edges
+      this.outcropRecords.push({
+        x,
+        y: sample.height - sy * 0.36,
+        z,
+        sx,
+        sy,
+        sz,
+        rx: rng.range(-0.18, 0.18),
+        ry: rng.range(0, Math.PI * 2),
+        rz: rng.range(-0.18, 0.18),
+        shade: rng.range(0.76, 1.24),
+        warmth: rng.range(0, 1),
+      });
+    }
+  }
+
+  private populateOutcrops(rockColor: THREE.Color, hillColor: THREE.Color): void {
+    for (let i = 0; i < this.outcropRecords.length; i += 1) {
+      const rec = this.outcropRecords[i];
+      this.tempPos.set(rec.x, rec.y, rec.z);
+      this.tempEuler.set(rec.rx, rec.ry, rec.rz);
+      this.tempQuat.setFromEuler(this.tempEuler);
+      this.tempScale.set(rec.sx, rec.sy, rec.sz);
+      this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
+      this.outcropMesh.setMatrixAt(i, this.tempMat);
+
+      this.tempColor
+        .copy(rockColor)
+        .lerp(hillColor, rec.warmth * 0.38)
+        .multiplyScalar(rec.shade);
+      this.outcropMesh.setColorAt(i, this.tempColor);
+    }
+    this.outcropMesh.instanceMatrix.needsUpdate = true;
+    if (this.outcropMesh.instanceColor) {
+      this.outcropMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private generateBasaltPlacements(
+    rng: SeededRandom,
+    terrain: TerrainSystem,
+    volcano: ReturnType<TerrainSystem['getVolcanoInfo']>,
+  ): void {
+    const maxCount = BASALT_BUDGET.high;
+    const clusterCount = 24;
+    const limit = WORLD_HALF_SIZE - 12;
+
+    for (let c = 0; c < clusterCount && this.basaltRecords.length < maxCount; c += 1) {
+      // Bias extra clusters near the volcano rim notch and mid-lower basalt ribs
+      const angle =
+        c < 6
+          ? volcano.notchAngle + rng.range(-0.75, 0.75)
+          : rng.range(0, Math.PI * 2);
+      const dist = volcano.baseRadius * rng.range(0.32, 0.86);
+      const cx = volcano.x + Math.cos(angle) * dist;
+      const cz = volcano.z + Math.sin(angle) * dist;
+
+      if (Math.abs(cx) > limit || Math.abs(cz) > limit) continue;
+      const centerSample = terrain.sampleAt(cx, cz);
+      if (centerSample.waterDepth > 0 || centerSample.height < terrain.waterLevel + 4) {
+        continue;
+      }
+
+      const pillars = rng.int(6, 10);
+      const clusterMaxH = rng.range(3.8, 7.6);
+      const clusterRadius = rng.range(0.65, 1.05);
+
+      for (let p = 0; p < pillars && this.basaltRecords.length < maxCount; p += 1) {
+        const ringAngle = (p / pillars) * Math.PI * 2 + rng.range(-0.25, 0.25);
+        const offsetR = p === 0 ? 0 : clusterRadius * rng.range(1.15, 2.55);
+        const px = cx + Math.cos(ringAngle) * offsetR;
+        const pz = cz + Math.sin(ringAngle) * offsetR;
+        if (Math.abs(px) > limit || Math.abs(pz) > limit) continue;
+
+        const py = terrain.getHeightAt(px, pz);
+        const hFactor = p === 0 ? 1.0 : rng.range(0.42, 0.88);
+        const height = clusterMaxH * hFactor;
+
+        this.basaltRecords.push({
+          x: px,
+          y: py - 1.15, // firmly rooted in steep volcanic flank
+          z: pz,
+          radius: clusterRadius * rng.range(0.76, 1.12),
+          height,
+          rotY: rng.range(0, Math.PI / 3),
+          tiltX: rng.range(-0.07, 0.07),
+          tiltZ: rng.range(-0.07, 0.07),
+          shade: rng.range(0.75, 1.25),
+        });
+      }
+    }
+  }
+
+  private populateBasalt(volcanoColor: THREE.Color, rockColor: THREE.Color): void {
+    for (let i = 0; i < this.basaltRecords.length; i += 1) {
+      const rec = this.basaltRecords[i];
+      this.tempPos.set(rec.x, rec.y, rec.z);
+      this.tempEuler.set(rec.tiltX, rec.rotY, rec.tiltZ);
+      this.tempQuat.setFromEuler(this.tempEuler);
+      this.tempScale.set(rec.radius, rec.height, rec.radius);
+      this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
+      this.basaltMesh.setMatrixAt(i, this.tempMat);
+
+      this.tempColor
+        .copy(volcanoColor)
+        .lerp(rockColor, 0.22)
+        .multiplyScalar(rec.shade);
+      this.basaltMesh.setColorAt(i, this.tempColor);
+    }
+    this.basaltMesh.instanceMatrix.needsUpdate = true;
+    if (this.basaltMesh.instanceColor) {
+      this.basaltMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private findHotSpringSite(
+    rng: SeededRandom,
+    terrain: TerrainSystem,
+    volcano: ReturnType<TerrainSystem['getVolcanoInfo']>,
+    spawn: THREE.Vector3,
+  ): THREE.Vector3 | null {
+    const limit = WORLD_HALF_SIZE - 24;
+    let bestScore = -Infinity;
+    let bestPos: THREE.Vector3 | null = null;
+
+    // Prefer the side of the volcano facing toward the central valley so visitors can discover it
+    const toValleyAngle = Math.atan2(-volcano.z, -volcano.x);
+
+    for (let i = 0; i < 48; i += 1) {
+      const angle = toValleyAngle + rng.range(-1.45, 1.45);
+      const dist = volcano.baseRadius * rng.range(0.76, 1.15);
+      const x = volcano.x + Math.cos(angle) * dist;
+      const z = volcano.z + Math.sin(angle) * dist;
+
+      if (Math.abs(x) > limit || Math.abs(z) > limit) continue;
+      if (Math.hypot(x - spawn.x, z - spawn.z) < 22) continue;
+
+      const s = terrain.sampleAt(x, z);
+      if (s.waterDepth > 0 || s.height < terrain.waterLevel + 3.2 || s.slope > 0.26) {
+        continue;
+      }
+
+      // Check flat footprint across pool radius so rim doesn't hang off a cliff
+      let maxDiff = 0;
+      for (let a = 0; a < 6; a += 1) {
+        const ang = (a / 6) * Math.PI * 2;
+        const rh = terrain.getHeightAt(x + Math.cos(ang) * 5.2, z + Math.sin(ang) * 5.2);
+        maxDiff = Math.max(maxDiff, Math.abs(rh - s.height));
+      }
+      if (maxDiff > 1.8) continue;
+
+      const score = (1 - s.slope / 0.26) * 2.0 + (1 - maxDiff / 1.8) * 1.5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestPos = new THREE.Vector3(x, s.height - 0.18, z);
+      }
+    }
+
+    return bestPos;
+  }
+
+  private populateFumaroleVents(
+    rng: SeededRandom,
+    terrain: TerrainSystem,
+    volcano: ReturnType<TerrainSystem['getVolcanoInfo']>,
+  ): void {
+    const limit = WORLD_HALF_SIZE - 16;
+    const targetVents = 5;
+    let added = 0;
+
+    for (let k = 0; k < 36 && added < targetVents; k += 1) {
+      const angle = rng.range(0, Math.PI * 2);
+      const dist = volcano.baseRadius * rng.range(0.28, 0.72);
+      const x = volcano.x + Math.cos(angle) * dist;
+      const z = volcano.z + Math.sin(angle) * dist;
+      if (Math.abs(x) > limit || Math.abs(z) > limit) continue;
+
+      const s = terrain.sampleAt(x, z);
+      if (s.waterDepth > 0 || s.height < terrain.waterLevel + 10) continue;
+
+      this.steamVents.push({
+        x,
+        y: s.height + 0.15,
+        z,
+        riseHeight: rng.range(7.5, 13.5),
+        baseRadius: rng.range(0.75, 1.25),
+        maxRadius: rng.range(2.4, 3.8),
+        intensity: rng.range(0.65, 1.0),
+      });
+      added += 1;
+    }
+  }
+
+  private buildSteamWisps(rng: SeededRandom): void {
+    if (this.steamVents.length === 0) return;
+    for (let i = 0; i < MAX_STEAM_WISPS; i += 1) {
+      this.steamWisps.push({
+        ventIndex: i % this.steamVents.length,
+        phaseOffset: rng.next(),
+        cycleDuration: rng.range(5.5, 9.2),
+        swirlRadius: rng.range(0.45, 1.35),
+        swirlPhase: rng.range(0, Math.PI * 2),
+        driftMul: rng.range(0.85, 1.35),
+      });
+    }
+  }
+}
+
+function createHeroOutcropGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.DodecahedronGeometry(1, 1);
+  const pos = geo.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+
+  for (let i = 0; i < pos.count; i += 1) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    // Deterministic angular geological stratification & craggy cleavage planes
+    const strata = Math.sin(y * 7.5 + x * 2.1) * 0.11;
+    const facet = Math.cos(x * 3.7 - z * 4.3) * 0.14;
+    const shelf = y > 0.38 ? 0.82 : 1.0;
+
+    x = x * (1.0 + facet + strata);
+    y = y * shelf + (y < -0.2 ? -0.15 : 0.0) + strata * 0.45;
+    z = z * (1.0 - facet * 0.75 + strata * 0.8);
+
+    pos.setXYZ(i, x, y, z);
+
+    // Baked vertical ambient occlusion & sunlit ridge top
+    const light = clamp01(0.56 + y * 0.34 + strata * 0.6);
+    colors[i * 3] = light;
+    colors[i * 3 + 1] = light * 0.99;
+    colors[i * 3 + 2] = light * 0.96;
+  }
+
+  geo.computeVertexNormals();
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+function createBasaltColumnGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.54, 0.62, 1.0, 6, 2, false);
+  geo.translate(0, 0.5, 0);
+  const pos = geo.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+
+    // Subtle weathered slant on top hexagon cap
+    const topBevel = y > 0.95 ? (x * 0.08 - z * 0.06) : 0;
+    pos.setXYZ(i, x, y + topBevel, z);
+
+    const shade = clamp01(0.48 + y * 0.48);
+    colors[i * 3] = shade;
+    colors[i * 3 + 1] = shade * 0.98;
+    colors[i * 3 + 2] = shade * 1.01;
+  }
+
+  geo.computeVertexNormals();
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+function createHotSpringRimGeometry(
+  outerRadius: number,
+  rng: SeededRandom,
+): THREE.BufferGeometry {
+  const segments = 32;
+  const rings = 4; // inner submerged lip -> raised travertine crest -> outer terrace -> skirt
+  const ringRadii = [outerRadius * 0.68, outerRadius * 0.82, outerRadius * 1.04, outerRadius * 1.32];
+  const ringHeights = [-0.25, 0.58, 0.24, -0.85];
+
+  const cols = segments + 1;
+  const positions = new Float32Array(rings * cols * 3);
+  const colors = new Float32Array(rings * cols * 3);
+
+  const colorInnerMineral = new THREE.Color('#c9b078'); // sulfur-ochre crust
+  const colorTravertine = new THREE.Color('#d8cdb4'); // pale warm silica terrace
+  const colorOuterBasalt = new THREE.Color('#5a5346'); // weathered earth edge
+  const scratch = new THREE.Color();
+
+  const phase1 = rng.range(0, Math.PI * 2);
+  const phase2 = rng.range(0, Math.PI * 2);
+
+  let ptr = 0;
+  for (let r = 0; r < rings; r += 1) {
+    for (let s = 0; s < cols; s += 1) {
+      const ang = (s / segments) * Math.PI * 2;
+      const wobble =
+        1.0 +
+        Math.sin(ang * 3 + phase1) * 0.1 +
+        Math.cos(ang * 5 + phase2) * 0.055;
+      const rad = ringRadii[r] * wobble;
+      const x = Math.cos(ang) * rad;
+      const z = Math.sin(ang) * rad;
+      const y = ringHeights[r] + Math.sin(ang * 7 + phase1) * 0.08;
+
+      positions[ptr] = x;
+      positions[ptr + 1] = y;
+      positions[ptr + 2] = z;
+
+      if (r === 0) {
+        scratch.copy(colorInnerMineral);
+      } else if (r === 1) {
+        scratch.copy(colorTravertine);
+      } else if (r === 2) {
+        scratch.copy(colorTravertine).lerp(colorOuterBasalt, 0.45);
+      } else {
+        scratch.copy(colorOuterBasalt);
+      }
+      colors[ptr] = scratch.r;
+      colors[ptr + 1] = scratch.g;
+      colors[ptr + 2] = scratch.b;
+      ptr += 3;
+    }
+  }
+
+  const indices: number[] = [];
+  for (let r = 0; r < rings - 1; r += 1) {
+    for (let s = 0; s < segments; s += 1) {
+      const a = r * cols + s;
+      const b = a + 1;
+      const c = (r + 1) * cols + s;
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createCalderaGlowMaterial(era: EraConfig): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uGlowStrength: { value: 0.65 },
+      uFogColor: { value: new THREE.Color(era.atmosphere.fogColor) },
+      uFogDensity: { value: era.atmosphere.fogDensity },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying float vFogDepth;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uGlowStrength;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+
+      varying vec2 vUv;
+      varying float vFogDepth;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float noise2(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      void main() {
+        vec2 centered = (vUv - 0.5) * 2.0;
+        float r = length(centered);
+        if (r > 1.0) discard;
+
+        vec2 p = centered * 4.5;
+        float n1 = noise2(p + vec2(uTime * 0.06, -uTime * 0.04));
+        float n2 = noise2(p * 2.1 - vec2(uTime * 0.09, uTime * 0.05));
+        float crack = 1.0 - abs((n1 * 0.62 + n2 * 0.38) * 2.0 - 1.0);
+        float veins = pow(clamp(crack, 0.0, 1.0), 4.2);
+
+        float pulse = 0.82 + 0.18 * sin(uTime * 1.15 + n1 * 5.0);
+        float coreFade = 1.0 - smoothstep(0.32, 0.98, r);
+
+        vec3 crust = vec3(0.08, 0.06, 0.06);
+        vec3 magma = mix(vec3(0.85, 0.14, 0.02), vec3(1.85, 0.72, 0.12), veins);
+        vec3 color = mix(crust, magma * pulse * uGlowStrength, veins * 0.92 + coreFade * 0.18);
+
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        color = mix(color, uFogColor, clamp(fogFactor * 0.75, 0.0, 0.88));
+
+        float alpha = coreFade * (0.45 + veins * 0.55);
+        gl_FragColor = vec4(color, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createHotSpringPoolMaterial(era: EraConfig): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uSkyColor: { value: new THREE.Color(era.atmosphere.skyHorizonColor) },
+      uSunColor: { value: new THREE.Color(era.atmosphere.sunColor) },
+      uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.4).normalize() },
+      uSunIntensity: { value: 1.5 },
+      uNightWeight: { value: 0 },
+      uFogColor: { value: new THREE.Color(era.atmosphere.fogColor) },
+      uFogDensity: { value: era.atmosphere.fogDensity },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vFogDepth;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vec4 mvPos = viewMatrix * wp;
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSkyColor;
+      uniform vec3 uSunColor;
+      uniform vec3 uSunDir;
+      uniform float uSunIntensity;
+      uniform float uNightWeight;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vFogDepth;
+
+      void main() {
+        vec2 c = (vUv - 0.5) * 2.0;
+        float r = length(c);
+        if (r > 1.0) discard;
+
+        // Gentle concentric geothermal upwelling ripples
+        float ripple = sin(r * 18.0 - uTime * 2.1) * 0.5 + 0.5;
+        float rimGlow = smoothstep(0.68, 0.98, r);
+
+        // Deep vivid geothermal turquoise center -> pale silica mineral edge
+        vec3 deepTeal = vec3(0.06, 0.48, 0.54);
+        vec3 brightAqua = vec3(0.18, 0.78, 0.76);
+        vec3 mineralRim = vec3(0.76, 0.70, 0.44);
+
+        vec3 baseColor = mix(brightAqua, deepTeal, smoothstep(0.0, 0.65, 1.0 - r));
+        baseColor += vec3(0.05, 0.12, 0.11) * ripple * (1.0 - r);
+        baseColor = mix(baseColor, mineralRim, rimGlow * 0.72);
+
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 N = normalize(vec3(c.x * 0.08 * sin(r * 16.0 - uTime * 2.1), 1.0, c.y * 0.08 * cos(r * 16.0 - uTime * 2.1)));
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        vec3 H = normalize(normalize(uSunDir) + V);
+        float spec = pow(max(dot(N, H), 0.0), 48.0) * uSunIntensity * 0.42;
+
+        float dayScale = mix(0.95, 0.34, uNightWeight);
+        vec3 col = baseColor * dayScale + uSkyColor * fresnel * 0.35 + uSunColor * spec;
+        // Subtle mineral luminescence at twilight/night
+        col += vec3(0.03, 0.14, 0.15) * (1.0 - rimGlow) * (0.25 + uNightWeight * 0.45);
+
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        float alpha = (1.0 - smoothstep(0.88, 1.0, r)) * 0.92;
+        gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createGeothermalSteamMaterial(era: EraConfig): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uSunColor: { value: new THREE.Color(era.atmosphere.sunColor) },
+      uSkyColor: { value: new THREE.Color(era.atmosphere.skyHorizonColor) },
+      uFogColor: { value: new THREE.Color(era.atmosphere.fogColor) },
+      uFogDensity: { value: era.atmosphere.fogDensity },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aAlpha;
+      varying vec3 vNormalDir;
+      varying vec3 vViewDir;
+      varying vec3 vWorldPos;
+      varying float vAlpha;
+      varying float vFogDepth;
+
+      void main() {
+        vAlpha = aAlpha;
+        mat4 instMat = modelMatrix * instanceMatrix;
+        vec4 worldPos = instMat * vec4(position, 1.0);
+        vWorldPos = worldPos.xyz;
+        vNormalDir = normalize(mat3(instMat) * position);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        vec4 mvPos = viewMatrix * worldPos;
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyColor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+
+      varying vec3 vNormalDir;
+      varying vec3 vViewDir;
+      varying vec3 vWorldPos;
+      varying float vAlpha;
+      varying float vFogDepth;
+
+      float hash31(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+
+      float wispNoise(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = mix(
+          mix(hash31(i), hash31(i + vec3(1.0, 0.0, 0.0)), f.x),
+          mix(hash31(i + vec3(0.0, 1.0, 0.0)), hash31(i + vec3(1.0, 1.0, 0.0)), f.x),
+          f.y
+        );
+        float b = mix(
+          mix(hash31(i + vec3(0.0, 0.0, 1.0)), hash31(i + vec3(1.0, 0.0, 1.0)), f.x),
+          mix(hash31(i + vec3(0.0, 1.0, 1.0)), hash31(i + vec3(1.0, 1.0, 1.0)), f.x),
+          f.y
+        );
+        return mix(a, b, f.z);
+      }
+
+      void main() {
+        float softEdge = pow(max(dot(normalize(vNormalDir), normalize(vViewDir)), 0.0), 2.15);
+        vec3 sampleP = vWorldPos * 0.65 - vec3(0.0, uTime * 0.45, 0.0);
+        float billow = wispNoise(sampleP) * 0.65 + wispNoise(sampleP * 2.2) * 0.35;
+        float breakup = smoothstep(0.24, 0.84, billow);
+        float alpha = softEdge * breakup * vAlpha * 1.25;
+        if (alpha < 0.005) discard;
+
+        vec3 steamCol = mix(uSkyColor * 0.92, vec3(0.95, 0.97, 0.98), 0.55) + uSunColor * 0.22;
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        steamCol = mix(steamCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(steamCol, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function clamp01(value: number): number {
+  return value <= 0 ? 0 : value >= 1 ? 1 : value;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}

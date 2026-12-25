@@ -26,6 +26,26 @@ const QUALITY_GRID_SIZE: Record<QualityLevel, number> = {
   high: 256,
 };
 
+export interface RiverPathNode {
+  readonly x: number;
+  readonly z: number;
+  readonly tx: number;
+  readonly tz: number;
+  readonly halfWidth: number;
+  readonly bedDepth: number;
+  readonly t: number;
+}
+
+export interface VolcanoInfo {
+  readonly x: number;
+  readonly z: number;
+  readonly baseRadius: number;
+  readonly rimRadius: number;
+  readonly summitY: number;
+  readonly calderaFloorY: number;
+  readonly notchAngle: number;
+}
+
 interface RiverNode {
   x: number;
   z: number;
@@ -367,6 +387,53 @@ export class TerrainSystem {
    */
   getVolcanoSummit(): THREE.Vector3 {
     return this.volcanoSummitPos.clone();
+  }
+
+  /**
+   * Returns read-only geometric parameters of the volcano cone and caldera.
+   */
+  getVolcanoInfo(): VolcanoInfo {
+    return {
+      x: this.volcanoX,
+      z: this.volcanoZ,
+      baseRadius: this.volcanoBaseRadius,
+      rimRadius: this.volcanoRimRadius,
+      summitY: this.volcanoSummitPos.y,
+      calderaFloorY: this.getHeightAt(this.volcanoX, this.volcanoZ),
+      notchAngle: this.volcanoNotchAngle,
+    };
+  }
+
+  /**
+   * Returns the ordered highland-to-lake river centerline nodes.
+   */
+  getRiverPath(): readonly RiverPathNode[] {
+    return this.riverNodes;
+  }
+
+  /**
+   * Returns the resolved linear RGB terrain soil palette colors for this era.
+   */
+  getSoilPalette(): {
+    waterbed: THREE.Color;
+    shore: THREE.Color;
+    valleyLow: THREE.Color;
+    valleyDry: THREE.Color;
+    hill: THREE.Color;
+    rock: THREE.Color;
+    volcano: THREE.Color;
+    caldera: THREE.Color;
+  } {
+    return {
+      waterbed: this.colorWaterbed,
+      shore: this.colorShore,
+      valleyLow: this.colorValleyLow,
+      valleyDry: this.colorValleyDry,
+      hill: this.colorHill,
+      rock: this.colorRock,
+      volcano: this.colorVolcano,
+      caldera: this.colorCaldera,
+    };
   }
 
   /**
