@@ -98,6 +98,20 @@ export class WaterSystem {
     uniforms.uMoonIntensity.value = atmosphere.moonIntensity;
     uniforms.uRainIntensity.value = weather.rainIntensity;
     uniforms.uWindStrength.value = weather.windStrength;
+
+    const windX = Number.isFinite(weather.windDirectionX)
+      ? weather.windDirectionX
+      : 0.8;
+    const windZ = Number.isFinite(weather.windDirectionZ)
+      ? weather.windDirectionZ
+      : 0.6;
+    const windLen = Math.hypot(windX, windZ);
+    const windDirUniform = uniforms.uWindDirection.value as THREE.Vector2;
+    if (windLen > 1e-4) {
+      windDirUniform.set(windX / windLen, windZ / windLen);
+    } else {
+      windDirUniform.set(0.8, 0.6);
+    }
   }
 
   /**
@@ -191,6 +205,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
       uMoonIntensity: { value: 0 },
       uRainIntensity: { value: 0 },
       uWindStrength: { value: 0.5 },
+      uWindDirection: { value: new THREE.Vector2(0.8, 0.6) },
     },
     vertexShader: /* glsl */ `
       attribute float aDepth;
@@ -210,11 +225,13 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
 
-        // Subtle vertex swell damped near the shoreline so edges never detach from banks.
+        // Subtle vertex swell damped near shorelines and narrow fast river channels
+        // so edges never detach from banks.
         float depthMask = smoothstep(0.05, 0.9, max(vDepth, 0.0));
+        float riverDamp = 1.0 - 0.55 * smoothstep(0.2, 0.8, length(aFlow));
         float waveA = sin(worldPos.x * 0.42 + uTime * 1.15) * cos(worldPos.z * 0.36 - uTime * 0.85);
         float waveB = sin((worldPos.x + worldPos.z) * 0.25 - uTime * 0.95);
-        worldPos.y += (waveA * 0.025 + waveB * 0.015) * depthMask;
+        worldPos.y += (waveA * 0.025 + waveB * 0.015) * depthMask * riverDamp;
 
         vWorldPos = worldPos.xyz;
         vec4 mvPosition = viewMatrix * worldPos;
@@ -235,16 +252,24 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
       uniform float uMoonIntensity;
       uniform float uRainIntensity;
       uniform float uWindStrength;
+      uniform vec2 uWindDirection;
 
       varying float vDepth;
       varying vec2 vFlow;
       varying vec3 vWorldPos;
       varying float vFogDepth;
 
+      const float WATER_PI = 3.14159265;
+      const float FLOW_TILE_SIZE = 5.5;
+
       float hash21(vec2 p) {
         p = fract(p * vec2(123.34, 456.21));
         p += dot(p, p + 45.32);
         return fract(p.x * p.y);
+      }
+
+      vec2 hash22(vec2 p) {
+        return vec2(hash21(p), hash21(p + vec2(37.17, 73.91)));
       }
 
       float valueNoise(vec2 p) {
@@ -258,51 +283,214 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
       }
 
-      // Subtle concentric raindrop ripple interference when raining.
-      float rainRippleField(vec2 xz, float time) {
-        vec2 cellA = fract(xz * 0.55) - 0.5;
-        vec2 idA = floor(xz * 0.55);
-        float tA = fract(time * 1.45 + hash21(idA));
-        float dA = length(cellA);
-        float ringA = sin((dA - tA * 0.45) * 36.0) * exp(-dA * 7.5) * (1.0 - tA);
+      // Analytical gradient (d/dx, d/dy) of quintic value noise so surface normals stay C1-smooth.
+      vec2 valueNoiseGrad(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 f2 = f * f;
+        vec2 u = f2 * f * (f * (f * 6.0 - 15.0) + 10.0);
+        vec2 du = 30.0 * f2 * (f * (f - 2.0) + 1.0);
 
-        vec2 cellB = fract(xz * 0.78 + vec2(0.37, 0.61)) - 0.5;
-        vec2 idB = floor(xz * 0.78 + vec2(0.37, 0.61));
-        float tB = fract(time * 1.72 + hash21(idB));
-        float dB = length(cellB);
-        float ringB = sin((dB - tB * 0.45) * 34.0) * exp(-dB * 7.5) * (1.0 - tB);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
 
-        return (ringA + ringB) * 0.5;
+        float k1 = b - a;
+        float k2 = c - a;
+        float k3 = a - b - c + d;
+
+        return vec2(
+          (k1 + k3 * u.y) * du.x,
+          (k2 + k3 * u.x) * du.y
+        );
       }
 
-      // Multi-octave water ripple heightfield with dual-phase flow advection
-      // so varying river currents never stretch or pop over long sim runs.
-      float rippleHeight(vec2 xz, vec2 flow, float time, float rainAmt) {
-        float flowSpeed = length(flow);
-        vec2 flowOffset = flow * 2.2;
+      // Analytical radial gradient of one concentric raindrop ring layer.
+      vec2 rainRingGrad(vec2 p, float scale, float timeRate, float freq, float time) {
+        vec2 cell = fract(p) - 0.5;
+        vec2 id = floor(p);
+        float t = fract(time * timeRate + hash21(id));
+        float d = length(cell);
+        float edgeMask = smoothstep(0.0, 0.035, d) * (1.0 - smoothstep(0.32, 0.48, d));
+        if (edgeMask <= 0.001) {
+          return vec2(0.0);
+        }
+        float phase = (d - t * 0.45) * freq;
+        float env = exp(-d * 7.5) * (1.0 - t) * edgeMask;
+        float dRingDd = (freq * cos(phase) - 7.5 * sin(phase)) * env;
+        vec2 radialDir = cell / max(d, 1e-4);
+        return radialDir * (dRingDd * scale);
+      }
 
+      // Subtle concentric raindrop ripple interference gradient when raining.
+      vec2 rainRippleGrad(vec2 xz, float time) {
+        vec2 gA = rainRingGrad(xz * 0.55, 0.55, 1.45, 36.0, time);
+        vec2 gB = rainRingGrad(xz * 0.78 + vec2(0.37, 0.61), 0.78, 1.72, 34.0, time);
+        return (gA + gB) * 0.5;
+      }
+
+      // Anisotropic flow-aligned ripple gradient inside one local tile cell,
+      // returned in flow-basis coordinates (dH/dalong, dH/dacross).
+      vec2 riverCellGrad(
+        vec2 rel,
+        vec2 cellId,
+        vec2 flowDir,
+        vec2 flowPerp,
+        float adv0,
+        float adv1,
+        float w0,
+        float w1,
+        float detailFade
+      ) {
+        float along = dot(rel, flowDir);
+        float across = dot(rel, flowPerp);
+        vec2 cellSeed = hash22(cellId) * 47.0;
+
+        // Primary elongated current lanes advected strictly downstream.
+        float u0 = along * 0.55 - adv0;
+        float u1 = along * 0.55 - adv1;
+        float vCoord = across * 1.25;
+
+        vec2 p0 = vec2(u0, vCoord) + cellSeed;
+        vec2 p1 = vec2(u1, vCoord) + cellSeed + vec2(17.3, 9.1);
+        vec2 gP = valueNoiseGrad(p0) * w0 + valueNoiseGrad(p1) * w1;
+        vec2 gradPrimary = vec2(gP.x * 0.55, gP.y * 1.25);
+
+        // Secondary finer downstream wavelets riding at the exact same current velocity.
+        vec2 q0 = vec2(u0 * 2.35 + 4.1, across * 1.95 - 3.7) + cellSeed;
+        vec2 q1 = vec2(u1 * 2.35 + 4.1, across * 1.95 - 3.7) + cellSeed + vec2(17.3, 9.1);
+        vec2 gQ = valueNoiseGrad(q0) * w0 + valueNoiseGrad(q1) * w1;
+        vec2 gradDetail = vec2(gQ.x * 1.2925, gQ.y * 1.95);
+
+        return gradPrimary * 0.62 + gradDetail * (0.30 * detailFade);
+      }
+
+      // Coherent directional river ripple gradient using variance-preserving 2x2 local tiles
+      // so curved river meanders never suffer world-origin rotation shear.
+      vec2 riverRippleGrad(
+        vec2 xz,
+        vec2 flowDir,
+        vec2 flowPerp,
+        float flowSpeed,
+        float time,
+        float detailFade
+      ) {
+        float phase0 = fract(time * 0.24);
+        float phase1 = fract(time * 0.24 + 0.5);
+        float w0 = sin(WATER_PI * phase0);
+        float w1 = sin(WATER_PI * phase1);
+        float adv0 = flowSpeed * 3.2 * phase0;
+        float adv1 = flowSpeed * 3.2 * phase1;
+
+        vec2 g = xz / FLOW_TILE_SIZE;
+        vec2 i0 = floor(g);
+        vec2 f = fract(g);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+
+        float w00 = (1.0 - u.x) * (1.0 - u.y);
+        float w10 = u.x * (1.0 - u.y);
+        float w01 = (1.0 - u.x) * u.y;
+        float w11 = u.x * u.y;
+        float tileNorm = inversesqrt(w00 * w00 + w10 * w10 + w01 * w01 + w11 * w11);
+
+        vec2 gradBasis =
+          riverCellGrad((f - vec2(0.0, 0.0)) * FLOW_TILE_SIZE, i0 + vec2(0.0, 0.0), flowDir, flowPerp, adv0, adv1, w0, w1, detailFade) * w00 +
+          riverCellGrad((f - vec2(1.0, 0.0)) * FLOW_TILE_SIZE, i0 + vec2(1.0, 0.0), flowDir, flowPerp, adv0, adv1, w0, w1, detailFade) * w10 +
+          riverCellGrad((f - vec2(0.0, 1.0)) * FLOW_TILE_SIZE, i0 + vec2(0.0, 1.0), flowDir, flowPerp, adv0, adv1, w0, w1, detailFade) * w01 +
+          riverCellGrad((f - vec2(1.0, 1.0)) * FLOW_TILE_SIZE, i0 + vec2(1.0, 1.0), flowDir, flowPerp, adv0, adv1, w0, w1, detailFade) * w11;
+
+        gradBasis *= tileNorm * 0.72;
+        return flowDir * gradBasis.x + flowPerp * gradBasis.y;
+      }
+
+      // Single wind-weighted directional lake swell gradient along a fixed world axis
+      // (avoids rotating world-space UVs when wind direction shifts over time).
+      vec2 windAlignedSwellGrad(
+        vec2 xz,
+        vec2 axis,
+        vec2 windDir,
+        float freq,
+        float speed,
+        float amp,
+        float time
+      ) {
+        float proj = dot(axis, windDir);
+        vec2 dir = proj >= 0.0 ? axis : -axis;
+        float weight = proj * proj;
+        float dWave = cos(dot(xz, dir) * freq - time * speed) * (freq * amp * weight);
+        return dir * dWave;
+      }
+
+      // Calm wind-driven lake ripple gradient aligned with prevailing breeze and
+      // gentle lake circulation, with ambient swells suppressed in river currents.
+      vec2 lakeRippleGrad(
+        vec2 xz,
+        vec2 flow,
+        float flowSpeed,
+        vec2 windDir,
+        float windStrength,
+        float time,
+        float detailFade
+      ) {
         float phase0 = fract(time * 0.14);
         float phase1 = fract(time * 0.14 + 0.5);
-        float phaseBlend = abs(phase0 * 2.0 - 1.0);
+        float w0 = sin(WATER_PI * phase0);
+        float w1 = sin(WATER_PI * phase1);
 
-        vec2 p0 = xz * 0.48 - flowOffset * phase0;
-        vec2 p1 = xz * 0.48 - flowOffset * phase1 + vec2(17.3, 9.1);
+        float windRate = 0.34 + 0.28 * clamp(windStrength, 0.0, 2.0);
+        vec2 drift = (windDir * windRate + flow * 1.45) * 1.9;
 
-        float n0 = valueNoise(p0) * 0.65 + valueNoise(p0 * 2.15 + vec2(time * 0.18, -time * 0.14)) * 0.35;
-        float n1 = valueNoise(p1) * 0.65 + valueNoise(p1 * 2.15 + vec2(time * 0.18, -time * 0.14)) * 0.35;
-        float advected = mix(n0, n1, phaseBlend);
+        vec2 p0 = xz * 0.50 - drift * phase0;
+        vec2 p1 = xz * 0.50 - drift * phase1 + vec2(17.3, 9.1);
+        vec2 gP = valueNoiseGrad(p0) * w0 + valueNoiseGrad(p1) * w1;
 
-        float ambient =
-          sin(xz.x * 1.15 + time * 1.05) * 0.25 +
-          cos(xz.y * 1.32 - time * 0.92) * 0.25 +
-          sin((xz.x - xz.y) * 0.85 + time * 0.72) * 0.20;
+        vec2 q0 = p0 * 2.15 + vec2(3.4, -5.2);
+        vec2 q1 = p1 * 2.15 + vec2(3.4, -5.2);
+        vec2 gQ = valueNoiseGrad(q0) * w0 + valueNoiseGrad(q1) * w1;
 
-        float flowWeight = clamp(flowSpeed * 1.6, 0.2, 1.0);
-        float baseH = advected * (0.65 + 0.45 * flowWeight) + ambient * 0.22;
-        if (rainAmt > 0.01) {
-          baseH += rainRippleField(xz, time) * rainAmt * 0.36;
+        vec2 grad = gP * (0.50 * 0.65) + gQ * (0.50 * 2.15 * 0.35 * detailFade);
+        grad *= 0.78;
+
+        // Suppress lake ambient swells proportionally to river flowSpeed so currents
+        // never fight the calm lake wave grid.
+        float ambientMask = 1.0 - smoothstep(0.15, 0.55, flowSpeed);
+        if (ambientMask > 0.001) {
+          float swellAmp = 0.36 * (0.85 + 0.25 * clamp(windStrength, 0.0, 2.0));
+          // Three fixed axes spaced 60 deg apart keep sum(proj^2) == 1.5 for any wind angle.
+          vec2 s0 = windAlignedSwellGrad(xz, vec2(0.965926, 0.258819), windDir, 1.08, 0.98, 0.22, time);
+          vec2 s1 = windAlignedSwellGrad(xz, vec2(0.258819, 0.965926), windDir, 1.24, 1.10, 0.19, time);
+          vec2 s2 = windAlignedSwellGrad(xz, vec2(-0.707107, 0.707107), windDir, 0.92, 0.82, 0.18, time);
+          grad += (s0 + s1 + s2) * swellAmp * ambientMask;
         }
-        return baseH;
+
+        return grad;
+      }
+
+      // Flow-aligned rapids whitewater sample inside one local tile cell.
+      float rapidsStreakCell(
+        vec2 rel,
+        vec2 cellId,
+        vec2 flowDir,
+        vec2 flowPerp,
+        float adv0,
+        float adv1,
+        float w0,
+        float w1
+      ) {
+        float along = dot(rel, flowDir);
+        float across = dot(rel, flowPerp);
+        vec2 cellSeed = hash22(cellId) * 39.0;
+
+        vec2 rp0 = vec2(along * 0.42 - adv0, across * 2.2) + cellSeed;
+        vec2 rp1 = vec2(along * 0.42 - adv1 + 9.4, across * 2.2 + 4.7) + cellSeed;
+        float streakA = (valueNoise(rp0) - 0.5) * w0 + (valueNoise(rp1) - 0.5) * w1;
+
+        vec2 rq0 = vec2(along * 0.78 - adv0 * 1.25 + 3.2, across * 3.8) + cellSeed;
+        vec2 rq1 = vec2(along * 0.78 - adv1 * 1.25 + 12.6, across * 3.8 + 7.1) + cellSeed;
+        float streakB = (valueNoise(rq0) - 0.5) * w0 + (valueNoise(rq1) - 0.5) * w1;
+
+        return streakA * 0.6 + streakB * 0.4;
       }
 
       // Dual-layer sunlit caustic web advected with dual-phase flow so long runs never stretch.
@@ -313,14 +501,16 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         return pow(clamp(ridge, 0.0, 1.0), 4.0);
       }
 
-      float causticPattern(vec2 xz, vec2 flow, float time) {
-        vec2 flowOffset = flow * 1.35;
+      float causticPattern(vec2 xz, vec2 flow, float flowSpeed, float time) {
+        float riverFactor = smoothstep(0.15, 0.55, flowSpeed);
+        vec2 flowOffset = flow * mix(1.35, 2.35, riverFactor);
         float phase0 = fract(time * 0.14);
         float phase1 = fract(time * 0.14 + 0.5);
         float phaseBlend = abs(phase0 * 2.0 - 1.0);
 
-        vec2 driftA = vec2(time * 0.34, -time * 0.27);
-        vec2 driftB = vec2(-time * 0.28, time * 0.31);
+        float driftScale = 1.0 - 0.65 * riverFactor;
+        vec2 driftA = vec2(time * 0.34, -time * 0.27) * driftScale;
+        vec2 driftB = vec2(-time * 0.28, time * 0.31) * driftScale;
 
         vec2 p0 = xz * 1.35 - flowOffset * phase0 + driftA;
         vec2 p1 = xz * 1.35 - flowOffset * phase1 + driftA + vec2(11.3, 6.7);
@@ -341,15 +531,52 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         float waterDepth = max(vDepth, 0.0);
         float flowSpeed = length(vFlow);
+        vec2 flowDir = vFlow / max(flowSpeed, 1e-4);
+        vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
 
-        // Compute finite-difference surface normal from animated ripples.
-        float eps = 0.18;
-        float hC = rippleHeight(vWorldPos.xz, vFlow, uTime, uRainIntensity);
-        float hX = rippleHeight(vWorldPos.xz + vec2(eps, 0.0), vFlow, uTime, uRainIntensity);
-        float hZ = rippleHeight(vWorldPos.xz + vec2(0.0, eps), vFlow, uTime, uRainIntensity);
-        float bumpBase = mix(0.045, 0.09, clamp(flowSpeed * 0.9, 0.0, 1.0));
+        // Smooth C1 transition from calm lake (flowSpeed <= 0.12..0.15) to coherent river current.
+        float riverBlend = smoothstep(0.12, 0.55, flowSpeed);
+        float detailFade = 1.0 - 0.50 * smoothstep(55.0, 175.0, max(0.0, vFogDepth));
+
+        vec2 lakeGrad = vec2(0.0);
+        if (riverBlend < 0.999) {
+          lakeGrad = lakeRippleGrad(
+            vWorldPos.xz,
+            vFlow,
+            flowSpeed,
+            uWindDirection,
+            uWindStrength,
+            uTime,
+            detailFade
+          );
+        }
+
+        vec2 riverGrad = vec2(0.0);
+        if (riverBlend > 0.001) {
+          riverGrad = riverRippleGrad(
+            vWorldPos.xz,
+            flowDir,
+            flowPerp,
+            flowSpeed,
+            uTime,
+            detailFade
+          );
+        }
+
+        // Equal-power gradient blend keeps ripple contrast consistent across the river mouth
+        // with zero finite-difference discontinuities or dead-flat transition seams.
+        float lw = 1.0 - riverBlend;
+        float rw = riverBlend;
+        float blendNorm = inversesqrt(lw * lw + rw * rw);
+        vec2 rippleGrad = (lakeGrad * lw + riverGrad * rw) * blendNorm;
+
+        if (uRainIntensity > 0.01) {
+          rippleGrad += rainRippleGrad(vWorldPos.xz, uTime) * (uRainIntensity * 0.18);
+        }
+
+        float bumpBase = mix(0.048, 0.088, clamp(flowSpeed * 0.9, 0.0, 1.0));
         float bumpStrength = bumpBase * (1.0 + clamp(uWindStrength, 0.0, 2.0) * 0.16 + uRainIntensity * 0.45);
-        vec3 N = normalize(vec3((hC - hX) / eps * bumpStrength, 1.0, (hC - hZ) / eps * bumpStrength));
+        vec3 N = normalize(vec3(-rippleGrad.x * bumpStrength, 1.0, -rippleGrad.y * bumpStrength));
 
         // Depth-based color transition: warm clear olive-teal shallows -> deep jade-blue,
         // attenuated naturally at night so deep water tracks diurnal brightness.
@@ -375,7 +602,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float causticDepth = smoothstep(0.02, 0.14, waterDepth) * (1.0 - smoothstep(0.25, 1.35, waterDepth));
         float causticMask = causticDepth * max(L.y, 0.0) * sunStrength;
         if (causticMask > 0.005) {
-          float caustics = causticPattern(vWorldPos.xz, vFlow, uTime);
+          float caustics = causticPattern(vWorldPos.xz, vFlow, flowSpeed, uTime);
           vec3 causticTint = mix(vec3(0.12, 0.22, 0.15), uSunColor * 0.28, 0.55);
           baseWater += causticTint * caustics * causticMask;
         }
@@ -412,34 +639,50 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           surfaceColor += moonSpecColor * (moonTight + moonBroad) * specMask * moonStrength;
         }
 
-        // Subtle broken shoreline foam hint modulated by animated ripple noise and rain.
+        // Subtle broken shoreline foam advected cleanly via dual-phase flow + breeze.
         float shoreBand = smoothstep(-0.04, 0.04, vDepth) * (1.0 - smoothstep(0.05, 0.30, vDepth));
-        float foamNoise = valueNoise(vWorldPos.xz * 1.8 - vFlow * uTime * 0.6 + vec2(uTime * 0.12));
-        float foam = shoreBand * smoothstep(0.42, 0.78, foamNoise) * (0.28 + 0.22 * clamp(flowSpeed, 0.0, 1.0));
+        float foam = 0.0;
+        if (shoreBand > 0.002) {
+          float fPhase0 = fract(uTime * 0.18);
+          float fPhase1 = fract(uTime * 0.18 + 0.5);
+          float fBlend = abs(fPhase0 * 2.0 - 1.0);
+          vec2 foamAdv = vFlow * 2.4 + uWindDirection * 0.35;
+          float foamN0 = valueNoise(vWorldPos.xz * 1.8 - foamAdv * fPhase0);
+          float foamN1 = valueNoise(vWorldPos.xz * 1.8 - foamAdv * fPhase1 + vec2(13.7, 5.9));
+          float foamNoise = mix(foamN0, foamN1, fBlend);
+          foam = shoreBand * smoothstep(0.42, 0.78, foamNoise) * (0.28 + 0.22 * clamp(flowSpeed, 0.0, 1.0));
+        }
 
-        // Subtle flow-aligned river rapids whitewater streaks where flowSpeed is elevated.
+        // Flow-aligned river rapids whitewater streaks where flowSpeed is elevated.
         float rapidsMask = smoothstep(0.45, 0.95, flowSpeed) * smoothstep(0.02, 0.18, vDepth);
         float rapidsFoam = 0.0;
         if (rapidsMask > 0.004) {
-          vec2 flowDir = vFlow / max(flowSpeed, 0.0001);
-          vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
-          float along = dot(vWorldPos.xz, flowDir);
-          float across = dot(vWorldPos.xz, flowPerp);
-
           float rPhase0 = fract(uTime * 0.32);
           float rPhase1 = fract(uTime * 0.32 + 0.5);
-          float rBlend = abs(rPhase0 * 2.0 - 1.0);
-          float adv = flowSpeed * 5.2;
+          float rw0 = sin(WATER_PI * rPhase0);
+          float rw1 = sin(WATER_PI * rPhase1);
+          float rAdv0 = flowSpeed * 5.2 * rPhase0;
+          float rAdv1 = flowSpeed * 5.2 * rPhase1;
 
-          vec2 rp0 = vec2(along * 0.42 - adv * rPhase0, across * 2.2);
-          vec2 rp1 = vec2(along * 0.42 - adv * rPhase1 + 9.4, across * 2.2 + 4.7);
-          float streakA = mix(valueNoise(rp0), valueNoise(rp1), rBlend);
+          vec2 rg = vWorldPos.xz / FLOW_TILE_SIZE;
+          vec2 ri0 = floor(rg);
+          vec2 rf = fract(rg);
+          vec2 ru = rf * rf * (3.0 - 2.0 * rf);
 
-          vec2 rq0 = vec2(along * 0.78 - adv * rPhase0 * 1.25 + 3.2, across * 3.8);
-          vec2 rq1 = vec2(along * 0.78 - adv * rPhase1 * 1.25 + 12.6, across * 3.8 + 7.1);
-          float streakB = mix(valueNoise(rq0), valueNoise(rq1), rBlend);
+          float k00 = (1.0 - ru.x) * (1.0 - ru.y);
+          float k10 = ru.x * (1.0 - ru.y);
+          float k01 = (1.0 - ru.x) * ru.y;
+          float k11 = ru.x * ru.y;
+          float rNorm = inversesqrt(k00 * k00 + k10 * k10 + k01 * k01 + k11 * k11);
 
-          float streak = smoothstep(0.54, 0.86, streakA * 0.6 + streakB * 0.4);
+          float streakCentered =
+            rapidsStreakCell((rf - vec2(0.0, 0.0)) * FLOW_TILE_SIZE, ri0 + vec2(0.0, 0.0), flowDir, flowPerp, rAdv0, rAdv1, rw0, rw1) * k00 +
+            rapidsStreakCell((rf - vec2(1.0, 0.0)) * FLOW_TILE_SIZE, ri0 + vec2(1.0, 0.0), flowDir, flowPerp, rAdv0, rAdv1, rw0, rw1) * k10 +
+            rapidsStreakCell((rf - vec2(0.0, 1.0)) * FLOW_TILE_SIZE, ri0 + vec2(0.0, 1.0), flowDir, flowPerp, rAdv0, rAdv1, rw0, rw1) * k01 +
+            rapidsStreakCell((rf - vec2(1.0, 1.0)) * FLOW_TILE_SIZE, ri0 + vec2(1.0, 1.0), flowDir, flowPerp, rAdv0, rAdv1, rw0, rw1) * k11;
+
+          float streakVal = 0.5 + streakCentered * rNorm;
+          float streak = smoothstep(0.54, 0.86, streakVal);
           rapidsFoam = rapidsMask * streak * 0.52;
         }
 

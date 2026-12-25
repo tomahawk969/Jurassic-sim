@@ -19,9 +19,18 @@ const GRID_HALF = 250;
 const CELL_COUNT = GRID_DIM * GRID_DIM;
 
 const DECAY_DURATION_SECONDS = 180;
+const INV_DECAY_DURATION = 1 / DECAY_DURATION_SECONDS;
 const SPAWN_CLEAR_RADIUS = 8.5;
+const SPAWN_CLEAR_RADIUS_SQ = SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS;
 const VOLCANO_CRATER_EXCLUDE_RADIUS = 28;
+const VOLCANO_CRATER_EXCLUDE_RADIUS_SQ =
+  VOLCANO_CRATER_EXCLUDE_RADIUS * VOLCANO_CRATER_EXCLUDE_RADIUS;
 const MAX_DISPERSALS_PER_STEP = 16;
+const MAX_STEP_DT = 0.5;
+const MAX_PLANT_STEP_DT = 2.0;
+const MIN_SLICE_ACTIVE_PLANTS = 256;
+const MAX_SWEEP_SLICES = 4;
+const TOP_K_SCRATCH_CAPACITY = 128;
 
 const LAYER_SEED_ORDER: Record<FloraSpeciesConfig['canopyLayer'], number> = {
   canopy: 0,
@@ -63,22 +72,47 @@ export class FloraSimulation {
   // Static terrain properties cached per pool slot to avoid per-tick terrain queries.
   private readonly slotSpeciesIdx = new Int16Array(POOL_CAPACITY);
   private readonly slotBaseMoisture = new Float32Array(POOL_CAPACITY);
+  private readonly slotLastSimTime = new Float64Array(POOL_CAPACITY);
+
+  // Precomputed flat species tables to eliminate per-plant string comparisons and switches.
+  private readonly speciesLayerCode: Uint8Array;
+  private readonly speciesShadeAtten: Float32Array;
+  private readonly speciesCanopyShade: Float32Array;
+  private readonly speciesPrefMoistMin: Float32Array;
+  private readonly speciesPrefMoistMax: Float32Array;
+  private readonly speciesDroughtThreshold: Float32Array;
+  private readonly speciesLightReq: Float32Array;
+  private readonly speciesInvLightReq: Float32Array;
+  private readonly speciesGrowthRate: Float32Array;
+  private readonly speciesRecoveryRate: Float32Array;
+  private readonly speciesMaxAge: Float32Array;
+  private readonly speciesOldAgeThreshold: Float32Array;
+  private readonly speciesSeedInterval: Float32Array;
+  private readonly speciesEdibleNutrition: Float32Array;
+  private readonly speciesBlocksMovement: Uint8Array;
+  private readonly speciesTrunkRadius: Float32Array;
 
   // 25x25 spatial grid (20x20m cells over [-250, 250]).
   private readonly cellPlants: number[][] = new Array<number[]>(CELL_COUNT);
   private readonly cellCanopyCounts = new Uint16Array(CELL_COUNT);
   private readonly cellUnderstoryCounts = new Uint16Array(CELL_COUNT);
   private readonly cellGroundCounts = new Uint16Array(CELL_COUNT);
+  private readonly layerCounts: readonly [Uint16Array, Uint16Array, Uint16Array];
+  private readonly layerCaps = new Int32Array(3);
   // Local nutrient availability and a renewable proxy for small invertebrate prey.
   private readonly nutrients = new Float32Array(CELL_COUNT);
   private readonly insects = new Float32Array(CELL_COUNT).fill(1);
   private readonly cellShade = new Float32Array(CELL_COUNT);
   private readonly cellShadeDirty = new Uint8Array(CELL_COUNT);
+  private readonly dirtyShadeQueue = new Int16Array(CELL_COUNT);
+  private dirtyShadeCount = 0;
 
   private readonly spawnPoint: THREE.Vector3;
   private readonly volcanoSummit: THREE.Vector3;
   private readonly scratchFlow = new THREE.Vector2();
   private readonly scratchCandidates: CandidateMatch[] = [];
+  private readonly scratchTopSlots = new Int32Array(TOP_K_SCRATCH_CAPACITY);
+  private readonly scratchTopDistSq = new Float32Array(TOP_K_SCRATCH_CAPACITY);
 
   private quality: QualityPresetConfig;
   private cellCapCanopy = 7;
@@ -87,6 +121,8 @@ export class FloraSimulation {
   private maxActivePlants = 7200;
   private targetTotalPlants = 5000;
   private pioneerAccumSeconds = 0;
+  private simTimeSeconds = 0;
+  private sweepCursor = 0;
 
   private countSeeds = 0;
   private countSaplings = 0;
@@ -99,9 +135,50 @@ export class FloraSimulation {
     this.seed = seed;
     this.quality = quality;
     this.speciesList = getFloraSpeciesForEra(era);
+    this.layerCounts = [
+      this.cellCanopyCounts,
+      this.cellUnderstoryCounts,
+      this.cellGroundCounts,
+    ];
 
-    for (let i = 0; i < this.speciesList.length; i += 1) {
-      this.speciesById.set(this.speciesList[i].id, i);
+    const speciesCount = this.speciesList.length;
+    this.speciesLayerCode = new Uint8Array(speciesCount);
+    this.speciesShadeAtten = new Float32Array(speciesCount);
+    this.speciesCanopyShade = new Float32Array(speciesCount);
+    this.speciesPrefMoistMin = new Float32Array(speciesCount);
+    this.speciesPrefMoistMax = new Float32Array(speciesCount);
+    this.speciesDroughtThreshold = new Float32Array(speciesCount);
+    this.speciesLightReq = new Float32Array(speciesCount);
+    this.speciesInvLightReq = new Float32Array(speciesCount);
+    this.speciesGrowthRate = new Float32Array(speciesCount);
+    this.speciesRecoveryRate = new Float32Array(speciesCount);
+    this.speciesMaxAge = new Float32Array(speciesCount);
+    this.speciesOldAgeThreshold = new Float32Array(speciesCount);
+    this.speciesSeedInterval = new Float32Array(speciesCount);
+    this.speciesEdibleNutrition = new Float32Array(speciesCount);
+    this.speciesBlocksMovement = new Uint8Array(speciesCount);
+    this.speciesTrunkRadius = new Float32Array(speciesCount);
+
+    for (let i = 0; i < speciesCount; i += 1) {
+      const sp = this.speciesList[i];
+      this.speciesById.set(sp.id, i);
+      const layerCode = LAYER_SEED_ORDER[sp.canopyLayer];
+      this.speciesLayerCode[i] = layerCode;
+      this.speciesShadeAtten[i] = layerCode === 1 ? 0.55 : layerCode === 2 ? 0.85 : 0;
+      this.speciesCanopyShade[i] = sp.canopyShade;
+      this.speciesPrefMoistMin[i] = sp.preferredMoisture[0];
+      this.speciesPrefMoistMax[i] = sp.preferredMoisture[1];
+      this.speciesDroughtThreshold[i] = sp.preferredMoisture[0] * 0.45;
+      this.speciesLightReq[i] = sp.lightRequirement;
+      this.speciesInvLightReq[i] = 1 / Math.max(0.05, sp.lightRequirement);
+      this.speciesGrowthRate[i] = sp.growthRatePerSec;
+      this.speciesRecoveryRate[i] = sp.recoveryRatePerSec;
+      this.speciesMaxAge[i] = sp.maxAgeSeconds;
+      this.speciesOldAgeThreshold[i] = sp.maxAgeSeconds * 0.72;
+      this.speciesSeedInterval[i] = sp.seedIntervalSeconds;
+      this.speciesEdibleNutrition[i] = sp.edibleNutrition;
+      this.speciesBlocksMovement[i] = sp.blocksMovement ? 1 : 0;
+      this.speciesTrunkRadius[i] = sp.trunkRadiusM;
     }
 
     // Seed canopy first, then understory, then ground layer so shade-loving
@@ -172,161 +249,235 @@ export class FloraSimulation {
   }
 
   /**
-   * Advances all active plants through growth, environmental stress, stage
+   * Advances active plants through growth, environmental stress, stage
    * transitions, decay, and wind/water seed dispersal.
+   *
+   * At larger fixed steps (10x/100x time-lapse, `dt >= 0.08s`), the plant sweep
+   * is time-sliced across round-robin batches using exact per-slot elapsed time
+   * so CPU cost stays bounded while preserving long-term growth and ecology.
    */
   step(dt: number, env: FloraEnvironmentState): void {
-    if (dt <= 0) {
+    if (!Number.isFinite(dt) || dt <= 0) {
       return;
     }
 
-    const stepDt = Math.min(dt, 0.5);
+    const stepDt = Math.min(dt, MAX_STEP_DT);
+    this.simTimeSeconds += stepDt;
     this.recomputeAllDirtyShade();
-    for (let i = 0; i < CELL_COUNT; i++) {
-      this.nutrients[i] *= 1 - stepDt / 320;
+
+    const envMoistMult = Math.max(0, env.seasonMoistureMultiplier);
+    const envGrowthMult = Math.max(0, env.seasonGrowthMultiplier);
+    const envSunlight = Math.max(0, env.sunlightLevel);
+    const envWaterLevel = env.waterLevel;
+    const nutrientDecay = Math.max(0, 1 - stepDt / 320);
+    const insectGainBase =
+      stepDt * 0.004 * Math.max(0, env.seasonGrowthMultiplier + env.rainIntensity * 0.4);
+
+    for (let i = 0; i < CELL_COUNT; i += 1) {
+      this.nutrients[i] *= nutrientDecay;
+      const groundNorm = this.cellGroundCounts[i] * 0.25;
       const habitat =
-        0.28 + 0.44 * this.cellShade[i] + 0.28 * Math.min(1, this.cellGroundCounts[i] / 4);
-      this.insects[i] = Math.min(
-        1,
-        this.insects[i] +
-          stepDt * 0.004 * habitat * (env.seasonGrowthMultiplier + env.rainIntensity * 0.4),
-      );
+        0.28 + 0.44 * this.cellShade[i] + 0.28 * (groundNorm > 1 ? 1 : groundNorm);
+      const nextInsects = this.insects[i] + insectGainBase * habitat;
+      this.insects[i] = nextInsects > 1 ? 1 : nextInsects;
     }
 
     let dispersalsThisStep = 0;
-    let idx = 0;
-
-    while (idx < this.activeCount) {
-      const slotId = this.activeIndices[idx];
-      const plant = this.pool[slotId];
-      const speciesIdx = this.slotSpeciesIdx[slotId];
-      if (!plant.active || speciesIdx < 0) {
-        idx += 1;
-        continue;
-      }
-
-      const species = this.speciesList[speciesIdx];
-      const cellIdx = plant.cellIndex;
-
-      if (plant.stage === 'dead') {
-        plant.ageSeconds += stepDt;
-        plant.decayProgress += stepDt / DECAY_DURATION_SECONDS;
-        if (plant.decayProgress >= 1) {
-          this.deposit(plant.x, plant.z, 0.12);
-          this.deactivatePlant(slotId);
-          // Swap-remove moved the last active slot into `idx`; re-evaluate `idx`.
-          continue;
-        }
-        idx += 1;
-        continue;
-      }
-
-      plant.ageSeconds += stepDt;
-
-      // Evaluate local moisture suitability scaled by seasonal multiplier.
-      const localMoisture = clamp01(this.slotBaseMoisture[slotId] * env.seasonMoistureMultiplier);
-      const moistureFactor = computeRangeSuitability(
-        localMoisture,
-        species.preferredMoisture[0],
-        species.preferredMoisture[1],
-        0.2,
-      );
-
-      // Evaluate sunlight attenuated by cell canopy/understory shade.
-      const shade = this.cellShade[cellIdx];
-      let shadeAttenuation = 0;
-      if (species.canopyLayer === 'understory') {
-        shadeAttenuation = shade * 0.55;
-      } else if (species.canopyLayer === 'ground') {
-        shadeAttenuation = shade * 0.85;
-      }
-      const effectiveLight = env.sunlightLevel * (1 - shadeAttenuation);
-      const lightFactor =
-        effectiveLight >= species.lightRequirement
-          ? 1
-          : Math.max(0.25, effectiveLight / Math.max(0.05, species.lightRequirement));
-
-      // Evaluate local layer density headroom.
-      const layerCap = this.getLayerCap(species.canopyLayer);
-      const layerCount = this.getCellLayerCount(cellIdx, species.canopyLayer);
-      const headroom = Math.max(
-        0.2,
-        Math.min(1, (layerCap - layerCount + 1) / Math.max(1, layerCap)),
-      );
-
-      // Flooding or extreme drought causes gradual health stress; otherwise recover.
-      const flooded = env.waterLevel > plant.y + 0.35;
-      if (flooded) {
-        plant.health = Math.max(0, plant.health - 0.04 * stepDt);
-      } else if (localMoisture < species.preferredMoisture[0] * 0.45) {
-        plant.health = Math.max(0, plant.health - 0.008 * stepDt);
-      } else if (plant.health < 1) {
-        plant.health = Math.min(
-          1,
-          plant.health +
-            species.recoveryRatePerSec *
-              (1 + this.nutrients[cellIdx] * 0.9) *
-              moistureFactor *
-              env.seasonGrowthMultiplier *
-              stepDt,
+    const totalActiveAtStart = this.activeCount;
+    if (totalActiveAtStart > 0) {
+      let sliceCount = 1;
+      if (totalActiveAtStart > MIN_SLICE_ACTIVE_PLANTS && stepDt >= 0.08) {
+        sliceCount = Math.min(
+          MAX_SWEEP_SLICES,
+          Math.max(1, Math.floor(1.0 / stepDt + 1e-6)),
         );
       }
 
-      if (plant.health <= 0) {
-        this.transitionStage(plant, species, 'dead');
-        idx += 1;
-        continue;
-      }
+      const targetVisits =
+        sliceCount === 1
+          ? totalActiveAtStart
+          : Math.min(totalActiveAtStart, Math.ceil(totalActiveAtStart / sliceCount));
 
-      // Advance growth progress.
-      const effectiveGrowth =
-        species.growthRatePerSec *
-        (1 + this.nutrients[cellIdx] * 0.65) *
-        moistureFactor *
-        lightFactor *
-        env.seasonGrowthMultiplier *
-        headroom;
-      plant.growthProgress = Math.min(1, plant.growthProgress + effectiveGrowth * stepDt);
+      let idx = this.sweepCursor >= this.activeCount ? 0 : this.sweepCursor;
+      let visited = 0;
 
-      // Stage progression.
-      if (plant.stage === 'seed') {
-        if (plant.growthProgress >= 0.15) {
-          this.transitionStage(plant, species, 'sapling');
+      const nowSimTime = this.simTimeSeconds;
+      const pool = this.pool;
+      const activeIndices = this.activeIndices;
+      const slotSpeciesIdx = this.slotSpeciesIdx;
+      const slotBaseMoisture = this.slotBaseMoisture;
+      const slotLastSimTime = this.slotLastSimTime;
+      const nutrients = this.nutrients;
+      const cellShade = this.cellShade;
+      const layerCounts = this.layerCounts;
+      const layerCaps = this.layerCaps;
+      const speciesList = this.speciesList;
+      const speciesLayerCode = this.speciesLayerCode;
+      const speciesShadeAtten = this.speciesShadeAtten;
+      const speciesPrefMoistMin = this.speciesPrefMoistMin;
+      const speciesPrefMoistMax = this.speciesPrefMoistMax;
+      const speciesDroughtThreshold = this.speciesDroughtThreshold;
+      const speciesLightReq = this.speciesLightReq;
+      const speciesInvLightReq = this.speciesInvLightReq;
+      const speciesGrowthRate = this.speciesGrowthRate;
+      const speciesRecoveryRate = this.speciesRecoveryRate;
+      const speciesMaxAge = this.speciesMaxAge;
+      const speciesOldAgeThreshold = this.speciesOldAgeThreshold;
+      const speciesSeedInterval = this.speciesSeedInterval;
+
+      while (visited < targetVisits && this.activeCount > 0) {
+        if (idx >= this.activeCount) {
+          idx = 0;
         }
-      } else if (plant.stage === 'sapling') {
-        if (plant.growthProgress >= 0.45) {
-          this.transitionStage(plant, species, 'mature');
-        }
-      } else if (plant.stage === 'mature') {
-        if (plant.growthProgress >= 0.88 && plant.ageSeconds >= species.maxAgeSeconds * 0.72) {
-          this.transitionStage(plant, species, 'old');
-        }
-      } else if (plant.stage === 'old') {
-        if (plant.ageSeconds >= species.maxAgeSeconds) {
-          this.transitionStage(plant, species, 'dead');
+        const slotId = activeIndices[idx];
+        const plant = pool[slotId];
+        const speciesIdx = slotSpeciesIdx[slotId];
+        if (!plant.active || speciesIdx < 0) {
           idx += 1;
+          visited += 1;
           continue;
         }
-      }
 
-      // Seed/spore dispersal from mature & old healthy plants.
-      if ((plant.stage === 'mature' || plant.stage === 'old') && plant.health > 0.4) {
-        plant.seedCooldown -= stepDt;
-        if (plant.seedCooldown <= 0) {
-          plant.seedCooldown = species.seedIntervalSeconds * this.simRng.range(0.8, 1.25);
+        const rawPlantDt = nowSimTime - slotLastSimTime[slotId];
+        if (rawPlantDt <= 0) {
+          idx += 1;
+          visited += 1;
+          continue;
+        }
+        const plantDt =
+          rawPlantDt > MAX_PLANT_STEP_DT ? MAX_PLANT_STEP_DT : rawPlantDt;
+        slotLastSimTime[slotId] = nowSimTime;
 
+        const cellIdx = plant.cellIndex;
+
+        if (plant.stage === 'dead') {
+          plant.ageSeconds += plantDt;
+          plant.decayProgress = Math.min(
+            1,
+            plant.decayProgress + plantDt * INV_DECAY_DURATION,
+          );
+          if (plant.decayProgress >= 1) {
+            this.deposit(plant.x, plant.z, 0.12);
+            this.deactivatePlant(slotId);
+            // Swap-remove moved the last active slot into `idx`; re-evaluate `idx`.
+            visited += 1;
+            continue;
+          }
+          idx += 1;
+          visited += 1;
+          continue;
+        }
+
+        plant.ageSeconds += plantDt;
+
+        // Evaluate local moisture suitability scaled by seasonal multiplier.
+        const localMoisture = clamp01(slotBaseMoisture[slotId] * envMoistMult);
+        const moistureFactor = computeRangeSuitability(
+          localMoisture,
+          speciesPrefMoistMin[speciesIdx],
+          speciesPrefMoistMax[speciesIdx],
+          0.2,
+        );
+
+        // Evaluate sunlight attenuated by cell canopy/understory shade.
+        const effectiveLight =
+          envSunlight * (1 - cellShade[cellIdx] * speciesShadeAtten[speciesIdx]);
+        const lightFactor =
+          effectiveLight >= speciesLightReq[speciesIdx]
+            ? 1
+            : Math.max(0.25, effectiveLight * speciesInvLightReq[speciesIdx]);
+
+        // Evaluate local layer density headroom.
+        const layerCode = speciesLayerCode[speciesIdx];
+        const layerCap = layerCaps[layerCode];
+        const layerCount = layerCounts[layerCode][cellIdx];
+        const rawHeadroom = (layerCap - layerCount + 1) / (layerCap > 1 ? layerCap : 1);
+        const headroom = rawHeadroom < 0.2 ? 0.2 : rawHeadroom > 1 ? 1 : rawHeadroom;
+
+        const cellNutrient = nutrients[cellIdx];
+
+        // Flooding or extreme drought causes gradual health stress; otherwise recover.
+        if (envWaterLevel > plant.y + 0.35) {
+          plant.health = Math.max(0, plant.health - 0.04 * plantDt);
+        } else if (localMoisture < speciesDroughtThreshold[speciesIdx]) {
+          plant.health = Math.max(0, plant.health - 0.008 * plantDt);
+        } else if (plant.health < 1) {
+          plant.health = Math.min(
+            1,
+            plant.health +
+              speciesRecoveryRate[speciesIdx] *
+                (1 + cellNutrient * 0.9) *
+                moistureFactor *
+                envGrowthMult *
+                plantDt,
+          );
+        }
+
+        if (plant.health <= 0) {
+          this.transitionStage(plant, speciesList[speciesIdx], 'dead');
+          idx += 1;
+          visited += 1;
+          continue;
+        }
+
+        // Advance growth progress.
+        const effectiveGrowth =
+          speciesGrowthRate[speciesIdx] *
+          (1 + cellNutrient * 0.65) *
+          moistureFactor *
+          lightFactor *
+          envGrowthMult *
+          headroom;
+        plant.growthProgress = clamp01(plant.growthProgress + effectiveGrowth * plantDt);
+
+        // Stage progression.
+        if (plant.stage === 'seed') {
+          if (plant.growthProgress >= 0.15) {
+            this.transitionStage(plant, speciesList[speciesIdx], 'sapling');
+          }
+        } else if (plant.stage === 'sapling') {
+          if (plant.growthProgress >= 0.45) {
+            this.transitionStage(plant, speciesList[speciesIdx], 'mature');
+          }
+        } else if (plant.stage === 'mature') {
           if (
-            dispersalsThisStep < MAX_DISPERSALS_PER_STEP &&
-            this.activeCount < this.maxActivePlants &&
-            this.freeCount > 0
+            plant.growthProgress >= 0.88 &&
+            plant.ageSeconds >= speciesOldAgeThreshold[speciesIdx]
           ) {
-            dispersalsThisStep += 1;
-            this.tryDisperseSeed(plant, species, speciesIdx, env);
+            this.transitionStage(plant, speciesList[speciesIdx], 'old');
+          }
+        } else if (plant.stage === 'old') {
+          if (plant.ageSeconds >= speciesMaxAge[speciesIdx]) {
+            this.transitionStage(plant, speciesList[speciesIdx], 'dead');
+            idx += 1;
+            visited += 1;
+            continue;
           }
         }
+
+        // Seed/spore dispersal from mature & old healthy plants.
+        if ((plant.stage === 'mature' || plant.stage === 'old') && plant.health > 0.4) {
+          plant.seedCooldown -= plantDt;
+          if (plant.seedCooldown <= 0) {
+            plant.seedCooldown =
+              speciesSeedInterval[speciesIdx] * this.simRng.range(0.8, 1.25);
+
+            if (
+              dispersalsThisStep < MAX_DISPERSALS_PER_STEP &&
+              this.activeCount < this.maxActivePlants &&
+              this.freeCount > 0
+            ) {
+              dispersalsThisStep += 1;
+              this.tryDisperseSeed(plant, speciesList[speciesIdx], speciesIdx, env);
+            }
+          }
+        }
+
+        idx += 1;
+        visited += 1;
       }
 
-      idx += 1;
+      this.sweepCursor = this.activeCount > 0 ? idx % this.activeCount : 0;
     }
 
     // Wind-borne pioneer recolonization when living flora drops below 70% of target
@@ -383,7 +534,9 @@ export class FloraSimulation {
   browse(id: number) {
     const p = this.getPlantById(id);
     if (!p || p.stage === 'dead' || p.stage === 'seed' || p.health <= 0.15) return 0;
-    const nutrition = this.speciesList[this.slotSpeciesIdx[id]].edibleNutrition;
+    const speciesIdx = this.slotSpeciesIdx[id];
+    if (speciesIdx < 0) return 0;
+    const nutrition = this.speciesEdibleNutrition[speciesIdx];
     if (nutrition <= 0) return 0;
     const portion = Math.min(1, (p.health - 0.12) / 0.26);
     this.damagePlant(id, 0.26 * portion);
@@ -465,7 +618,7 @@ export class FloraSimulation {
    * of world `(x, z)`, ordered nearest-first up to `maxResults`.
    */
   findEdiblePlantsInRadius(x: number, z: number, radius: number, maxResults = 16): PlantRecord[] {
-    if (radius <= 0 || maxResults <= 0) {
+    if (radius <= 0 || maxResults <= 0 || this.activeCount === 0) {
       return [];
     }
 
@@ -474,6 +627,75 @@ export class FloraSimulation {
     const minCz = coordToCell(z - radius);
     const maxCz = coordToCell(z + radius);
     const radiusSq = radius * radius;
+    const limit = Math.min(maxResults, this.activeCount);
+
+    if (limit <= TOP_K_SCRATCH_CAPACITY) {
+      const topSlots = this.scratchTopSlots;
+      const topDistSq = this.scratchTopDistSq;
+      const pool = this.pool;
+      const slotSpeciesIdx = this.slotSpeciesIdx;
+      const speciesEdibleNutrition = this.speciesEdibleNutrition;
+
+      let count = 0;
+      let worstDistSq = radiusSq;
+
+      for (let cz = minCz; cz <= maxCz; cz += 1) {
+        const rowOffset = cz * GRID_DIM;
+        for (let cx = minCx; cx <= maxCx; cx += 1) {
+          const list = this.cellPlants[rowOffset + cx];
+          for (let i = 0; i < list.length; i += 1) {
+            const slotId = list[i];
+            const plant = pool[slotId];
+            if (
+              !plant.active ||
+              plant.stage === 'dead' ||
+              plant.stage === 'seed' ||
+              plant.health <= 0.15
+            ) {
+              continue;
+            }
+            const speciesIdx = slotSpeciesIdx[slotId];
+            if (speciesIdx < 0 || speciesEdibleNutrition[speciesIdx] <= 0) {
+              continue;
+            }
+
+            const dx = plant.x - x;
+            const dz = plant.z - z;
+            const distSq = dx * dx + dz * dz;
+            if (distSq > radiusSq) {
+              continue;
+            }
+            if (count === limit && distSq >= worstDistSq) {
+              continue;
+            }
+
+            let insertPos = count < limit ? count : limit - 1;
+            while (insertPos > 0 && distSq < topDistSq[insertPos - 1]) {
+              topDistSq[insertPos] = topDistSq[insertPos - 1];
+              topSlots[insertPos] = topSlots[insertPos - 1];
+              insertPos -= 1;
+            }
+            topDistSq[insertPos] = distSq;
+            topSlots[insertPos] = slotId;
+            if (count < limit) {
+              count += 1;
+            }
+            if (count === limit) {
+              worstDistSq = topDistSq[limit - 1];
+            }
+          }
+        }
+      }
+
+      if (count === 0) {
+        return [];
+      }
+      const results = new Array<PlantRecord>(count);
+      for (let i = 0; i < count; i += 1) {
+        results[i] = pool[topSlots[i]];
+      }
+      return results;
+    }
 
     this.scratchCandidates.length = 0;
 
@@ -493,7 +715,7 @@ export class FloraSimulation {
             continue;
           }
           const speciesIdx = this.slotSpeciesIdx[slotId];
-          if (speciesIdx < 0 || this.speciesList[speciesIdx].edibleNutrition <= 0) {
+          if (speciesIdx < 0 || this.speciesEdibleNutrition[speciesIdx] <= 0) {
             continue;
           }
 
@@ -512,7 +734,7 @@ export class FloraSimulation {
     }
 
     this.scratchCandidates.sort((a, b) => a.distSq - b.distSq);
-    const count = Math.min(maxResults, this.scratchCandidates.length);
+    const count = Math.min(limit, this.scratchCandidates.length);
     const results = new Array<PlantRecord>(count);
     for (let i = 0; i < count; i += 1) {
       results[i] = this.scratchCandidates[i].plant;
@@ -530,6 +752,10 @@ export class FloraSimulation {
     const maxCx = coordToCell(x + searchRadius);
     const minCz = coordToCell(z - searchRadius);
     const maxCz = coordToCell(z + searchRadius);
+    const pool = this.pool;
+    const slotSpeciesIdx = this.slotSpeciesIdx;
+    const speciesBlocksMovement = this.speciesBlocksMovement;
+    const speciesTrunkRadius = this.speciesTrunkRadius;
 
     for (let cz = minCz; cz <= maxCz; cz += 1) {
       const rowOffset = cz * GRID_DIM;
@@ -537,20 +763,15 @@ export class FloraSimulation {
         const list = this.cellPlants[rowOffset + cx];
         for (let i = 0; i < list.length; i += 1) {
           const slotId = list[i];
-          const plant = this.pool[slotId];
+          const speciesIdx = slotSpeciesIdx[slotId];
+          if (speciesIdx < 0 || speciesBlocksMovement[speciesIdx] === 0) {
+            continue;
+          }
+          const plant = pool[slotId];
           if (!plant.active || plant.stage === 'seed') {
             continue;
           }
           if (plant.stage === 'dead' && plant.decayProgress > 0.75) {
-            continue;
-          }
-
-          const speciesIdx = this.slotSpeciesIdx[slotId];
-          if (speciesIdx < 0) {
-            continue;
-          }
-          const species = this.speciesList[speciesIdx];
-          if (!species.blocksMovement) {
             continue;
           }
 
@@ -560,7 +781,7 @@ export class FloraSimulation {
           } else if (plant.stage === 'dead') {
             trunkScale = 0.7;
           }
-          const combined = species.trunkRadiusM * trunkScale + agentRadius;
+          const combined = speciesTrunkRadius[speciesIdx] * trunkScale + agentRadius;
           const dx = x - plant.x;
           const dz = z - plant.z;
           if (dx * dx + dz * dz < combined * combined) {
@@ -683,6 +904,7 @@ export class FloraSimulation {
       plant.cellIndex = -1;
       this.activePos[i] = -1;
       this.slotSpeciesIdx[i] = -1;
+      this.slotLastSimTime[i] = 0;
       this.freeStack[i] = POOL_CAPACITY - 1 - i;
     }
     this.freeCount = POOL_CAPACITY;
@@ -693,6 +915,9 @@ export class FloraSimulation {
     this.countOld = 0;
     this.countDead = 0;
     this.pioneerAccumSeconds = 0;
+    this.simTimeSeconds = 0;
+    this.sweepCursor = 0;
+    this.dirtyShadeCount = 0;
 
     for (let c = 0; c < CELL_COUNT; c += 1) {
       this.cellPlants[c].length = 0;
@@ -709,6 +934,9 @@ export class FloraSimulation {
     this.cellCapCanopy = Math.max(3, Math.round(7 * scale));
     this.cellCapUnderstory = Math.max(4, Math.round(10 * scale));
     this.cellCapGround = Math.max(8, Math.round(20 * scale));
+    this.layerCaps[0] = this.cellCapCanopy;
+    this.layerCaps[1] = this.cellCapUnderstory;
+    this.layerCaps[2] = this.cellCapGround;
     this.maxActivePlants = Math.min(
       POOL_CAPACITY - 200,
       Math.round(5600 * quality.foliageDensityMultiplier),
@@ -728,11 +956,12 @@ export class FloraSimulation {
       const tx = this.simRng.range(-246, 246);
       const tz = this.simRng.range(-246, 246);
 
-      if (
-        species.blocksMovement &&
-        Math.hypot(tx - this.spawnPoint.x, tz - this.spawnPoint.z) < SPAWN_CLEAR_RADIUS
-      ) {
-        continue;
+      if (species.blocksMovement) {
+        const sdx = tx - this.spawnPoint.x;
+        const sdz = tz - this.spawnPoint.z;
+        if (sdx * sdx + sdz * sdz < SPAWN_CLEAR_RADIUS_SQ) {
+          continue;
+        }
       }
 
       const cellIdx = coordsToCellIndex(tx, tz);
@@ -740,6 +969,10 @@ export class FloraSimulation {
         this.getCellLayerCount(cellIdx, species.canopyLayer) >=
         this.getLayerCap(species.canopyLayer)
       ) {
+        continue;
+      }
+
+      if (!this.passesCheapSiteCheck(tx, tz, species)) {
         continue;
       }
 
@@ -821,11 +1054,12 @@ export class FloraSimulation {
       const x = rng.range(-246, 246);
       const z = rng.range(-246, 246);
 
-      if (
-        species.blocksMovement &&
-        Math.hypot(x - this.spawnPoint.x, z - this.spawnPoint.z) < SPAWN_CLEAR_RADIUS
-      ) {
-        continue;
+      if (species.blocksMovement) {
+        const sdx = x - this.spawnPoint.x;
+        const sdz = z - this.spawnPoint.z;
+        if (sdx * sdx + sdz * sdz < SPAWN_CLEAR_RADIUS_SQ) {
+          continue;
+        }
       }
 
       const cellIdx = coordsToCellIndex(x, z);
@@ -833,6 +1067,10 @@ export class FloraSimulation {
         this.getCellLayerCount(cellIdx, species.canopyLayer) >=
         this.getLayerCap(species.canopyLayer)
       ) {
+        continue;
+      }
+
+      if (!this.passesCheapSiteCheck(x, z, species)) {
         continue;
       }
 
@@ -921,17 +1159,22 @@ export class FloraSimulation {
       return;
     }
 
-    if (
-      species.blocksMovement &&
-      Math.hypot(tx - this.spawnPoint.x, tz - this.spawnPoint.z) < SPAWN_CLEAR_RADIUS
-    ) {
-      return;
+    if (species.blocksMovement) {
+      const sdx = tx - this.spawnPoint.x;
+      const sdz = tz - this.spawnPoint.z;
+      if (sdx * sdx + sdz * sdz < SPAWN_CLEAR_RADIUS_SQ) {
+        return;
+      }
     }
 
     const cellIdx = coordsToCellIndex(tx, tz);
     if (
       this.getCellLayerCount(cellIdx, species.canopyLayer) >= this.getLayerCap(species.canopyLayer)
     ) {
+      return;
+    }
+
+    if (!this.passesCheapSiteCheck(tx, tz, species)) {
       return;
     }
 
@@ -950,6 +1193,30 @@ export class FloraSimulation {
       sample.moisture,
       'seed',
     );
+  }
+
+  private passesCheapSiteCheck(
+    x: number,
+    z: number,
+    species: FloraSpeciesConfig,
+  ): boolean {
+    const vdx = x - this.volcanoSummit.x;
+    const vdz = z - this.volcanoSummit.z;
+    if (vdx * vdx + vdz * vdz < VOLCANO_CRATER_EXCLUDE_RADIUS_SQ) {
+      return false;
+    }
+
+    const height = this.terrain.getHeightAt(x, z);
+    if (height < this.terrain.getEffectiveWaterLevel() + 0.08) {
+      return false;
+    }
+
+    const [minElev, maxElev] = species.preferredElevation;
+    if (height < minElev - 1.0 || height > maxElev + 2.0) {
+      return false;
+    }
+
+    return true;
   }
 
   private isSiteSuitable(
@@ -1062,6 +1329,7 @@ export class FloraSimulation {
 
     this.slotSpeciesIdx[slotId] = speciesIdx;
     this.slotBaseMoisture[slotId] = baseMoisture;
+    this.slotLastSimTime[slotId] = this.simTimeSeconds;
 
     // Register in dense active list.
     const pos = this.activeCount;
@@ -1074,7 +1342,7 @@ export class FloraSimulation {
     this.adjustCellLayerCount(cellIdx, species.canopyLayer, 1);
     this.incrementStageCount(stage, 1);
     if (species.canopyShade > 0) {
-      this.cellShadeDirty[cellIdx] = 1;
+      this.markCellShadeDirty(cellIdx);
     }
 
     return plant;
@@ -1094,7 +1362,7 @@ export class FloraSimulation {
       const species = this.speciesList[speciesIdx];
       this.adjustCellLayerCount(cellIdx, species.canopyLayer, -1);
       if (species.canopyShade > 0) {
-        this.cellShadeDirty[cellIdx] = 1;
+        this.markCellShadeDirty(cellIdx);
       }
     }
 
@@ -1127,6 +1395,7 @@ export class FloraSimulation {
     plant.active = false;
     plant.cellIndex = -1;
     this.slotSpeciesIdx[slotId] = -1;
+    this.slotLastSimTime[slotId] = 0;
 
     this.freeStack[this.freeCount] = slotId;
     this.freeCount += 1;
@@ -1148,7 +1417,7 @@ export class FloraSimulation {
       plant.decayProgress = 0;
     }
     if (species.canopyShade > 0 && plant.cellIndex >= 0) {
-      this.cellShadeDirty[plant.cellIndex] = 1;
+      this.markCellShadeDirty(plant.cellIndex);
     }
   }
 
@@ -1215,32 +1484,47 @@ export class FloraSimulation {
     }
   }
 
+  private markCellShadeDirty(cellIdx: number): void {
+    if (cellIdx >= 0 && this.cellShadeDirty[cellIdx] === 0) {
+      this.cellShadeDirty[cellIdx] = 1;
+      this.dirtyShadeQueue[this.dirtyShadeCount] = cellIdx;
+      this.dirtyShadeCount += 1;
+    }
+  }
+
   private recomputeAllDirtyShade(): void {
-    for (let c = 0; c < CELL_COUNT; c += 1) {
-      if (this.cellShadeDirty[c] === 0) {
-        continue;
-      }
+    const count = this.dirtyShadeCount;
+    if (count === 0) {
+      return;
+    }
+    this.dirtyShadeCount = 0;
+    const pool = this.pool;
+    const slotSpeciesIdx = this.slotSpeciesIdx;
+    const speciesCanopyShade = this.speciesCanopyShade;
+
+    for (let q = 0; q < count; q += 1) {
+      const c = this.dirtyShadeQueue[q];
       this.cellShadeDirty[c] = 0;
       const list = this.cellPlants[c];
       let shadeSum = 0;
       for (let i = 0; i < list.length; i += 1) {
         const slotId = list[i];
-        const plant = this.pool[slotId];
+        const plant = pool[slotId];
         if (!plant.active || plant.stage === 'dead' || plant.stage === 'seed') {
           continue;
         }
-        const speciesIdx = this.slotSpeciesIdx[slotId];
+        const speciesIdx = slotSpeciesIdx[slotId];
         if (speciesIdx < 0) {
           continue;
         }
-        const baseShade = this.speciesList[speciesIdx].canopyShade;
+        const baseShade = speciesCanopyShade[speciesIdx];
         if (baseShade <= 0) {
           continue;
         }
         const stageFactor = plant.stage === 'sapling' ? 0.45 : 1.0;
         shadeSum += baseShade * stageFactor;
       }
-      this.cellShade[c] = Math.min(0.85, shadeSum);
+      this.cellShade[c] = shadeSum > 0.85 ? 0.85 : shadeSum;
     }
   }
 }

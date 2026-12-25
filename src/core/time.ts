@@ -16,15 +16,29 @@ function wrapUnit(value: number): number {
   return normalized >= 1 ? 0 : normalized;
 }
 
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  if (value >= 1) {
+    return 1;
+  }
+  return value;
+}
+
 /**
  * Fixed-timestep simulation clock with pause, speed multipliers (1x / 10x / 100x),
- * accumulator clamping against spiral-of-death stalls, and normalized day progress.
+ * adaptive step sizing at high time scales, accumulator clamping against
+ * spiral-of-death stalls, and normalized day progress.
  */
 export class SimulationClock {
   static readonly DAY_DURATION_SECONDS = 600;
   static readonly FOREST_START = 0.296;
   private static readonly MAX_REAL_DELTA_SECONDS = 0.1;
   private static readonly MAX_STEPS_PER_FRAME = 120;
+  private static readonly MAX_STEPS_PER_FRAME_100X = 16;
+  private static readonly STEP_SECONDS_10X = 1 / 10;
+  private static readonly STEP_SECONDS_100X = 0.25;
 
   readonly fixedStepSeconds: number;
   private simTimeSeconds = 0;
@@ -73,6 +87,33 @@ export class SimulationClock {
   }
 
   /**
+   * Returns the active fixed simulation step size in seconds for the current
+   * time scale (1x: `fixedStepSeconds`, 10x: `max(fixedStepSeconds, 0.1)`,
+   * 100x: `max(fixedStepSeconds, 0.25)`).
+   */
+  getEffectiveStepSeconds(): number {
+    if (this.timeScale >= 100) {
+      return Math.max(
+        this.fixedStepSeconds,
+        SimulationClock.STEP_SECONDS_100X,
+      );
+    }
+    if (this.timeScale >= 10) {
+      return Math.max(
+        this.fixedStepSeconds,
+        SimulationClock.STEP_SECONDS_10X,
+      );
+    }
+    return this.fixedStepSeconds;
+  }
+
+  private getMaxStepsPerFrame(): number {
+    return this.timeScale >= 100
+      ? SimulationClock.MAX_STEPS_PER_FRAME_100X
+      : SimulationClock.MAX_STEPS_PER_FRAME;
+  }
+
+  /**
    * Returns normalized [0, 1) progress through the current simulation day,
    * starting at the configured time (default 0.25) when simTime is 0 and
    * shifted by any manual time-of-day offset.
@@ -107,15 +148,21 @@ export class SimulationClock {
 
   /**
    * Advances simulation time using a clamped real-time delta and invokes
-   * `onFixedStep` for each fixed step elapsed. Returns the interpolation alpha
-   * in [0, 1) for smooth rendering between fixed ticks.
+   * `onFixedStep(dt, isLastStep)` for each fixed step elapsed, using adaptive
+   * step sizing at 10x and 100x. Returns interpolation alpha in [0, 1]
+   * normalized to the active step size.
    */
   advance(
     realDeltaSeconds: number,
-    onFixedStep: (dt: number) => void,
+    onFixedStep: (dt: number, isLastStep: boolean) => void,
   ): number {
-    if (this.paused || realDeltaSeconds <= 0) {
-      return this.accumulatorSeconds / this.fixedStepSeconds;
+    const stepDt = this.getEffectiveStepSeconds();
+    if (
+      this.paused ||
+      !Number.isFinite(realDeltaSeconds) ||
+      realDeltaSeconds <= 0
+    ) {
+      return clamp01(this.accumulatorSeconds / stepDt);
     }
 
     const clampedReal = Math.min(
@@ -124,22 +171,23 @@ export class SimulationClock {
     );
     this.accumulatorSeconds += clampedReal * this.timeScale;
 
+    const maxSteps = this.getMaxStepsPerFrame();
     let steps = 0;
-    while (
-      this.accumulatorSeconds >= this.fixedStepSeconds &&
-      steps < SimulationClock.MAX_STEPS_PER_FRAME
-    ) {
-      this.simTimeSeconds += this.fixedStepSeconds;
-      onFixedStep(this.fixedStepSeconds);
-      this.accumulatorSeconds -= this.fixedStepSeconds;
-      steps += 1;
+    while (this.accumulatorSeconds >= stepDt && steps < maxSteps) {
+      const nextAccumulator = this.accumulatorSeconds - stepDt;
+      const nextSteps = steps + 1;
+      const isLastStep = nextAccumulator < stepDt || nextSteps >= maxSteps;
+      this.simTimeSeconds += stepDt;
+      onFixedStep(stepDt, isLastStep);
+      this.accumulatorSeconds = nextAccumulator;
+      steps = nextSteps;
     }
 
-    if (steps >= SimulationClock.MAX_STEPS_PER_FRAME) {
+    if (steps >= maxSteps) {
       // Drop leftover backlog if frame rate cannot keep up at high speed.
       this.accumulatorSeconds = 0;
     }
 
-    return this.accumulatorSeconds / this.fixedStepSeconds;
+    return clamp01(this.accumulatorSeconds / stepDt);
   }
 }

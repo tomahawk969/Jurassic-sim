@@ -1588,7 +1588,7 @@ async function bootstrap(): Promise<void> {
   let lastHudSyncMs = 0;
 
   gameLoop = new GameLoop(clock, {
-    onFixedUpdate: (dt) => {
+    onFixedUpdate: (dt, isLastStep) => {
       const simTime = clock.getSimTime();
       seasonState = seasonSystem.update(simTime);
       weatherState = weatherSystem.step(dt, simTime, seasonState);
@@ -1617,7 +1617,9 @@ async function bootstrap(): Promise<void> {
         seasonState,
       );
       faunaEnv.hazards = disasterManager.getActiveHazards();
-      faunaRenderer.captureStep();
+      if (isLastStep) {
+        faunaRenderer.captureStep();
+      }
       faunaSimulation.step(dt, faunaEnv);
     },
     onRender: (alpha, realDeltaSeconds) => {
@@ -1725,7 +1727,7 @@ async function bootstrap(): Promise<void> {
           ? selectedAnimalId
           : null;
       faunaRenderer.update(
-        Math.max(0, simTime - (1 - alpha) * clock.fixedStepSeconds),
+        Math.max(0, simTime - (1 - alpha) * clock.getEffectiveStepSeconds()),
         realDeltaSeconds,
         cameraManager.camera,
         activeSelectedId,

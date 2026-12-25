@@ -83,7 +83,7 @@ export function groundMaterial(
   humidity: number,
 ) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94 });
-  material.customProgramCacheKey = () => 'erosion-v2';
+  material.customProgramCacheKey = () => 'erosion-v3';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSoil = { value: tile };
     shader.uniforms.uWaterline = water;
@@ -130,56 +130,78 @@ export function groundMaterial(
       w/=max(dot(w,vec3(1.)),.001);
       vec4 rock=w.x*texture2D(uSoil,p.zy*vec2(.058,.14))+
         w.z*texture2D(uSoil,p.xy*vec2(.058,.14))+w.y*loam;
+      vec4 rockFine=w.x*texture2D(uSoil,p.zy*vec2(.19,.34))+
+        w.z*texture2D(uSoil,p.xy*vec2(.19,.34))+w.y*chips;
       float slope=1.-clamp(groundNormal.y,0.,1.);
-      float cliff=smoothstep(.035,.21,slope+.09*(loam.r-.5));
+      float cliff=smoothstep(.032,.20,slope+.09*(loam.r-.5));
+      float steepRock=smoothstep(.085,.30,slope+.06*(rock.r-.5));
+      float baseLuma=dot(diffuseColor.rgb,vec3(.3,.59,.11));
+      float darkVolcanic=smoothstep(.105,.042,baseLuma)*smoothstep(20.,38.,p.y);
+      float volcanicFlank=clamp(darkVolcanic*(.55+.45*smoothstep(.03,.18,slope))+
+        smoothstep(32.,58.,p.y)*steepRock*.65,0.,1.);
+      float sedimentaryCliff=cliff*(1.-darkVolcanic*.78);
       float above=p.y-uWaterline+.26*(loam.r-.5);
-      float film=uRainFilm*(.53+.47*smoothstep(.31,.61,loam.r))*(1.-.6*cliff);
-      float wet=max(film,1.-smoothstep(-.05,.54,above));
+      float film=uRainFilm*(.53+.47*smoothstep(.31,.61,loam.r))*(1.-.58*cliff);
+      float riverbankWet=1.-smoothstep(-.06,.76,above);
       vec2 local=(st-uWindow.xy)*uWindow.z;
       float shade=texture2D(uContact,local+.5).r*(1.-smoothstep(.4,.49,max(abs(local.x),abs(local.y))));
-      float beach=1.-smoothstep(.25,2.1,abs(above));
+      float beach=1.-smoothstep(.22,2.15,abs(above));
       float moistZone=clamp(damp*.56+uHumidity*.36,0.,1.);
       float mossNoise=(.55-broad.r)*.72+(.54-patchTex.r)*.52+(.52-loam.r)*.50+(.5-chips.r)*.20;
-      float moss=smoothstep(.42,.82,moistZone+mossNoise);
-      moss*=(1.-beach)*(1.-cliff)*smoothstep(.05,.38,above);
+      float moss=smoothstep(.44,.84,moistZone+mossNoise);
+      moss*=(1.-beach)*(1.-cliff)*(1.-darkVolcanic)*smoothstep(.08,.42,above);
       float humus=smoothstep(.30,.80,damp*.60+uHumidity*.24+(.54-patchTex.r)*.44+shade*.52);
-      humus*=(1.-beach)*(1.-cliff);
+      humus*=(1.-beach)*(1.-cliff)*(1.-darkVolcanic*.85);
       float litterPatch=smoothstep(.32,.74,patchTex.r*.46+loam.r*.38+(1.-chips.g)*.30+shade*.38);
       float litterDapple=smoothstep(.26,.78,chips.r*.52+grit.r*.48);
-      float litter=litterPatch*(1.-cliff)*(1.-beach*.85)*(1.-moss*.55)*smoothstep(.16,.62,damp+uHumidity*.36);
+      float litter=litterPatch*(1.-cliff)*(1.-beach*.85)*(1.-moss*.55)*(1.-darkVolcanic*.85)*
+        smoothstep(.16,.62,damp+uHumidity*.36);
       float slopeBand=smoothstep(.015,.16,slope);
       float drySlope=slopeBand*(1.-moss*.78)*smoothstep(.18,.74,1.-damp*.78+(broad.r-.5)*.45);
       float strata=.5+.5*sin(p.y*5.4+broad.r*4.8+patchTex.r*2.6);
-      float gravel=smoothstep(.30,.68,loam.r+.20*beach+.34*drySlope*(.55+.45*strata)-.18*moss);
-      float bedding=sin(p.y*8.+rock.r*5.+p.x*.22+p.z*.09);
+      float gravel=smoothstep(.28,.66,loam.r+.26*beach+.36*drySlope*(.55+.45*strata)+.22*darkVolcanic-.18*moss);
+      float bedCoord=p.y*1.45+p.x*.038-p.z*.026+broad.r*2.1+rock.r*.85;
+      float bedMajor=sin(bedCoord*2.4);
+      float bedMinor=sin(bedCoord*6.8+rockFine.r*1.6);
+      float bedLedge=smoothstep(-.18,.64,bedMajor*.68+bedMinor*.32);
+      float bedSeam=1.-smoothstep(.0,.23,abs(fract(bedCoord*.38+.25)-.5));
+      float bedding=bedMajor*.62+bedMinor*.38-bedSeam*.58;
       float pebbles=chips.b*gravel;
-      float finePebbles=grit.b*(gravel*.65+drySlope*.45);
-      float aggregate=max(pebbles,finePebbles*.72);
-      float value=1.12+(broad.r-.5)*1.08+(patchTex.r-.5)*.54+(loam.r-.5)*.96+(grit.r-.5)*1.32+
-        (chips.r-.5)*.78+aggregate*.56-(1.-chips.g)*gravel*.26;
+      float finePebbles=grit.b*(gravel*.70+drySlope*.48+darkVolcanic*.42);
+      float aggregate=max(pebbles,finePebbles*.76);
+      float screeZone=clamp(darkVolcanic*smoothstep(.03,.24,slope)+steepRock*smoothstep(24.,46.,p.y)*.45,0.,1.);
+      float value=1.12+(broad.r-.5)*1.08+(patchTex.r-.5)*.54+(loam.r-.5)*.96+(grit.r-.5)*1.34+
+        (chips.r-.5)*.80+aggregate*.62-(1.-chips.g)*gravel*.36;
       float bare=smoothstep(.54,.76,loam.r*.52+broad.r*.48)*(1.-cliff)*(1.-beach)*(1.-moss*.72)*(1.-litter*.5);
-      vec3 mossTint=mix(vec3(.56,1.18,.50),vec3(.78,1.26,.58),chips.a*.6+grit.r*.4);
+      vec3 mossTint=mix(vec3(.56,1.14,.50),vec3(.76,1.22,.56),chips.a*.6+grit.r*.4);
       vec3 litterTint=mix(vec3(.82,.68,.50),vec3(1.18,.90,.56),litterDapple*(.45+.55*chips.a));
-      vec3 pebbleTint=mix(vec3(.84,.82,.78),vec3(1.16,1.06,.92),chips.a*.65+grit.a*.35);
+      vec3 pebbleTint=mix(vec3(.76,.74,.70),vec3(1.18,1.08,.94),chips.a*.65+grit.a*.35);
+      vec3 strataTint=mix(vec3(.84,.78,.72),vec3(1.15,1.08,.96),bedLedge);
       diffuseColor.rgb*=mix(vec3(1.),vec3(.76,.80,.66),humus*.55);
       diffuseColor.rgb*=mix(vec3(1.),vec3(1.26,.94,.78),bare);
       diffuseColor.rgb*=mix(vec3(1.),litterTint,litter*.72);
       diffuseColor.rgb*=mix(vec3(1.),mossTint,moss);
-      diffuseColor.rgb*=mix(vec3(1.),pebbleTint,clamp(aggregate*.82+drySlope*strata*.30,0.,.82));
-      diffuseColor.rgb*=mix(vec3(1.),vec3(1.23,1.11,.96),beach);
-      diffuseColor.rgb*=max(.32,value)*mix(1.,.6+rock.g*.33+rock.a*.34+bedding*.12,cliff);
-      diffuseColor.rgb*=(1.-.31*wet)*(1.-shade);
-      diffuseColor.rgb*=mix(vec3(1.),vec3(.82,1.16,.72),shade*damp*1.7);
-      float relief=.006*grit.r+.0045*finePebbles+.018*chips.r+.017*aggregate+
-        .008*moss*(chips.r-.5)+.007*litter*(grit.r-.5)+.011*drySlope*strata+.062*loam.r+
-        cliff*(.124*rock.g+.046*rock.a+.022*bedding);
+      diffuseColor.rgb*=mix(vec3(1.),pebbleTint,clamp(aggregate*.86+drySlope*strata*.32+beach*gravel*.24,0.,.88));
+      diffuseColor.rgb*=mix(vec3(1.),vec3(1.20,1.09,.94),beach*(1.-riverbankWet*.65));
+      diffuseColor.rgb*=mix(vec3(1.),strataTint,sedimentaryCliff*.46);
+      diffuseColor.rgb*=(1.-bedSeam*.26*sedimentaryCliff);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.70,.68,.67)+vec3((rockFine.g-.5)*.34+rockFine.b*.22),screeZone*.58);
+      diffuseColor.rgb*=max(.30,value)*mix(1.,.58+rock.g*.30+rockFine.g*.16+rock.a*.28+bedding*.14*(1.-darkVolcanic*.65),cliff);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.54,.52,.48),clamp(riverbankWet*(.54+.26*(1.-loam.r)+.18*(1.-chips.g)),0.,1.));
+      diffuseColor.rgb*=(1.-.26*film)*(1.-shade);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.82,1.14,.72),shade*damp*1.6);
+      float cragWeight=clamp(max(cliff,steepRock)*.85+volcanicFlank*.72,0.,1.25);
+      float relief=.006*grit.r+.0052*finePebbles+.018*chips.r+.023*aggregate*(1.+.45*beach)+
+        .008*moss*(chips.r-.5)+.007*litter*(grit.r-.5)+.014*drySlope*strata+.062*loam.r+
+        cliff*(.165*rock.g+.082*rockFine.g+.056*rock.a+.052*bedding*(1.-darkVolcanic*.68))+
+        cragWeight*(.105*rockFine.r+.068*(rock.r-.5)+.054*chips.b*screeZone);
     `,
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `
       #include <roughnessmap_fragment>
-      roughnessFactor=clamp(.94+.04*moss+.03*litter-.48*wet-.19*aggregate-.10*cliff-.05*drySlope*strata,.24,.98);
+      roughnessFactor=clamp(.94+.04*moss+.03*litter-.52*riverbankWet-.38*film-.21*aggregate-.12*cliff-.10*rockFine.b*screeZone-.05*drySlope*strata,.20,.98);
     `,
         )
         .replace(
@@ -189,8 +211,11 @@ export function groundMaterial(
       vec3 dx=dFdx(-vViewPosition), dy=dFdy(-vViewPosition);
       vec3 tx=cross(dy,normal), ty=cross(normal,dx);
       float det=dot(dx,tx);
-      vec3 grad=sign(det)*(tx*dFdx(relief)+ty*dFdy(relief))/max(abs(det),1.e-9);
-      normal=normalize(normal-grad*min(.62,.38/max(length(grad),.001)));
+      vec3 grad=sign(det)*(tx*dFdx(relief)+ty*dFdy(relief))/max(abs(det),1.e-7);
+      float cragClamp=clamp(cragWeight,0.,1.);
+      float maxGradScale=mix(.62,.94,cragClamp);
+      float maxNormalBend=mix(.38,.68,cragClamp);
+      normal=normalize(normal-grad*min(maxGradScale,maxNormalBend/max(length(grad),.001)));
     `,
         );
   };

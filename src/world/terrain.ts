@@ -53,16 +53,30 @@ interface RiverNode {
   tz: number;
   halfWidth: number;
   bedDepth: number;
+  curvature: number;
   t: number;
 }
 
 interface RiverProjection {
   distance: number;
+  signedDist: number;
   t: number;
   tx: number;
   tz: number;
   halfWidth: number;
   bedDepth: number;
+  curvature: number;
+}
+
+interface VolcanoSurfaceMetrics {
+  active: boolean;
+  q: number;
+  rEff: number;
+  gully: number;
+  ridge: number;
+  rimBand: number;
+  breach: number;
+  benchRiser: number;
 }
 
 /**
@@ -196,6 +210,10 @@ export class TerrainSystem {
   private readonly volcanoConeAmplitude: number;
   private readonly volcanoCalderaDepth: number;
   private readonly volcanoNotchAngle: number;
+  private readonly volcanoAxisCos: number;
+  private readonly volcanoAxisSin: number;
+  private readonly volcanoButtressAngle: number;
+  private readonly volcanoCragPhase: number;
   private readonly volcanoSummitPos: THREE.Vector3;
 
   private readonly riverNodes: RiverNode[] = [];
@@ -215,8 +233,18 @@ export class TerrainSystem {
   private chunkMeshes: THREE.Mesh[] = [];
   private currentGridSize = 0;
 
-  // Scratch vectors and resolved era soil palette to avoid per-vertex allocations.
+  // Scratch structs/vectors and resolved era soil palette to avoid per-vertex allocations.
   private readonly scratchColor = new THREE.Color();
+  private readonly volcanoMetrics: VolcanoSurfaceMetrics = {
+    active: false,
+    q: 1,
+    rEff: 0,
+    gully: 0,
+    ridge: 0,
+    rimBand: 0,
+    breach: 0,
+    benchRiser: 0,
+  };
   private readonly colorWaterbed: THREE.Color;
   private readonly colorShore: THREE.Color;
   private readonly colorValleyLow: THREE.Color;
@@ -263,27 +291,31 @@ export class TerrainSystem {
     this.volcanoZ = Math.sin(volcanoAngle) * volcanoDist;
     this.volcanoBaseRadius = volcanoRng.range(92, 106);
     this.volcanoRimRadius = volcanoRng.range(13.5, 16.5);
-    const targetSummitHeight = volcanoRng.range(83, 89.5);
-    this.volcanoCalderaDepth = volcanoRng.range(17, 22);
+    const targetSummitHeight = volcanoRng.range(85.5, 92.0);
+    this.volcanoCalderaDepth = volcanoRng.range(20.0, 24.5);
     this.volcanoNotchAngle = volcanoRng.range(0, Math.PI * 2);
+    const volcanoAxisAngle = volcanoRng.range(0, Math.PI * 2);
+    this.volcanoAxisCos = Math.cos(volcanoAxisAngle);
+    this.volcanoAxisSin = Math.sin(volcanoAxisAngle);
+    this.volcanoButtressAngle = this.volcanoNotchAngle + volcanoRng.range(1.65, 2.75);
+    this.volcanoCragPhase = volcanoRng.range(0, Math.PI * 2);
 
     // Build meandering river before calibrating volcano summit & spawn point.
     this.buildRiverPath(rng.fork('river'), volcanoAngle);
 
-    // Calibrate volcano cone amplitude so the rim consistently reaches 84-92m.
-    const rimTestAngle = this.volcanoNotchAngle + Math.PI;
-    const rimTestX = this.volcanoX + Math.cos(rimTestAngle) * this.volcanoRimRadius;
-    const rimTestZ = this.volcanoZ + Math.sin(rimTestAngle) * this.volcanoRimRadius;
-    const baseUnderRim = this.evaluateValleyAndHills(rimTestX, rimTestZ);
-    const qRim = this.volcanoRimRadius / this.volcanoBaseRadius;
-    const coneFactorAtRim = Math.pow(1 - qRim, 2.2) * (1 + 2.2 * qRim);
-    const calderaAtRim =
-      this.volcanoCalderaDepth *
-      Math.exp(
-        -(this.volcanoRimRadius * this.volcanoRimRadius) / (2 * (this.volcanoRimRadius * 0.66) ** 2),
-      );
-    const neededConeAtRim = Math.max(48, targetSummitHeight - baseUnderRim + calderaAtRim);
-    this.volcanoConeAmplitude = neededConeAtRim / Math.max(0.5, coneFactorAtRim);
+    // Calibrate stratovolcano cone amplitude iteratively so the highest jagged rim crag
+    // consistently lands inside ~85-93m across seeds and eras.
+    let calibratedAmp = 76;
+    this.volcanoConeAmplitude = calibratedAmp;
+    for (let iter = 0; iter < 4; iter += 1) {
+      const peakRimY = this.measureVolcanoPeakRimY();
+      const delta = targetSummitHeight - peakRimY;
+      calibratedAmp = Math.max(46, calibratedAmp + delta / 0.9);
+      this.volcanoConeAmplitude = calibratedAmp;
+      if (Math.abs(delta) < 0.08) {
+        break;
+      }
+    }
 
     // Compute exact summit/crater rim coordinate for sky plume and camera framing.
     this.volcanoSummitPos = this.computeVolcanoSummit();
@@ -569,27 +601,76 @@ export class TerrainSystem {
     let minZ = Infinity;
     let maxZ = -Infinity;
 
-    this.riverNodes.length = 0;
-    for (let i = 0; i < rawPoints.length; i += 1) {
+    // Precompute signed meander curvature along the river so outer bends carve steep
+    // cut-banks while inner bends form gentle gravelly/sandy point bars.
+    const nodeCount = rawPoints.length;
+    const rawCurvatures = new Float32Array(nodeCount);
+    const tangentsX = new Float32Array(nodeCount);
+    const tangentsZ = new Float32Array(nodeCount);
+
+    for (let i = 0; i < nodeCount; i += 1) {
       const curr = rawPoints[i];
       const prev = rawPoints[Math.max(0, i - 1)];
-      const next = rawPoints[Math.min(rawPoints.length - 1, i + 1)];
+      const next = rawPoints[Math.min(nodeCount - 1, i + 1)];
 
       const txRaw = next.x - prev.x;
       const tzRaw = next.z - prev.z;
       const tLen = Math.hypot(txRaw, tzRaw) || 1;
+      const tx = txRaw / tLen;
+      const tz = tzRaw / tLen;
+      tangentsX[i] = tx;
+      tangentsZ[i] = tz;
 
+      if (i > 0 && i < nodeCount - 1) {
+        const inX = curr.x - prev.x;
+        const inZ = curr.z - prev.z;
+        const outX = next.x - curr.x;
+        const outZ = next.z - curr.z;
+        const inLen = Math.hypot(inX, inZ);
+        const outLen = Math.hypot(outX, outZ);
+        if (inLen > 1e-4 && outLen > 1e-4) {
+          const dTx = outX / outLen - inX / inLen;
+          const dTz = outZ / outLen - inZ / inLen;
+          const ds = 0.5 * (inLen + outLen);
+          // Positive when turning toward left normal N = (-tz, tx) => +N side is inner point bar.
+          rawCurvatures[i] = (dTx * -tz + dTz * tx) / Math.max(1.0, ds);
+        }
+      }
+    }
+
+    // Two binomial smoothing passes keep bank asymmetry C1-continuous along the meander.
+    let curvA = rawCurvatures;
+    let curvB = new Float32Array(nodeCount);
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let i = 0; i < nodeCount; i += 1) {
+        const iM2 = Math.max(0, i - 2);
+        const iM1 = Math.max(0, i - 1);
+        const iP1 = Math.min(nodeCount - 1, i + 1);
+        const iP2 = Math.min(nodeCount - 1, i + 2);
+        curvB[i] =
+          (curvA[iM2] + 4 * curvA[iM1] + 6 * curvA[i] + 4 * curvA[iP1] + curvA[iP2]) / 16;
+      }
+      const tmp = curvA;
+      curvA = curvB;
+      curvB = tmp;
+    }
+
+    this.riverNodes.length = 0;
+    for (let i = 0; i < nodeCount; i += 1) {
+      const curr = rawPoints[i];
       const widthScale = 0.72 + 0.42 * smoothstep(0.05, 0.92, curr.t);
       const halfWidth = baseHalfWidth * widthScale;
       const bedDepth = baseDepth * (0.85 + 0.25 * smoothstep(0.1, 0.9, curr.t));
+      const normalizedCurvature = Math.tanh(curvA[i] * 26.0);
 
       this.riverNodes.push({
         x: curr.x,
         z: curr.z,
-        tx: txRaw / tLen,
-        tz: tzRaw / tLen,
+        tx: tangentsX[i],
+        tz: tangentsZ[i],
         halfWidth,
         bedDepth,
+        curvature: normalizedCurvature,
         t: curr.t,
       });
 
@@ -599,11 +680,38 @@ export class TerrainSystem {
       if (curr.z > maxZ) maxZ = curr.z;
     }
 
-    const pad = 28;
+    const pad = 36;
     this.riverMinX = minX - pad;
     this.riverMaxX = maxX + pad;
     this.riverMinZ = minZ - pad;
     this.riverMaxZ = maxZ + pad;
+  }
+
+  private sampleDrainageGully(x: number, z: number, warpX: number, warpZ: number): number {
+    const lx = x - this.lakeX;
+    const lz = z - this.lakeZ;
+    const lakeDist = Math.hypot(lx, lz);
+    const basinDrainMask = smoothstep(this.lakeRadius * 0.88, this.lakeRadius * 1.38, lakeDist);
+    if (basinDrainMask <= 0.001) {
+      return 0;
+    }
+
+    // Dendritic valley wash network carved along inverted-ridge zero contours.
+    const gx = x * 0.021 + warpX * 0.042;
+    const gz = z * 0.021 + warpZ * 0.042;
+    const washDist = Math.abs(this.ridgeNoise.sample(gx + 5.7, gz - 3.9));
+    const dendriticGully = Math.pow(1 - smoothstep(0.0, 0.21, washDist), 1.65);
+
+    // Radial tributary rills converging from foothills toward the lake basin (seam-free).
+    const invL = 1 / Math.max(1, lakeDist);
+    const lux = lx * invL;
+    const luz = lz * invL;
+    const rillDist = Math.abs(
+      this.detailNoise.sample(lux * 5.2 + warpX * 0.032, luz * 5.2 + warpZ * 0.032),
+    );
+    const radialGully = Math.pow(1 - smoothstep(0.0, 0.22, rillDist), 1.8);
+
+    return Math.min(1, dendriticGully * 0.78 + radialGully * 0.58) * basinDrainMask;
   }
 
   private evaluateValleyAndHills(x: number, z: number): number {
@@ -615,51 +723,199 @@ export class TerrainSystem {
     const rz = (z + warpZ) * 1.03;
     const radialDist = Math.hypot(rx, rz);
 
-    // Gentle rolling valley floor (dry ~8-15m).
-    const valleyRolls = this.baseNoise.fbm(x * 0.011, z * 0.011, 4) * 3.8;
-    const valleyDetail = this.detailNoise.fbm(x * 0.036, z * 0.036, 3) * 0.9;
-    const valleyFloor = 10.6 + valleyRolls + valleyDetail;
+    // Multi-scale valley floor relief: broad swells, medium undulations, and ground hummocks.
+    const valleyRolls = this.baseNoise.fbm(x * 0.011, z * 0.011, 4) * 4.1;
+    const valleyDetail = this.detailNoise.fbm(x * 0.036, z * 0.036, 3) * 1.05;
+    const hummocks = this.detailNoise.fbm(x * 0.074 + 19.4, z * 0.074 - 13.7, 2) * 0.44;
+    const rawValley = 10.6 + valleyRolls;
 
     // Surrounding hills rising smoothly around the outer valley rim (28-55m).
     const rimMask = smoothstep(126, 232, radialDist);
     const outerFloorBoost = smoothstep(208, 250, radialDist) * 7.0;
     const ridgeSignal = this.ridgeNoise.ridged(x * 0.0085 + 3.2, z * 0.0085 - 2.1, 4);
-    const hillMass = 13.5 + ridgeSignal * 22.0 + Math.max(0, valleyRolls) * 0.9;
+    const hillMass = 13.5 + ridgeSignal * 22.5 + Math.max(0, valleyRolls) * 0.9;
 
-    return valleyFloor + rimMask * hillMass + outerFloorBoost;
+    // Subtle Morrison Formation alluvial terraces (smooth C-infinity stepped benches).
+    const valleyAboveWater = Math.max(0, rawValley - (this.waterLevel + 0.9));
+    const terracePhaseWarp = this.baseNoise.sample(x * 0.014 + 4.1, z * 0.014 - 8.3) * 0.34;
+    const terraceStep = 3.25;
+    const terraceU = valleyAboveWater / terraceStep + terracePhaseWarp;
+    const terraceMask =
+      (1 - rimMask * 0.72) *
+      smoothstep(0.6, 2.5, valleyAboveWater) *
+      (1 - smoothstep(10.5, 16.0, valleyAboveWater));
+    const terraceWave =
+      -(
+        (0.64 * Math.sin(terraceU * Math.PI * 2)) / (Math.PI * 2) +
+        (0.13 * Math.sin(terraceU * Math.PI * 4)) / (Math.PI * 4)
+      ) *
+      terraceStep *
+      terraceMask;
+
+    // Subtle sedimentary sandstone benches across the surrounding upland foothills.
+    const hillStrataU = (rimMask * hillMass) / 6.2 + terracePhaseWarp * 0.6;
+    const hillBenches =
+      -((0.44 * Math.sin(hillStrataU * Math.PI * 2)) / (Math.PI * 2)) *
+      6.2 *
+      smoothstep(0.18, 0.72, rimMask);
+
+    let height =
+      rawValley +
+      terraceWave +
+      valleyDetail * (1 - rimMask * 0.25) +
+      hummocks * (1 - rimMask * 0.35) +
+      rimMask * hillMass +
+      hillBenches +
+      outerFloorBoost;
+
+    // Eroded drainage gullies draining down-slope toward the central basin/river.
+    const gully = this.sampleDrainageGully(x, z, warpX, warpZ);
+    if (gully > 0.001) {
+      const rawGullyDepth = gully * (0.95 + rimMask * 1.45);
+      // Keep inland drainage washes strictly above dry valley floor margin.
+      const dryMargin = Math.max(0, height - (this.waterLevel + 0.85));
+      height -= Math.min(rawGullyDepth, dryMargin * 0.62);
+    }
+
+    return height;
   }
 
   private evaluateVolcanoOffset(x: number, z: number): number {
+    return this.evaluateVolcanoInternal(x, z, false);
+  }
+
+  private evaluateVolcanoInternal(x: number, z: number, recordMetrics: boolean): number {
     const dx = x - this.volcanoX;
     const dz = z - this.volcanoZ;
     const r = Math.hypot(dx, dz);
-    if (r >= this.volcanoBaseRadius) {
+    const maxInfluence = this.volcanoBaseRadius * 1.42;
+    if (r >= maxInfluence) {
+      if (recordMetrics) {
+        this.volcanoMetrics.active = false;
+      }
       return 0;
     }
 
-    const q = r / this.volcanoBaseRadius;
-    const coneProfile = Math.pow(1 - q, 2.2) * (1 + 2.2 * q);
-
-    // Radial basalt ribs & erosion gullies along the volcano flanks.
+    const rSafe = Math.max(1e-4, r);
+    const ux = dx / rSafe;
+    const uz = dz / rSafe;
     const angle = Math.atan2(dz, dx);
-    const flankMask = smoothstep(this.volcanoRimRadius * 0.8, this.volcanoRimRadius * 2.1, r) * (1 - q);
-    const radialRibs =
-      (Math.sin(angle * 7 + this.volcanoNotchAngle) * 0.5 +
-        this.ridgeNoise.ridged(Math.cos(angle) * 2.4 + q * 3.2, Math.sin(angle) * 2.4 + q * 3.2, 3) -
-        0.45) *
-      4.2 *
-      flankMask;
 
-    // Smooth Gaussian caldera crater depression at the summit.
-    const sigma = this.volcanoRimRadius * 0.66;
-    const caldera = this.volcanoCalderaDepth * Math.exp(-(r * r) / (2 * sigma * sigma));
+    // Keep the caldera interior anchored on (volcanoX, volcanoZ) while domain-warping
+    // and buttressing the outer stratovolcano edifice into a craggy asymmetric silhouette.
+    const warpBlend = smoothstep(this.volcanoRimRadius * 0.8, this.volcanoRimRadius * 2.2, r);
+    const vwX = this.baseNoise.fbm(x * 0.016 + 31.4, z * 0.016 - 17.2, 2) * 9.5 * warpBlend;
+    const vwZ = this.baseNoise.fbm(x * 0.016 - 22.8, z * 0.016 + 9.6, 2) * 9.5 * warpBlend;
+    const wdx = dx + vwX;
+    const wdz = dz + vwZ;
 
-    // Slight weathered notch on one side of the crater rim.
-    const notchDiff = Math.cos(angle - this.volcanoNotchAngle);
-    const rimBand = Math.exp(-Math.pow((r - this.volcanoRimRadius) / 5.5, 2));
-    const rimNotch = Math.max(0, notchDiff) * rimBand * 3.2;
+    // Primary tectonic elongation + secondary parasitic buttress shoulder.
+    const uAxis = wdx * this.volcanoAxisCos + wdz * this.volcanoAxisSin;
+    const vAxis = -wdx * this.volcanoAxisSin + wdz * this.volcanoAxisCos;
+    const stretchU = lerp(1.0, 0.88, warpBlend);
+    const stretchV = lerp(1.0, 1.11, warpBlend);
+    const buttressAlign = Math.max(0, Math.cos(angle - this.volcanoButtressAngle));
+    const buttressExpand = Math.pow(buttressAlign, 2.4) * 0.11 * warpBlend;
 
-    return Math.max(0, this.volcanoConeAmplitude * coneProfile + radialRibs - caldera - rimNotch);
+    const rEff = Math.hypot(uAxis * stretchU, vAxis * stretchV) * (1 - buttressExpand);
+    const q = rEff / this.volcanoBaseRadius;
+    if (q >= 1) {
+      if (recordMetrics) {
+        this.volcanoMetrics.active = false;
+      }
+      return 0;
+    }
+
+    const outerFade = 1 - smoothstep(this.volcanoBaseRadius * 1.24, maxInfluence, r);
+    const coneProfile = Math.pow(1 - q, 2.35) * (1 + 2.35 * q);
+    const coneHeight = this.volcanoConeAmplitude * coneProfile;
+
+    // Stepped lobate lava-flow benches/terraces along mid-flanks (staggered by azimuth).
+    const flowPhaseOffset = this.baseNoise.fbm(ux * 2.1 + 5.2, uz * 2.1 - 3.8, 2) * 1.75;
+    const benchStepH = 12.5;
+    const benchU = coneHeight / benchStepH + flowPhaseOffset;
+    const midFlankMask = smoothstep(0.18, 0.34, q) * (1 - smoothstep(0.66, 0.88, q));
+    const lavaBenches =
+      -((0.6 * Math.sin(benchU * Math.PI * 2)) / (Math.PI * 2)) * benchStepH * midFlankMask;
+
+    // Deep radial erosion ravines (barrancos) and sharp basalt spine ridges (~8.5-11m relief).
+    const twist = this.baseNoise.fbm(x * 0.017 + 7.4, z * 0.017 - 11.2, 2) * 0.38 * q;
+    const cosT = Math.cos(twist);
+    const sinT = Math.sin(twist);
+    const rxDir = ux * cosT - uz * sinT;
+    const rzDir = ux * sinT + uz * cosT;
+
+    const spinePrimary = this.ridgeNoise.ridged(
+      rxDir * 3.85 + q * 1.15 + 2.3,
+      rzDir * 3.85 + q * 1.15 - 1.7,
+      4,
+    );
+    const spineSecondary = this.ridgeNoise.ridged(
+      rxDir * 7.2 - q * 1.5 - 4.1,
+      rzDir * 7.2 + q * 1.5 + 3.4,
+      3,
+    );
+
+    const barrancoSample = Math.abs(
+      this.detailNoise.sample(rxDir * 4.7 + q * 0.85 + 1.1, rzDir * 4.7 - q * 0.85 - 2.6),
+    );
+    const barrancoSub = Math.abs(
+      this.baseNoise.sample(rxDir * 8.4 - q * 1.1 - 3.3, rzDir * 8.4 + q * 1.1 + 1.9),
+    );
+    const barrancoCarve =
+      Math.pow(1 - smoothstep(0.0, 0.34, barrancoSample), 2.15) * 0.85 +
+      Math.pow(1 - smoothstep(0.0, 0.28, barrancoSub), 2.3) * 0.42;
+
+    const coneSlopeNorm = clamp01(q * Math.pow(1 - q, 1.35) * 4.9);
+    const flankMask =
+      smoothstep(this.volcanoRimRadius * 0.88, this.volcanoRimRadius * 1.85, rEff) *
+      (1 - smoothstep(0.75, 0.98, q)) *
+      (0.3 + 0.7 * coneSlopeNorm);
+
+    const ridgePush = (spinePrimary - 0.52) * 8.6 + (spineSecondary - 0.52) * 3.2;
+    const ravineCut = barrancoCarve * 5.2;
+    const microCrag = (this.detailNoise.ridged(x * 0.058, z * 0.058, 2) - 0.48) * 1.65;
+    const flankRelief = (ridgePush - ravineCut + microCrag) * flankMask;
+
+    // Rugged recessed caldera bowl at the summit.
+    const sigma = this.volcanoRimRadius * 0.62;
+    const rNorm = rEff / sigma;
+    const calderaEnvelope = Math.exp(-0.5 * rNorm * rNorm);
+    const floorCrag = this.detailNoise.fbm(x * 0.085, z * 0.085, 2) * 1.1;
+    const caldera = this.volcanoCalderaDepth * calderaEnvelope - floorCrag * calderaEnvelope;
+
+    // Deeper breached caldera notch & upper avalanche chute (masked off inner floor).
+    const notchAlign = Math.max(0, Math.cos(angle - this.volcanoNotchAngle));
+    const breachProfile = Math.pow(notchAlign, 3.0);
+    const breachOuterMask = smoothstep(this.volcanoRimRadius * 0.76, this.volcanoRimRadius * 1.06, rEff);
+    const breachRadial =
+      Math.exp(-Math.pow((rEff - this.volcanoRimRadius * 1.12) / 6.8, 2)) * 0.88 +
+      Math.exp(-Math.pow((rEff - this.volcanoRimRadius * 1.85) / 10.5, 2)) * 0.36;
+    const rimBreach = breachProfile * breachOuterMask * breachRadial * 10.4;
+
+    // Jagged multi-crag caldera rim (uneven crown with peaks & saddles; damped inside breach).
+    const rimBand = Math.exp(-Math.pow((rEff - this.volcanoRimRadius) / 5.8, 2));
+    const cragField =
+      this.ridgeNoise.ridged(ux * 2.5 + 4.1, uz * 2.5 - 2.9, 3) * 0.62 +
+      (Math.sin(angle * 3 + this.volcanoCragPhase) * 0.5 + 0.5) * 0.22 +
+      (Math.sin(angle * 5 - this.volcanoCragPhase * 1.6) * 0.5 + 0.5) * 0.16;
+    const rimCrags = (cragField - 0.46) * 11.2 * rimBand * (1 - breachProfile * 0.78);
+
+    if (recordMetrics) {
+      this.volcanoMetrics.active = true;
+      this.volcanoMetrics.q = q;
+      this.volcanoMetrics.rEff = rEff;
+      this.volcanoMetrics.gully = clamp01(barrancoCarve * flankMask * 1.15);
+      this.volcanoMetrics.ridge = clamp01(
+        smoothstep(0.56, 0.9, spinePrimary * 0.72 + spineSecondary * 0.28) * flankMask,
+      );
+      this.volcanoMetrics.rimBand = rimBand;
+      this.volcanoMetrics.breach = clamp01(breachProfile * breachRadial);
+      this.volcanoMetrics.benchRiser = clamp01(-Math.cos(benchU * Math.PI * 2) * 0.5 + 0.5) * midFlankMask;
+    }
+
+    const total = (coneHeight + lavaBenches + flankRelief + rimCrags - caldera - rimBreach) * outerFade;
+    return Math.max(0, total);
   }
 
   private evaluateLakeHeight(x: number, z: number, currentHeight: number): number {
@@ -706,11 +962,14 @@ export class TerrainSystem {
     }
 
     let bestDistSq = Infinity;
+    let bestDx = 0;
+    let bestDz = 0;
     let bestT = 0;
     let bestTx = 0;
     let bestTz = 0;
     let bestHalfWidth = 7;
     let bestBedDepth = 1.8;
+    let bestCurvature = 0;
 
     for (let i = 0; i < this.riverNodes.length - 1; i += 1) {
       const a = this.riverNodes[i];
@@ -729,6 +988,8 @@ export class TerrainSystem {
 
       if (distSq < bestDistSq) {
         bestDistSq = distSq;
+        bestDx = dx;
+        bestDz = dz;
         bestT = lerp(a.t, b.t, proj);
         const tx = lerp(a.tx, b.tx, proj);
         const tz = lerp(a.tz, b.tz, proj);
@@ -737,16 +998,21 @@ export class TerrainSystem {
         bestTz = tz / tLen;
         bestHalfWidth = lerp(a.halfWidth, b.halfWidth, proj);
         bestBedDepth = lerp(a.bedDepth, b.bedDepth, proj);
+        bestCurvature = lerp(a.curvature, b.curvature, proj);
       }
     }
 
+    const signedDist = bestDx * -bestTz + bestDz * bestTx;
+
     return {
       distance: Math.sqrt(bestDistSq),
+      signedDist,
       t: bestT,
       tx: bestTx,
       tz: bestTz,
       halfWidth: bestHalfWidth,
       bedDepth: bestBedDepth,
+      curvature: bestCurvature,
     };
   }
 
@@ -759,22 +1025,41 @@ export class TerrainSystem {
     // Subtle organic edge wobble on river banks.
     const bankNoise = this.detailNoise.sample(x * 0.075, z * 0.075) * 1.35;
     const channelHalfWidth = Math.max(4.5, proj.halfWidth + bankNoise);
-    const bankOuterWidth = channelHalfWidth * 2.35;
 
+    // Cut-bank (outer bend, innerFactor < 0) vs. point-bar (inner bend, innerFactor > 0).
+    // Fades out cleanly in the steep upper waterfall gorge and at the lake mouth.
+    const bendEnvelope = smoothstep(0.19, 0.34, proj.t) * (1 - smoothstep(0.84, 0.96, proj.t));
+    const sideBlend = Math.tanh(proj.signedDist / Math.max(2.2, proj.halfWidth * 0.38));
+    const innerFactor = sideBlend * proj.curvature * bendEnvelope;
+
+    const bankOuterWidth = channelHalfWidth * (2.35 + innerFactor * 0.78);
     if (proj.distance >= bankOuterWidth) {
       return currentHeight;
     }
 
     // In upper highland headwaters (t < 0.22), ramp the carved gorge up into the slopes.
     const headwaterRamp = 1 - smoothstep(0.0, 0.22, proj.t);
-    const mainRiverBed = this.waterLevel - proj.bedDepth;
+    // Asymmetric thalweg: deeper water hugs the outer cut bank, shallower shoal over the inner bar.
+    const asymmetricDepth = proj.bedDepth * (1 - innerFactor * 0.28);
+    const mainRiverBed = this.waterLevel - asymmetricDepth;
     const headwaterHeight = mainRiverBed + headwaterRamp * 19.5;
 
-    // Cross-section: flat-bottomed channel transitioning smoothly to sloping banks.
-    const crossT = smoothstep(channelHalfWidth * 0.55, channelHalfWidth * 1.15, proj.distance);
-    const channelTarget = lerp(headwaterHeight, this.waterLevel + 0.55, crossT);
+    // Asymmetric cross-section: steeper eroded outer cut-bank vs. wide gentle sandy point bar.
+    const innerEdge = channelHalfWidth * (0.55 - innerFactor * 0.22);
+    const shoreEdge = channelHalfWidth * (1.12 + innerFactor * 0.14);
+    const crossT = smoothstep(innerEdge, shoreEdge, proj.distance);
+    const shoreLip = this.waterLevel + lerp(0.55, 0.24, clamp01(innerFactor));
+    const channelTarget = lerp(headwaterHeight, shoreLip, crossT);
 
-    const carveWeight = 1 - smoothstep(channelHalfWidth * 0.85, bankOuterWidth, proj.distance);
+    const carveStart = channelHalfWidth * (0.86 + innerFactor * 0.24);
+    const rawCarve = 1 - smoothstep(carveStart, bankOuterWidth, proj.distance);
+    const cutSharpness = clamp01(-innerFactor);
+    const carveWeight = lerp(
+      rawCarve,
+      rawCarve * rawCarve * (3 - 2 * rawCarve),
+      cutSharpness * 0.55,
+    );
+
     const endFade = smoothstep(0.0, 0.06, proj.t);
     const weight = carveWeight * endFade;
 
@@ -839,20 +1124,28 @@ export class TerrainSystem {
     return 'valley';
   }
 
-  private computeVolcanoSummit(): THREE.Vector3 {
-    // Sample around the crater rim to find the highest point for reference,
-    // and return the center caldera mouth at rim height so steam rises cleanly.
+  private measureVolcanoPeakRimY(): number {
     let highestRimY = this.getHeightAt(this.volcanoX, this.volcanoZ);
-    for (let i = 0; i < 16; i += 1) {
-      const angle = (i / 16) * Math.PI * 2;
-      const sx = this.volcanoX + Math.cos(angle) * this.volcanoRimRadius;
-      const sz = this.volcanoZ + Math.sin(angle) * this.volcanoRimRadius;
-      const sy = this.getHeightAt(sx, sz);
-      if (sy > highestRimY) {
-        highestRimY = sy;
+    const radialScales = [0.92, 1.04, 1.16];
+    for (let k = 0; k < radialScales.length; k += 1) {
+      const radius = this.volcanoRimRadius * radialScales[k];
+      for (let i = 0; i < 24; i += 1) {
+        const angle = (i / 24) * Math.PI * 2;
+        const sx = this.volcanoX + Math.cos(angle) * radius;
+        const sz = this.volcanoZ + Math.sin(angle) * radius;
+        const sy = this.getHeightAt(sx, sz);
+        if (sy > highestRimY) {
+          highestRimY = sy;
+        }
       }
     }
-    return new THREE.Vector3(this.volcanoX, highestRimY, this.volcanoZ);
+    return highestRimY;
+  }
+
+  private computeVolcanoSummit(): THREE.Vector3 {
+    // Sample around the jagged crater rim to find the true highest rim crag,
+    // and return the center caldera mouth at rim height so steam rises cleanly.
+    return new THREE.Vector3(this.volcanoX, this.measureVolcanoPeakRimY(), this.volcanoZ);
   }
 
   private computeRecommendedSpawnPoint(): THREE.Vector3 {
@@ -1064,12 +1357,47 @@ export class TerrainSystem {
     g = lerp(g, this.colorHill.g, hillFactor);
     b = lerp(b, this.colorHill.b, hillFactor);
 
-    // Shoreline & river silt/sand near water level.
+    // Shoreline & river silt/sand near water level, widened across gentle inner point bars
+    // and tightened along steeper eroded outer cut banks.
+    let pointBarBoost = 0;
+    let cutBankExposure = 0;
+    const riverProj = this.projectOntoRiver(x, z);
+    if (riverProj !== null && riverProj.t > 0.16 && riverProj.distance < riverProj.halfWidth * 3.1) {
+      const bendEnv = smoothstep(0.19, 0.34, riverProj.t) * (1 - smoothstep(0.84, 0.96, riverProj.t));
+      const sideBlend = Math.tanh(riverProj.signedDist / Math.max(2.2, riverProj.halfWidth * 0.38));
+      const innerFactor = sideBlend * riverProj.curvature * bendEnv;
+      if (innerFactor > 0.08) {
+        const barBand = 1 - smoothstep(riverProj.halfWidth * 0.7, riverProj.halfWidth * 2.75, riverProj.distance);
+        pointBarBoost = clamp01(innerFactor * barBand * 1.15) * (1 - smoothstep(0.24, 0.48, slope));
+      } else if (innerFactor < -0.1) {
+        const cutBand = 1 - smoothstep(riverProj.halfWidth * 0.75, riverProj.halfWidth * 1.85, riverProj.distance);
+        cutBankExposure = clamp01(-innerFactor * cutBand * 1.1);
+      }
+    }
+
     const shoreBand = 1 - smoothstep(0.15, 1.85, Math.abs(height - (this.waterLevel + 0.35)));
-    const siltBlend = clamp01(shoreBand * (1 - smoothstep(0.32, 0.58, slope)));
+    const siltBlend = clamp01(
+      Math.max(
+        shoreBand * (1 - smoothstep(0.3, 0.56, slope)) * (1 - cutBankExposure * 0.65),
+        pointBarBoost * smoothstep(this.waterLevel - 0.3, this.waterLevel + 0.35, height) *
+          (1 - smoothstep(this.waterLevel + 1.1, this.waterLevel + 3.4, height)),
+      ),
+    );
     r = lerp(r, this.colorShore.r, siltBlend);
     g = lerp(g, this.colorShore.g, siltBlend);
     b = lerp(b, this.colorShore.b, siltBlend);
+
+    // Subtle darker damp wash sediment inside eroded valley drainage gullies.
+    if (waterDepth <= 0 && height < 32) {
+      const warpX = this.baseNoise.fbm(x * 0.0065 + 11.3, z * 0.0065 - 4.7, 2) * 18;
+      const warpZ = this.baseNoise.fbm(x * 0.0065 - 7.1, z * 0.0065 + 15.9, 2) * 18;
+      const gullyDark = this.sampleDrainageGully(x, z, warpX, warpZ) * 0.24;
+      if (gullyDark > 0.01) {
+        r = lerp(r, this.colorWaterbed.r * 0.92 + this.colorValleyLow.r * 0.18, gullyDark);
+        g = lerp(g, this.colorWaterbed.g * 0.92 + this.colorValleyLow.g * 0.18, gullyDark);
+        b = lerp(b, this.colorWaterbed.b * 0.92 + this.colorValleyLow.b * 0.18, gullyDark);
+      }
+    }
 
     // Submerged waterbed sediment.
     if (waterDepth > 0) {
@@ -1079,32 +1407,81 @@ export class TerrainSystem {
       b = lerp(b, this.colorWaterbed.b, bedFactor);
     }
 
-    // Steep slope slate / sandstone / limestone cliff exposure.
-    const cliffFactor = smoothstep(0.32, 0.62, slope + mottle * 0.5);
+    // Steep slope slate / sandstone / limestone cliff exposure (including steep river cut banks).
+    const cliffFactor = smoothstep(0.3, 0.6, slope + mottle * 0.5 + cutBankExposure * 0.14);
     const highRockFactor = smoothstep(26, 44, height) * 0.38;
     const rockBlend = clamp01(Math.max(cliffFactor, highRockFactor));
     r = lerp(r, this.colorRock.r, rockBlend);
     g = lerp(g, this.colorRock.g, rockBlend);
     b = lerp(b, this.colorRock.b, rockBlend);
 
-    // Dark volcanic basalt and warm oxidized caldera tint on the volcano cone.
+    // Rugged stratovolcano basalt, dark tephra gullies, weathered exposed ridges,
+    // and subtle hydrothermal sulfur/ochre mineral staining near the caldera rim & fissures.
     const volcanoDist = Math.hypot(x - this.volcanoX, z - this.volcanoZ);
-    if (volcanoDist < this.volcanoBaseRadius * 0.96) {
-      const radialMask =
-        1 - smoothstep(this.volcanoBaseRadius * 0.42, this.volcanoBaseRadius * 0.92, volcanoDist);
-      const heightMask = smoothstep(18, 38, height);
-      const basaltBlend = clamp01(radialMask * heightMask);
+    if (volcanoDist < this.volcanoBaseRadius * 1.42) {
+      this.evaluateVolcanoInternal(x, z, true);
+      if (this.volcanoMetrics.active) {
+        const vm = this.volcanoMetrics;
+        const radialMask = 1 - smoothstep(0.4, 0.94, vm.q);
+        const heightMask = smoothstep(17, 36, height);
+        const basaltBlend = clamp01(radialMask * heightMask);
 
-      r = lerp(r, this.colorVolcano.r, basaltBlend);
-      g = lerp(g, this.colorVolcano.g, basaltBlend);
-      b = lerp(b, this.colorVolcano.b, basaltBlend);
+        r = lerp(r, this.colorVolcano.r, basaltBlend);
+        g = lerp(g, this.colorVolcano.g, basaltBlend);
+        b = lerp(b, this.colorVolcano.b, basaltBlend);
 
-      const calderaMask =
-        (1 - smoothstep(this.volcanoRimRadius * 0.45, this.volcanoRimRadius * 1.45, volcanoDist)) *
-        smoothstep(56, 74, height);
-      r = lerp(r, this.colorCaldera.r, calderaMask * 0.85);
-      g = lerp(g, this.colorCaldera.g, calderaMask * 0.85);
-      b = lerp(b, this.colorCaldera.b, calderaMask * 0.85);
+        // Lighter weathered rock along exposed basalt spine ridges and lava-bench tops.
+        const ridgeWeather = clamp01(
+          (vm.ridge * (0.62 + 0.38 * smoothstep(0.24, 0.58, slope)) + vm.benchRiser * 0.22) *
+            basaltBlend *
+            0.82,
+        );
+        const weatheredR = lerp(this.colorVolcano.r, this.colorRock.r, 0.62) * 1.12;
+        const weatheredG = lerp(this.colorVolcano.g, this.colorRock.g, 0.62) * 1.12;
+        const weatheredB = lerp(this.colorVolcano.b, this.colorRock.b, 0.62) * 1.12;
+        r = lerp(r, weatheredR, ridgeWeather);
+        g = lerp(g, weatheredG, ridgeWeather);
+        b = lerp(b, weatheredB, ridgeWeather);
+
+        // Dark tephra / basaltic ash chutes down deep radial barranco gullies.
+        const tephraStreak = clamp01(vm.gully * basaltBlend * 0.92);
+        const tephraR = lerp(this.colorVolcano.r * 0.54, COLOR_VOLCANIC_TEPHRA.r, 0.45);
+        const tephraG = lerp(this.colorVolcano.g * 0.54, COLOR_VOLCANIC_TEPHRA.g, 0.45);
+        const tephraB = lerp(this.colorVolcano.b * 0.54, COLOR_VOLCANIC_TEPHRA.b, 0.45);
+        r = lerp(r, tephraR, tephraStreak);
+        g = lerp(g, tephraG, tephraStreak);
+        b = lerp(b, tephraB, tephraStreak);
+
+        // Warm oxidized caldera wall/floor tint.
+        const calderaMask =
+          (1 - smoothstep(this.volcanoRimRadius * 0.45, this.volcanoRimRadius * 1.55, vm.rEff)) *
+          smoothstep(54, 72, height);
+        r = lerp(r, this.colorCaldera.r, calderaMask * 0.85);
+        g = lerp(g, this.colorCaldera.g, calderaMask * 0.85);
+        b = lerp(b, this.colorCaldera.b, calderaMask * 0.85);
+
+        // Subtle sulfur/ochre hydrothermal mineral staining on caldera rim crags & upper fissures.
+        const upperZone = smoothstep(50, 74, height) * (1 - smoothstep(0.18, 0.42, vm.q));
+        if (upperZone > 0.01) {
+          const stainNoise = this.detailNoise.fbm(x * 0.095 + 14.2, z * 0.095 - 8.7, 3) * 0.5 + 0.5;
+          const fissureSignal = clamp01(vm.rimBand * 0.85 + vm.breach * 0.95 + vm.gully * 0.55);
+          const ochreMask =
+            smoothstep(0.36, 0.74, stainNoise + fissureSignal * 0.25) * upperZone * fissureSignal * 0.44;
+          r = lerp(r, COLOR_VOLCANO_OCHRE.r, ochreMask);
+          g = lerp(g, COLOR_VOLCANO_OCHRE.g, ochreMask);
+          b = lerp(b, COLOR_VOLCANO_OCHRE.b, ochreMask);
+
+          const sulfurNoise = this.detailNoise.fbm(x * 0.14 - 9.1, z * 0.14 + 6.4, 2) * 0.5 + 0.5;
+          const sulfurMask =
+            smoothstep(0.54, 0.84, sulfurNoise + vm.breach * 0.22) *
+            upperZone *
+            clamp01(vm.rimBand + vm.breach * 0.85) *
+            0.34;
+          r = lerp(r, COLOR_VOLCANO_SULFUR.r, sulfurMask);
+          g = lerp(g, COLOR_VOLCANO_SULFUR.g, sulfurMask);
+          b = lerp(b, COLOR_VOLCANO_SULFUR.b, sulfurMask);
+        }
+      }
     }
 
     // Apply subtle organic color variation.
@@ -1137,7 +1514,10 @@ const COLOR_WOODLAND_EARTH = new THREE.Color('#4f4634');
 const COLOR_HILL_DEFAULT = new THREE.Color('#524c3c');
 const COLOR_CLIFF_ROCK = new THREE.Color('#65625a');
 const COLOR_VOLCANIC_BASALT = new THREE.Color('#2e2b2b');
+const COLOR_VOLCANIC_TEPHRA = new THREE.Color('#191719');
 const COLOR_CALDERA_WARM = new THREE.Color('#5c392a');
+const COLOR_VOLCANO_OCHRE = new THREE.Color('#8a4e26');
+const COLOR_VOLCANO_SULFUR = new THREE.Color('#a68b38');
 
 function fade(t: number): number {
   return t * t * t * (t * (t * 6 - 15) + 10);

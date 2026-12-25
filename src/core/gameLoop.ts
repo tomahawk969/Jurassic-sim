@@ -1,7 +1,7 @@
 import type { SimulationClock } from './time';
 
 export interface GameLoopCallbacks {
-  onFixedUpdate: (dt: number) => void;
+  onFixedUpdate: (dt: number, isLastStep: boolean) => void;
   onRender: (alpha: number, realDelta: number) => void;
 }
 
