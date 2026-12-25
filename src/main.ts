@@ -1913,25 +1913,40 @@ async function bootstrap(): Promise<void> {
   });
 }
 
+const ROUTE_HASHES = new Set(['#v6', '#ecology', '#gallery', '#models', '']);
+function normalizeRouteHash(hash: string): string {
+  const clean = hash.split('?')[0].toLowerCase();
+  return ROUTE_HASHES.has(clean) ? clean : '';
+}
+
+const initialRouteHash = normalizeRouteHash(location.hash);
+window.addEventListener('hashchange', () => {
+  if (normalizeRouteHash(location.hash) !== initialRouteHash) {
+    window.setTimeout(() => {
+      location.reload();
+    }, 0);
+  }
+});
+
 const localPreview = Boolean(document.getElementById('embedded-models'));
-if (location.hash === '#v6') {
+if (initialRouteHash === '#v6') {
   const appRoot = document.getElementById('app');
   if (appRoot) {
     void import('./v6/studio').then(({ openStudio }) => {
       openStudio(appRoot);
     });
   }
-} else if (location.hash === '#ecology') {
+} else if (initialRouteHash === '#ecology') {
   const appRoot = document.getElementById('app');
   if (appRoot) {
     showStudy(appRoot);
   }
-} else if (location.hash === '#gallery') {
+} else if (initialRouteHash === '#gallery') {
   const appRoot = document.getElementById('app');
   if (appRoot) {
     showForestPreview(appRoot, new I18n(loadStoredLocale() ?? 'th'));
   }
-} else if (location.hash === '#models') {
+} else if (initialRouteHash === '#models') {
   void import('./modelViewer').then(({ showModels }) => {
     showModels();
   });

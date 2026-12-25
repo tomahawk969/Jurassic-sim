@@ -11,10 +11,10 @@
   overflow: auto;
 }
 .allo-studio #allo-study {
-  width: min(94vw, 1140px, max(620px, 142vh));
-  padding: 20px 0;
+  width: min(94vw, 1140px, max(480px, 120dvh));
+  padding: 12px 0;
   --foreground: #eeeeda;
-  gap: 18px;
+  gap: 12px;
 }
 .allo-studio .viz-row {
   display: flex;
@@ -29,7 +29,7 @@
 }
 .allo-studio h2 {
   font:
-    italic 400 clamp(24px, 3.8vw, 42px) Georgia,
+    italic 400 clamp(22px, 3.2vw, 36px) Georgia,
     serif;
   margin: 0;
 }

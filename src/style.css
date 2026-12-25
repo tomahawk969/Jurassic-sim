@@ -1446,8 +1446,12 @@ body {
   }
 
   .hud-header {
-    padding: 0.42rem 0.58rem;
-    gap: 0.38rem;
+    padding: 0.34rem 0.5rem;
+    gap: 0.28rem;
+  }
+
+  .hud-brand-group {
+    gap: 0.22rem 0.42rem;
   }
 
   .disaster-popover {
@@ -1477,17 +1481,19 @@ body {
   }
 
   .hud-title {
-    font-size: 0.88rem;
+    font-size: 0.84rem;
   }
 
-  .hud-subtitle {
-    font-size: 0.71rem;
+  .hud-subtitle,
+  .era-period,
+  .footer-hints {
+    display: none;
   }
 
   .hud-controls-group {
     width: 100%;
     justify-content: space-between;
-    gap: 0.34rem;
+    gap: 0.28rem;
   }
 
   .control-label {
@@ -1502,43 +1508,39 @@ body {
     flex: 1 1 auto;
     min-width: 0;
     width: auto;
-    min-height: 1.85rem;
-    font-size: 0.74rem;
+    min-height: 1.75rem;
+    font-size: 0.73rem;
   }
 
   .hud-btn {
-    padding-inline: 0.46rem;
-    padding-block: 0.28rem;
-    font-size: 0.74rem;
-    min-height: 1.85rem;
+    padding-inline: 0.42rem;
+    padding-block: 0.22rem;
+    font-size: 0.72rem;
+    min-height: 1.75rem;
   }
 
   .hud-select {
-    min-height: 1.85rem;
-    padding: 0.16rem 0.45rem;
-    font-size: 0.74rem;
+    min-height: 1.75rem;
+    padding: 0.14rem 0.42rem;
+    font-size: 0.72rem;
   }
 
   .hud-climate-badge {
-    font-size: 0.71rem;
-    padding: 0.18rem 0.5rem;
-    gap: 0.32rem;
+    font-size: 0.69rem;
+    padding: 0.14rem 0.44rem;
+    gap: 0.28rem;
   }
 
   .hud-era-badge {
-    padding: 0.12rem 0.46rem;
-    gap: 0.28rem;
-    font-size: 0.72rem;
+    padding: 0.1rem 0.42rem;
+    gap: 0.24rem;
+    font-size: 0.7rem;
   }
 
   .era-select {
-    min-height: 1.6rem;
-    padding: 0.04rem 0.36rem;
-    font-size: 0.72rem;
-  }
-
-  .era-period {
-    font-size: 0.68rem;
+    min-height: 1.55rem;
+    padding: 0.04rem 0.34rem;
+    font-size: 0.7rem;
   }
 
   .hud-middle {
@@ -1554,6 +1556,9 @@ body {
     width: 100%;
     max-width: 100%;
     flex: 0 0 auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
     max-height: none;
     overflow: visible;
     gap: 0.35rem;
@@ -1562,7 +1567,7 @@ body {
   .hud-follow-panel {
     width: 100%;
     max-width: 100%;
-    flex: 0 0 auto;
+    flex: 1 1 100%;
     max-height: none;
     padding: 0.46rem 0.62rem;
     gap: 0.28rem;
@@ -1593,16 +1598,12 @@ body {
   }
 
   .hud-footer {
-    padding: 0.42rem 0.58rem;
-    gap: 0.25rem;
+    padding: 0.32rem 0.5rem;
+    gap: 0.24rem;
   }
 
   .footer-meta {
     margin-left: 0;
-  }
-
-  .footer-hints {
-    font-size: 0.69rem;
   }
 
   .touch-controls {
@@ -1615,7 +1616,7 @@ body {
   .info-card {
     width: 100%;
     max-width: 100%;
-    flex: 0 0 auto;
+    flex: 1 1 100%;
     padding: 0.48rem 0.62rem;
     gap: 0.26rem;
   }
@@ -2159,47 +2160,58 @@ body {
   .hud-time-of-day {
     width: 100%;
     justify-content: space-between;
-    padding: 0.24rem 0.46rem;
-    gap: 0.28rem;
+    padding: 0.18rem 0.4rem;
+    gap: 0.22rem;
   }
 
   .time-of-day-btn {
-    min-height: 1.68rem;
-    padding: 0.12rem 0.4rem;
-    font-size: 0.7rem;
+    min-height: 1.6rem;
+    padding: 0.1rem 0.36rem;
+    font-size: 0.69rem;
   }
 
   .time-of-day-slider {
-    flex: 1 1 6rem;
+    flex: 1 1 5.5rem;
     width: auto;
-    min-width: 4.5rem;
+    min-width: 4.2rem;
   }
 
   .hud-share-btn {
-    min-height: 1.85rem;
-    padding: 0.26rem 0.5rem;
-    font-size: 0.74rem;
+    min-height: 1.75rem;
+    padding: 0.22rem 0.44rem;
+    font-size: 0.72rem;
   }
 
-  .eco-graph,
+  .eco-graph {
+    position: static;
+    flex: 1 1 10.5rem;
+    width: auto;
+    min-width: 10rem;
+    max-width: 17rem;
+    margin: 0;
+    padding: 0.36rem 0.48rem;
+  }
+
   .minimap {
     position: static;
-    width: 100%;
+    flex: 0 0 auto;
+    width: fit-content;
     max-width: 100%;
     margin: 0;
+    padding: 0.36rem 0.44rem;
   }
 
   .eco-graph-canvas {
-    height: 3.5rem;
+    height: 3.1rem;
   }
 
   .minimap-body {
-    justify-content: flex-start;
+    justify-content: center;
   }
 
   .minimap-canvas {
-    width: 120px;
-    height: 120px;
+    width: 96px;
+    height: 96px;
   }
 }
 
@@ -2258,15 +2270,16 @@ body {
   position: absolute;
   top: calc(100% + 0.45rem);
   right: 0;
-  z-index: 14;
-  padding: 0.72rem 0.8rem;
+  z-index: 20;
+  padding: 0.58rem 0.72rem;
   background: var(--surface-glass-strong);
   border-color: var(--border-glass);
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  max-height: min(76dvh, 36rem);
+  gap: 0.42rem;
+  max-height: min(calc(100dvh - 14.5rem), 34rem);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .tour-popover {
@@ -2281,20 +2294,20 @@ body {
   font-size: 0.84rem;
   font-weight: 700;
   color: var(--text-primary);
-  line-height: 1.6;
+  line-height: 1.45;
 }
 
 .settings-section-title {
   font-size: 0.72rem;
   font-weight: 700;
   color: var(--text-secondary);
-  line-height: 1.6;
+  line-height: 1.45;
 }
 
 .settings-section {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.32rem;
 }
 
 .settings-section .control-cluster,
@@ -2318,7 +2331,12 @@ body {
 
 .settings-disaster-inline .disaster-popover {
   position: static;
+  top: auto;
+  left: auto;
+  right: auto;
+  transform: none;
   width: 100%;
+  max-height: none;
   box-shadow: none;
 }
 
@@ -2337,6 +2355,63 @@ body {
   background: var(--accent-fern-bg);
   border-color: rgba(116, 198, 157, 0.5);
   color: var(--accent-fern);
+}
+
+/* Keep Tour & Settings popovers strictly inside the viewport on mobile portrait and landscape */
+@media (max-width: 720px) {
+  .tour-popover,
+  .settings-popover {
+    position: fixed;
+    top: max(9.6rem, calc(env(safe-area-inset-top) + 9.2rem));
+    left: 0.6rem;
+    right: 0.6rem;
+    width: auto;
+    max-width: calc(100vw - 1.2rem);
+    max-height: calc(100dvh - 19.6rem);
+    padding: 0.52rem 0.65rem;
+    gap: 0.36rem;
+  }
+
+  .tour-popover {
+    left: auto;
+    width: min(15.5rem, calc(100vw - 1.2rem));
+  }
+}
+
+@media (max-height: 460px) {
+  .tour-popover,
+  .settings-popover {
+    position: fixed;
+    top: max(5.5rem, calc(env(safe-area-inset-top) + 5.2rem));
+    right: max(0.55rem, env(safe-area-inset-right));
+    left: auto;
+    max-height: calc(100dvh - 9.2rem);
+    padding: 0.44rem 0.56rem;
+    gap: 0.3rem;
+  }
+
+  .settings-popover {
+    width: min(24rem, calc(100vw - 1.1rem));
+  }
+
+  .settings-popover-title {
+    font-size: 0.76rem;
+    line-height: 1.35;
+  }
+
+  .settings-section {
+    gap: 0.24rem;
+  }
+
+  .settings-section-title {
+    font-size: 0.68rem;
+    line-height: 1.35;
+  }
+
+  .settings-tools-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
 }
 
 /* Staged initial loading screen */
