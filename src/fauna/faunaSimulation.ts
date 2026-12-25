@@ -857,9 +857,14 @@ export class FaunaSimulation {
           dist < 24 &&
           !safe
         ) {
-          const calf = this.pool.find(
-            (child) => child.active && child.state !== 'die' && canProtect(record, child),
-          );
+          let calf: FaunaRecord | undefined;
+          for (let ci = 0; ci < this.activeCount; ci += 1) {
+            const child = this.pool[this.activeIndices[ci]];
+            if (child.active && child.state !== 'die' && canProtect(record, child)) {
+              calf = child;
+              break;
+            }
+          }
           if (calf) {
             const span = Math.hypot(threat.x - calf.x, threat.z - calf.z) || 1;
             const f = Math.min(0.6, (species.bodyRadiusM * 2 + 2) / span);
@@ -1140,7 +1145,7 @@ export class FaunaSimulation {
         target.ageStage === 'juvenile' &&
         dist < 13 &&
         record.hunger < 0.84 &&
-        this.pool.some((a) => canProtect(a, target))
+        this.hasActiveGuardian(target)
       ) {
         this.slotDeterredTargetId[record.id] = target.id;
         this.slotDeterredTargetGen[record.id] = target.generation;
@@ -2304,6 +2309,16 @@ export class FaunaSimulation {
     return best;
   }
 
+  private hasActiveGuardian(target: FaunaRecord): boolean {
+    for (let i = 0; i < this.activeCount; i += 1) {
+      const a = this.pool[this.activeIndices[i]];
+      if (a.active && a.state !== 'die' && canProtect(a, target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private findNearestPrey(
     record: FaunaRecord,
     species: FaunaSpeciesConfig,
@@ -2359,8 +2374,7 @@ export class FaunaSimulation {
             : isDefensiveHerbivore(other)
               ? 1.25
               : 1.0;
-      const protectedCalf =
-        other.ageStage === 'juvenile' && this.pool.some((a) => canProtect(a, other));
+      const protectedCalf = other.ageStage === 'juvenile' && this.hasActiveGuardian(other);
       const score = dist * vulnBias * (0.6 + 0.4 * other.health) * (protectedCalf ? 2.5 : 1);
       if (score < bestScore) {
         bestScore = score;
@@ -3532,6 +3546,27 @@ export class FaunaSimulation {
       return 'river';
     };
 
+    const minSpotSpacingSq = 6 * 6;
+    let waterfallCount = 0;
+    let lakeCount = 0;
+    const addWaterSpot = (x: number, z: number, groundY: number, kind: WaterSpotKind): boolean => {
+      for (let i = 0; i < this.waterSpots.length; i += 1) {
+        const existing = this.waterSpots[i];
+        const dx = existing.x - x;
+        const dz = existing.z - z;
+        if (dx * dx + dz * dz < minSpotSpacingSq) {
+          return false;
+        }
+      }
+      this.waterSpots.push({ x, z, groundY, kind });
+      if (kind === 'waterfall') {
+        waterfallCount += 1;
+      } else if (kind === 'lake') {
+        lakeCount += 1;
+      }
+      return true;
+    };
+
     // 1a. Explicit bank-accessible drinking spots around the headwater waterfall plunge pool.
     if (plungeNode) {
       for (let i = 0; i < 24; i += 1) {
@@ -3546,7 +3581,23 @@ export class FaunaSimulation {
             const bankX = clamp(sx + Math.cos(ang) * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
             const bankZ = clamp(sz + Math.sin(ang) * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
             if (this.terrain.sampleAt(bankX, bankZ).slope < 0.6) {
-              this.waterSpots.push({ x: sx, z: sz, groundY: gy, kind: 'waterfall' });
+              addWaterSpot(sx, sz, gy, 'waterfall');
+              break;
+            }
+          }
+        }
+      }
+      // Compact plunge pools can have their gentle shallow lip within r < 3m of plungeNode.
+      if (waterfallCount === 0) {
+        for (let i = 0; i < 24 && waterfallCount === 0; i += 1) {
+          const ang = (i / 24) * Math.PI * 2;
+          for (let r = 0; r < 3; r += 0.5) {
+            const sx = clamp(plungeNode.x + Math.cos(ang) * r, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+            const sz = clamp(plungeNode.z + Math.sin(ang) * r, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+            const gy = this.terrain.getHeightAt(sx, sz);
+            const depth = waterLevel - gy;
+            if (depth >= 0.02 && depth <= 0.35 && this.terrain.sampleAt(sx, sz).slope < 0.6) {
+              addWaterSpot(sx, sz, gy, 'waterfall');
               break;
             }
           }
@@ -3577,12 +3628,7 @@ export class FaunaSimulation {
             const bankX = clamp(sx + perpX * side * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
             const bankZ = clamp(sz + perpZ * side * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
             if (this.terrain.sampleAt(bankX, bankZ).slope < 0.56) {
-              this.waterSpots.push({
-                x: sx,
-                z: sz,
-                groundY: gy,
-                kind: 'river',
-              });
+              addWaterSpot(sx, sz, gy, 'river');
               break;
             }
           }
@@ -3591,7 +3637,7 @@ export class FaunaSimulation {
     }
 
     // 1c. Safe shoreline drinking spots sampled around the valley lake & river.
-    const step = 2;
+    const step = 8;
     for (let x = -170; x <= 170; x += step) {
       for (let z = -170; z <= 170; z += step) {
         const groundY = this.terrain.getHeightAt(x, z);
@@ -3599,14 +3645,14 @@ export class FaunaSimulation {
         if (depth >= -0.6 && depth <= 0.95) {
           const sample = this.terrain.sampleAt(x, z);
           if (sample.slope < 0.42) {
-            this.waterSpots.push({ x, z, groundY, kind: classifyWaterKind(x, z) });
+            addWaterSpot(x, z, groundY, classifyWaterKind(x, z));
           }
         }
       }
     }
 
     // Fallback ring around lake perimeter if sparse grid missed shallow ledges.
-    if (this.waterSpots.length < 16) {
+    if (lakeCount <= 10 || this.waterSpots.length < 16) {
       for (let i = 0; i < 48; i += 1) {
         const angle = (i / 48) * Math.PI * 2;
         for (let r = this.lakeRadius * 0.72; r <= this.lakeRadius * 1.38; r += 3.5) {
@@ -3615,7 +3661,7 @@ export class FaunaSimulation {
           const gy = this.terrain.getHeightAt(sx, sz);
           const depth = waterLevel - gy;
           if (depth >= -0.25 && depth <= 0.35) {
-            this.waterSpots.push({ x: sx, z: sz, groundY: gy, kind: 'lake' });
+            addWaterSpot(sx, sz, gy, 'lake');
             break;
           }
         }

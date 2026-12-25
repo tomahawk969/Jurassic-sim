@@ -80,7 +80,7 @@ export class FirstPersonCameraController {
     const summit = this.terrain.getVolcanoSummit();
     const lookX = lake.center.x * 0.65 + summit.x * 0.35;
     const lookZ = lake.center.y * 0.65 + summit.z * 0.35;
-    const lookY = this.terrain.waterLevel + 4;
+    const lookY = this.terrain.getEffectiveWaterLevel() + 4;
 
     const dx = lookX - this.groundX;
     const dy = lookY - (this.groundY + EYE_HEIGHT);
@@ -191,7 +191,11 @@ export class FirstPersonCameraController {
     const eyeX = clamp(this.groundX + rightX * bobLateral, -XZ_BOUND, XZ_BOUND);
     const eyeZ = clamp(this.groundZ + rightZ * bobLateral, -XZ_BOUND, XZ_BOUND);
     const surfaceAtEye = this.terrain.getHeightAt(eyeX, eyeZ);
-    const eyeY = Math.max(this.groundY + EYE_HEIGHT + bobVertical, surfaceAtEye + 1.5);
+    const eyeY = Math.max(
+      this.groundY + EYE_HEIGHT + bobVertical,
+      surfaceAtEye + 1.5,
+      this.terrain.getEffectiveWaterLevel() + 0.5
+    );
 
     outPos.set(eyeX, eyeY, eyeZ);
     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');

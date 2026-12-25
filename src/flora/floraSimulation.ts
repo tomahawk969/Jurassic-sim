@@ -12,7 +12,7 @@ import type {
 import type { TerrainSystem } from '../world/terrain';
 import { getFloraSpeciesForEra } from './speciesRegistry';
 
-const POOL_CAPACITY = 6000;
+const POOL_CAPACITY = 8000;
 const GRID_DIM = 25;
 const CELL_SIZE = 20;
 const GRID_HALF = 250;
@@ -29,8 +29,8 @@ const LAYER_SEED_ORDER: Record<FloraSpeciesConfig['canopyLayer'], number> = {
   ground: 2,
 };
 
-const HUMID_BASE_TOTAL_TARGET = 3720;
-const ARID_BASE_TOTAL_TARGET = 3120;
+const HUMID_BASE_TOTAL_TARGET = 5000;
+const ARID_BASE_TOTAL_TARGET = 4100;
 
 interface CandidateMatch {
   plant: PlantRecord;
@@ -39,7 +39,7 @@ interface CandidateMatch {
 
 /**
  * Spatial grid-accelerated flora ecosystem simulator managing a pre-allocated
- * pool of 6,000 plant records across 5-stage lifecycles and wind/water dispersal.
+ * pool of 8,000 plant records across 5-stage lifecycles and wind/water dispersal.
  */
 export class FloraSimulation {
   readonly speciesList: readonly FloraSpeciesConfig[];
@@ -81,11 +81,11 @@ export class FloraSimulation {
   private readonly scratchCandidates: CandidateMatch[] = [];
 
   private quality: QualityPresetConfig;
-  private cellCapCanopy = 5;
-  private cellCapUnderstory = 7;
-  private cellCapGround = 14;
-  private maxActivePlants = 5400;
-  private targetTotalPlants = 3720;
+  private cellCapCanopy = 7;
+  private cellCapUnderstory = 10;
+  private cellCapGround = 20;
+  private maxActivePlants = 7200;
+  private targetTotalPlants = 5000;
   private pioneerAccumSeconds = 0;
 
   private countSeeds = 0;
@@ -706,12 +706,12 @@ export class FloraSimulation {
 
   private updateQualityLimits(quality: QualityPresetConfig): void {
     const scale = Math.max(0.35, quality.foliageDensityMultiplier / 1.25);
-    this.cellCapCanopy = Math.max(2, Math.round(5 * scale));
-    this.cellCapUnderstory = Math.max(3, Math.round(7 * scale));
-    this.cellCapGround = Math.max(5, Math.round(14 * scale));
+    this.cellCapCanopy = Math.max(3, Math.round(7 * scale));
+    this.cellCapUnderstory = Math.max(4, Math.round(10 * scale));
+    this.cellCapGround = Math.max(8, Math.round(20 * scale));
     this.maxActivePlants = Math.min(
       POOL_CAPACITY - 200,
-      Math.round(4200 * quality.foliageDensityMultiplier),
+      Math.round(5600 * quality.foliageDensityMultiplier),
     );
     this.targetTotalPlants = Math.min(
       this.maxActivePlants,

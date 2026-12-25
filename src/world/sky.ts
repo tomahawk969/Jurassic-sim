@@ -9,6 +9,7 @@ import type {
   SeasonState,
   WeatherState,
 } from '../data/types';
+import { DEFAULT_WATER_LEVEL } from './terrain';
 
 const SKY_DOME_RADIUS = 680;
 const STAR_DOME_RADIUS = 640;
@@ -32,7 +33,6 @@ const CLOUD_COUNT_BY_QUALITY: Record<QualityLevel, number> = {
 };
 
 const MAX_MIST_RIBBONS = 44;
-const VALLEY_WATER_BASE_Y = 6.0;
 
 const MIST_COUNT_BY_QUALITY: Record<QualityLevel, number> = {
   low: 24,
@@ -151,10 +151,13 @@ export class SkySystem {
 
   private readonly hemiLight: THREE.HemisphereLight;
 
-  private readonly cloudGeometry: THREE.IcosahedronGeometry;
+  private cloudGeometry: THREE.BufferGeometry;
   private readonly cloudMaterial: THREE.ShaderMaterial;
   private readonly cloudMesh: THREE.InstancedMesh;
+  private readonly cloudMetaArray: Float32Array;
+  private readonly cloudMetaAttr: THREE.InstancedBufferAttribute;
   private readonly cloudPuffs: CloudPuffRecord[] = [];
+  private currentCloudQuality: QualityLevel;
   private baseCloudCount = MAX_CLOUD_PUFFS;
   private cloudDriftX = 0;
   private cloudDriftZ = 0;
@@ -168,6 +171,7 @@ export class SkySystem {
   private mistDriftX = 0;
   private mistDriftZ = 0;
   private readonly eraHumidity: number;
+  private readonly waterBaseY: number;
 
   private readonly plumeGeometry: THREE.IcosahedronGeometry;
   private readonly plumeMaterial: THREE.ShaderMaterial;
@@ -185,15 +189,15 @@ export class SkySystem {
   private readonly eraAmbientColor: THREE.Color;
 
   // Phase & weather palette constants (read-only scratch targets).
-  private readonly dawnTopColor = new THREE.Color('#2a4563');
-  private readonly dawnHorizonColor = new THREE.Color('#e39f79');
-  private readonly dawnFogColor = new THREE.Color('#b69b8a');
-  private readonly dawnSunColor = new THREE.Color('#ffb56e');
+  private readonly dawnTopColor = new THREE.Color('#264366');
+  private readonly dawnHorizonColor = new THREE.Color('#eca477');
+  private readonly dawnFogColor = new THREE.Color('#bf9d88');
+  private readonly dawnSunColor = new THREE.Color('#ffb86c');
 
-  private readonly duskTopColor = new THREE.Color('#212a48');
-  private readonly duskHorizonColor = new THREE.Color('#dc7750');
-  private readonly duskFogColor = new THREE.Color('#866366');
-  private readonly duskSunColor = new THREE.Color('#ff884a');
+  private readonly duskTopColor = new THREE.Color('#1d284a');
+  private readonly duskHorizonColor = new THREE.Color('#e57b4e');
+  private readonly duskFogColor = new THREE.Color('#8e6564');
+  private readonly duskSunColor = new THREE.Color('#ff8444');
 
   private readonly nightTopColor = new THREE.Color('#060b18');
   private readonly nightHorizonColor = new THREE.Color('#131f36');
@@ -247,9 +251,13 @@ export class SkySystem {
     seed: string,
     volcanoSummit: THREE.Vector3,
     quality: QualityPresetConfig,
+    waterBaseY: number = DEFAULT_WATER_LEVEL,
   ) {
     this.volcanoSummit = volcanoSummit.clone();
     this.currentQuality = quality;
+    this.waterBaseY = Number.isFinite(waterBaseY)
+      ? waterBaseY
+      : DEFAULT_WATER_LEVEL;
     this.group.name = 'SkySystem';
 
     this.eraSkyTop = new THREE.Color(era.atmosphere.skyTopColor);
@@ -344,7 +352,14 @@ export class SkySystem {
     this.group.add(this.sunLight.target);
 
     // 4. World-space 3D backlit cloud clusters (single InstancedMesh draw call).
-    this.cloudGeometry = new THREE.IcosahedronGeometry(1, 1);
+    this.currentCloudQuality = quality.level;
+    this.cloudMetaArray = new Float32Array(MAX_CLOUD_PUFFS * 2);
+    this.cloudMetaAttr = new THREE.InstancedBufferAttribute(
+      this.cloudMetaArray,
+      2,
+    );
+    this.cloudGeometry = createCloudPuffGeometry(quality.level);
+    this.cloudGeometry.setAttribute('aPuffMeta', this.cloudMetaAttr);
     this.cloudMaterial = createCloudMaterial(era);
     this.cloudMesh = new THREE.InstancedMesh(
       this.cloudGeometry,
@@ -449,8 +464,9 @@ export class SkySystem {
     const dayPhase = classifyDayPhase(sunElevation, wrappedDay);
 
     // Continuous C1 weights: nightWeight + twilightWeight + dayWeight == 1.0.
-    const dayWeight = smoothstep(0.01, 0.32, sunElevation);
-    const nightWeight = 1.0 - smoothstep(-0.15, 0.01, sunElevation);
+    // Extended deep-twilight window (-0.22..0.01) smooths twilight-to-night transitions.
+    const dayWeight = smoothstep(0.02, 0.34, sunElevation);
+    const nightWeight = 1.0 - smoothstep(-0.22, 0.01, sunElevation);
     const twilightWeight = Math.max(0, 1.0 - dayWeight - nightWeight);
     const duskMix = smoothstep(0.42, 0.58, wrappedDay);
 
@@ -606,12 +622,18 @@ export class SkySystem {
     (skyUniforms.uMoonDirection.value as THREE.Vector3).copy(this.moonDirection);
     skyUniforms.uMoonIntensity.value = out.moonIntensity;
     skyUniforms.uCloudCover.value = weather.cloudCover;
-    skyUniforms.uCloudFlow.value.set(this.cloudDriftX*.002,this.cloudDriftZ*.002);
+    (skyUniforms.uCloudFlow.value as THREE.Vector2).set(
+      this.cloudDriftX * 0.002,
+      this.cloudDriftZ * 0.002,
+    );
     skyUniforms.uStormDarkening.value = effectiveDarkening;
     skyUniforms.uLightningFlash.value = effectiveFlash;
+    skyUniforms.uTwilightWeight.value = twilightWeight;
+    skyUniforms.uNightWeight.value = nightWeight;
+    skyUniforms.uDuskMix.value = duskMix;
 
     // Update 3D starfield dome (visible only in twilight/night and through breaks in clouds).
-    const starTwilightFade = 1.0 - smoothstep(-0.14, 0.06, sunElevation);
+    const starTwilightFade = 1.0 - smoothstep(-0.16, 0.04, sunElevation);
     const starCloudAtten =
       (1.0 - smoothstep(0.2, 0.84, weather.cloudCover)) *
       Math.max(0, 1.0 - effectiveDarkening * 0.9);
@@ -768,6 +790,16 @@ export class SkySystem {
       this.sunLight.shadow.camera.updateProjectionMatrix();
     }
 
+    if (this.currentCloudQuality !== quality.level) {
+      const nextCloudGeo = createCloudPuffGeometry(quality.level);
+      nextCloudGeo.setAttribute('aPuffMeta', this.cloudMetaAttr);
+      const oldCloudGeo = this.cloudGeometry;
+      this.cloudGeometry = nextCloudGeo;
+      this.cloudMesh.geometry = nextCloudGeo;
+      oldCloudGeo.dispose();
+      this.currentCloudQuality = quality.level;
+    }
+
     this.baseCloudCount = CLOUD_COUNT_BY_QUALITY[quality.level];
     this.activeMistCount = MIST_COUNT_BY_QUALITY[quality.level];
     this.mistMesh.count = this.activeMistCount;
@@ -810,10 +842,15 @@ export class SkySystem {
   private buildCloudData(rng: SeededRandom): void {
     const clusterCount = 40;
     const extraClusterCount = 4;
+    const crownColors = [
+      new THREE.Color('#fbf7ef'),
+      new THREE.Color('#f4f6f3'),
+      new THREE.Color('#eff3f1'),
+    ];
     const baseColors = [
-      new THREE.Color('#f7f4ec'),
-      new THREE.Color('#eef2ee'),
-      new THREE.Color('#e3ebe5'),
+      new THREE.Color('#e6ebe9'),
+      new THREE.Color('#dde5e9'),
+      new THREE.Color('#e3e8e6'),
     ];
     const tint = new THREE.Color();
 
@@ -829,13 +866,14 @@ export class SkySystem {
 
     const clusters: ClusterSeed[] = [];
     for (let i = 0; i < clusterCount + extraClusterCount; i += 1) {
+      const baseRadius = rng.range(12, 21);
       clusters.push({
         x: rng.range(CLOUD_MIN_XZ, CLOUD_MAX_XZ),
-        y: rng.range(90, 128),
+        y: rng.range(92, 126),
         z: rng.range(CLOUD_MIN_XZ, CLOUD_MAX_XZ),
-        radiusX: rng.range(13, 24),
-        radiusZ: rng.range(9, 17),
-        height: rng.range(3.8, 6.2),
+        radiusX: baseRadius * rng.range(0.95, 1.25),
+        radiusZ: baseRadius * rng.range(0.82, 1.08),
+        height: rng.range(5.4, 8.6),
         yaw: rng.range(0, Math.PI * 2),
       });
     }
@@ -850,9 +888,59 @@ export class SkySystem {
         return;
       }
 
-      const isCore = layer === 0 && subIndex === 0;
-      const offsetRadius = isCore ? 0 : rng.range(0.3, 1.05);
-      const offsetAngle = rng.range(0, Math.PI * 2);
+      const isCoreTower = layer === 0 && subIndex === 0;
+      const isCrown = layer === 1;
+      const isFringe = layer === 2;
+
+      let offsetRadius: number;
+      let offsetAngle: number;
+      let yJitter: number;
+      let puffScaleXZ: number;
+      let puffScaleY: number;
+      let puffHeight: number;
+
+      if (isCoreTower) {
+        offsetRadius = rng.range(0.0, 0.14);
+        offsetAngle = rng.range(0, Math.PI * 2);
+        yJitter = rng.range(1.6, 3.2);
+        puffScaleXZ = rng.range(0.76, 0.94);
+        puffScaleY = rng.range(0.96, 1.24);
+        puffHeight = rng.range(0.74, 0.90);
+      } else if (layer === 0) {
+        // Broad overlapping condensation base foundation forming cohesive cumulus undersides.
+        const sectorAngle = ((subIndex - 1) / 3) * Math.PI * 2;
+        offsetAngle = sectorAngle + rng.range(-0.45, 0.45);
+        offsetRadius = rng.range(0.28, 0.64);
+        yJitter = rng.range(-1.6, 0.1);
+        puffScaleXZ = rng.range(0.64, 0.86);
+        puffScaleY = rng.range(0.64, 0.86);
+        puffHeight = rng.range(0.06, 0.28);
+      } else if (isCrown) {
+        // Billowing upper cumulus domes catching direct warm sunlight.
+        offsetAngle = subIndex * Math.PI + rng.range(-0.85, 0.85);
+        offsetRadius = rng.range(0.10, 0.44);
+        yJitter = rng.range(2.4, 5.2);
+        puffScaleXZ = rng.range(0.52, 0.74);
+        puffScaleY = rng.range(0.82, 1.18);
+        puffHeight = rng.range(0.82, 1.0);
+      } else if (isFringe) {
+        // Soft wispy perimeter tufts feathering cluster silhouettes.
+        offsetAngle = rng.range(0, Math.PI * 2);
+        offsetRadius = rng.range(0.50, 0.88);
+        yJitter = rng.range(-1.0, 1.6);
+        puffScaleXZ = rng.range(0.42, 0.64);
+        puffScaleY = rng.range(0.52, 0.76);
+        puffHeight = rng.range(0.28, 0.62);
+      } else {
+        // Extra cluster supplementary puffs.
+        offsetAngle = rng.range(0, Math.PI * 2);
+        offsetRadius = rng.range(0.20, 0.72);
+        yJitter = rng.range(-1.2, 2.8);
+        puffScaleXZ = rng.range(0.52, 0.78);
+        puffScaleY = rng.range(0.66, 0.96);
+        puffHeight = THREE.MathUtils.clamp((yJitter + 1.6) / 4.8, 0.12, 0.9);
+      }
+
       const localX = Math.cos(offsetAngle) * cluster.radiusX * offsetRadius;
       const localZ = Math.sin(offsetAngle) * cluster.radiusZ * offsetRadius;
 
@@ -861,30 +949,29 @@ export class SkySystem {
       const worldOffsetX = localX * cosY - localZ * sinY;
       const worldOffsetZ = localX * sinY + localZ * cosY;
 
-      const yJitter = isCore ? 1.4 : rng.range(-2.4, 3.2);
-      const puffScaleFactor = isCore
-        ? rng.range(0.82, 1.0)
-        : rng.range(0.45, 0.78);
-
+      const baseScale = (cluster.radiusX + cluster.radiusZ) * 0.34 * puffScaleXZ;
       this.cloudPuffs.push({
         baseX: cluster.x + worldOffsetX,
-        baseY: THREE.MathUtils.clamp(cluster.y + yJitter, 88, 132),
+        baseY: THREE.MathUtils.clamp(cluster.y + yJitter, 88, 138),
         baseZ: cluster.z + worldOffsetZ,
-        scaleX: cluster.radiusX * 0.62 * puffScaleFactor,
-        scaleY: cluster.height * puffScaleFactor,
-        scaleZ: cluster.radiusZ * 0.65 * puffScaleFactor,
+        scaleX: baseScale * rng.range(0.92, 1.16),
+        scaleY: cluster.height * puffScaleY,
+        scaleZ: baseScale * rng.range(0.86, 1.10),
         rotY: rng.range(0, Math.PI * 2),
-        rotZ: rng.range(-0.12, 0.12),
+        rotZ: rng.range(-0.07, 0.07),
         bobPhase: rng.range(0, Math.PI * 2),
-        bobAmplitude: rng.range(0.18, 0.48),
+        bobAmplitude: rng.range(0.16, 0.42),
       });
 
-      const baseTone = rng.pick(baseColors);
-      tint.copy(baseTone);
-      if (yJitter < 0) {
-        tint.offsetHSL(0, -0.02, -0.06);
+      this.cloudMetaArray[idx * 2] = puffHeight;
+      this.cloudMetaArray[idx * 2 + 1] = rng.range(0, 1);
+
+      const palette = puffHeight > 0.55 ? crownColors : baseColors;
+      tint.copy(rng.pick(palette));
+      if (puffHeight < 0.35) {
+        tint.offsetHSL(0, -0.015, -0.05);
       } else {
-        tint.offsetHSL(0, 0, rng.range(-0.02, 0.03));
+        tint.offsetHSL(0, 0, rng.range(-0.015, 0.025));
       }
       this.cloudMesh.setColorAt(idx, tint);
     };
@@ -906,10 +993,11 @@ export class SkySystem {
     }
     for (let c = clusterCount; c < clusters.length; c += 1) {
       for (let s = 0; s < 5; s += 1) {
-        pushPuff(clusters[c], 0, s);
+        pushPuff(clusters[c], s < 3 ? 0 : s === 3 ? 1 : 2, s);
       }
     }
 
+    this.cloudMetaAttr.needsUpdate = true;
     if (this.cloudMesh.instanceColor) {
       this.cloudMesh.instanceColor.needsUpdate = true;
     }
@@ -1035,7 +1123,7 @@ export class SkySystem {
         const a = rng.range(0, Math.PI * 2);
         baseX = Math.cos(a) * r;
         baseZ = Math.sin(a) * r;
-        baseY = VALLEY_WATER_BASE_Y + rng.range(1.5, 5.2);
+        baseY = this.waterBaseY + rng.range(1.5, 5.2);
         scaleX = rng.range(36, 68);
         scaleZ = rng.range(24, 46);
       } else if (zone === 1) {
@@ -1044,7 +1132,7 @@ export class SkySystem {
         const across = rng.range(-28, 28) + Math.sin(along * 0.032) * 18;
         baseX = dirX * along + perpX * across;
         baseZ = dirZ * along + perpZ * across;
-        baseY = VALLEY_WATER_BASE_Y + rng.range(2.0, 6.8);
+        baseY = this.waterBaseY + rng.range(2.0, 6.8);
         scaleX = rng.range(32, 62);
         scaleZ = rng.range(18, 34);
       } else {
@@ -1058,7 +1146,7 @@ export class SkySystem {
         }
         baseX = Math.cos(a) * r;
         baseZ = Math.sin(a) * r;
-        baseY = VALLEY_WATER_BASE_Y + rng.range(3.5, 9.0);
+        baseY = this.waterBaseY + rng.range(3.5, 9.0);
         scaleX = rng.range(40, 74);
         scaleZ = rng.range(24, 48);
       }
@@ -1152,7 +1240,10 @@ export class SkySystem {
       const ribbon = this.mistRibbons[i];
       const x = wrapCoord(ribbon.baseX + this.mistDriftX * ribbon.driftSpeed, minCoord, span);
       const z = wrapCoord(ribbon.baseZ + this.mistDriftZ * ribbon.driftSpeed, minCoord, span);
-      const y = ribbon.baseY + Math.sin(simTimeSeconds * 0.22 + ribbon.bobPhase) * ribbon.bobAmp;
+      const y =
+        ribbon.baseY +
+        season.waterLevelOffset +
+        Math.sin(simTimeSeconds * 0.22 + ribbon.bobPhase) * ribbon.bobAmp;
 
       // Softly shrink ribbons near the outer wrap edge to prevent popping.
       const edgeFadeX = smoothstep(0, 32, Math.abs(minCoord) - Math.abs(x));
@@ -1431,21 +1522,83 @@ function createStarfield(rng: SeededRandom): {
 
 const CLOUD_NOISE = /* glsl */ `
   float cloudCell(vec2 p) {
-    vec3 q=fract(p.xyx*vec3(.1031,.11369,.13787));
-    q+=dot(q,q.yzx+19.19);
-    return fract((q.x+q.y)*q.z);
+    vec3 q = fract(p.xyx * vec3(0.1031, 0.11369, 0.13787));
+    q += dot(q, q.yzx + 19.19);
+    return fract((q.x + q.y) * q.z);
   }
+
   float cloudNoise(vec2 p) {
-    vec2 i=floor(p), f=fract(p);
-    f=f*f*(3.-2.*f);
-    return mix(mix(cloudCell(i),cloudCell(i+vec2(1,0)),f.x),
-      mix(cloudCell(i+vec2(0,1)),cloudCell(i+vec2(1,1)),f.x),f.y);
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(
+      mix(cloudCell(i), cloudCell(i + vec2(1.0, 0.0)), u.x),
+      mix(cloudCell(i + vec2(0.0, 1.0)), cloudCell(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
   }
-  float billows(vec2 p){
-    mat2 m=mat2(1.6,1.2,-1.2,1.6);
-    return .51*cloudNoise(p)+.28*cloudNoise(m*p)+.14*cloudNoise(m*m*p)+.07*cloudNoise(8.23*p);
+
+  float cloudFbm(vec2 p) {
+    mat2 rot = mat2(1.62, 1.18, -1.18, 1.62);
+    float sum = 0.0;
+    float amp = 0.50;
+    for (int i = 0; i < 5; i++) {
+      sum += amp * cloudNoise(p);
+      p = rot * p + vec2(17.3, 9.7);
+      amp *= 0.50;
+    }
+    return sum;
+  }
+
+  float billows(vec2 p) {
+    // Two-stage domain warp produces wind-sheared cirrus wisps and organic cumulus billows.
+    vec2 warp1 = vec2(
+      cloudNoise(p * 0.65 + vec2(3.1, 7.4)),
+      cloudNoise(p * 0.65 + vec2(11.8, 2.3))
+    ) - 0.5;
+    vec2 warp2 = vec2(
+      cloudNoise(p * 1.45 + warp1 * 1.10 + vec2(5.7, 13.1)),
+      cloudNoise(p * 1.45 + warp1 * 1.10 + vec2(19.2, 4.6))
+    ) - 0.5;
+    return cloudFbm(p + warp1 * 0.90 + warp2 * 0.34);
   }
 `;
+
+function createCloudPuffGeometry(level: QualityLevel): THREE.BufferGeometry {
+  const widthSegments = level === 'low' ? 12 : level === 'medium' ? 14 : 16;
+  const heightSegments = level === 'low' ? 8 : level === 'medium' ? 10 : 11;
+  const geometry = new THREE.SphereGeometry(1, widthSegments, heightSegments);
+
+  const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const normAttr = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const tmpNormal = new THREE.Vector3();
+
+  for (let i = 0; i < posAttr.count; i += 1) {
+    const nx = posAttr.getX(i);
+    const ny = posAttr.getY(i);
+    const nz = posAttr.getZ(i);
+
+    // Gently flatten condensation base while keeping a rounded billowy crown.
+    const sculptedY = ny < 0 ? ny * 0.74 : ny * (1.0 + 0.06 * ny);
+    // Smooth 3D harmonic lobes purely from unit direction -> 100% seam-free at UV meridian & poles.
+    const horiz = Math.max(0, 1.0 - ny * ny);
+    const lobe =
+      1.0 +
+      0.072 * (nx * nx - nz * nz) * horiz +
+      0.052 * Math.sin(nx * 3.1 + nz * 2.3) * horiz +
+      0.044 * Math.cos(nz * 3.4 - ny * 2.1) * horiz;
+
+    posAttr.setXYZ(i, nx * lobe, sculptedY * lobe, nz * lobe);
+
+    // Analytical smooth ellipsoidal normal prevents seam shading creases on sculpted spheres.
+    tmpNormal.set(nx, ny / (ny < 0 ? 0.78 : 1.0), nz).normalize();
+    normAttr.setXYZ(i, tmpNormal.x, tmpNormal.y, tmpNormal.z);
+  }
+
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  return geometry;
+}
 
 function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -1467,9 +1620,12 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
       },
       uMoonIntensity: { value: 0 },
       uCloudCover: { value: 0.25 },
-      uCloudFlow:{value:new THREE.Vector2()},
+      uCloudFlow: { value: new THREE.Vector2() },
       uStormDarkening: { value: 0 },
       uLightningFlash: { value: 0 },
+      uTwilightWeight: { value: 0 },
+      uNightWeight: { value: 0 },
+      uDuskMix: { value: 0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -1495,69 +1651,281 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
       ${CLOUD_NOISE}
       uniform float uStormDarkening;
       uniform float uLightningFlash;
+      uniform float uTwilightWeight;
+      uniform float uNightWeight;
+      uniform float uDuskMix;
 
       varying vec3 vWorldDir;
 
       void main() {
         vec3 dir = normalize(vWorldDir);
-        float elevation = clamp(dir.y, -0.25, 1.0);
+        vec3 sunDir = normalize(uSunDirection);
+        vec3 moonDir = normalize(uMoonDirection);
 
-        // Vertical atmospheric sky gradient from horizon to zenith.
-        float zenithBlend = pow(clamp(elevation, 0.0, 1.0), 0.55);
-        vec3 skyColor = mix(uSkyHorizonColor, uSkyTopColor, zenithBlend);
+        float elevation = clamp(dir.y, -0.25, 1.0);
+        float posElev = max(elevation, 0.0);
+
+        // Rayleigh-like optical-depth zenith-to-horizon atmospheric gradient.
+        float rayleighCurve = 1.0 - exp(-pow(max(posElev, 1e-4), 0.72) * 3.15);
+        float zenithBlend = clamp(rayleighCurve / 0.957, 0.0, 1.0);
+
+        // Mid-sky Rayleigh scattering enriches zenith depth away from the sun and softens toward solar azimuth.
+        float sunDot = dot(dir, sunDir);
+        float antiSun = clamp(0.5 - 0.5 * sunDot, 0.0, 1.0);
+        float clearSky = max(0.18, 1.0 - uStormDarkening * 0.74);
+
+        vec3 rayleighMid = mix(uSkyHorizonColor, uSkyTopColor, 0.54);
+        vec3 deepZenith = uSkyTopColor * mix(vec3(1.0), vec3(0.88, 0.94, 1.08), (1.0 - uNightWeight) * clearSky * 0.55);
+        vec3 skyColor = mix(uSkyHorizonColor, rayleighMid, smoothstep(0.0, 0.42, zenithBlend));
+        skyColor = mix(skyColor, deepZenith, smoothstep(0.28, 1.0, zenithBlend));
+        // Subtle anti-solar Rayleigh deepening in mid-to-upper atmosphere during clear daylight.
+        skyColor = mix(
+          skyColor,
+          deepZenith * 0.94,
+          antiSun * smoothstep(0.08, 0.65, posElev) * (1.0 - uNightWeight) * clearSky * 0.22
+        );
+
+        // Azimuthal alignment on horizontal plane for dawn/dusk horizon bands even just below horizon.
+        float dirXZLen = length(dir.xz);
+        vec2 dirXZ = dirXZLen > 1e-4 ? dir.xz / dirXZLen : vec2(1.0, 0.0);
+        float sunXZLen = length(sunDir.xz);
+        vec2 sunXZ = sunXZLen > 1e-4 ? sunDir.xz / sunXZLen : vec2(1.0, 0.0);
+        float sunAzimuth = clamp(dot(dirXZ, sunXZ) * 0.5 + 0.5, 0.0, 1.0);
+        float sunAzimuthTight = pow(max(sunAzimuth, 1e-4), 2.35);
+        float sunAzimuthWide = pow(max(sunAzimuth, 1e-4), 0.90);
+
+        // Warm golden-hour horizon band at dawn & dusk + gentle anti-solar Belt of Venus twilight arc.
+        float goldenElev = smoothstep(-0.20, -0.02, sunDir.y) * (1.0 - smoothstep(0.08, 0.34, sunDir.y));
+        float deepTwilightArc = smoothstep(-0.22, -0.05, sunDir.y) * (1.0 - smoothstep(0.02, 0.18, sunDir.y));
+        float horizonBand = exp(-posElev * 6.4) * smoothstep(-0.08, 0.02, elevation);
+        float upperBand = exp(-posElev * 2.5) * smoothstep(-0.05, 0.06, elevation);
+
+        vec3 dawnBandCol = vec3(1.00, 0.65, 0.36);
+        vec3 duskBandCol = vec3(0.98, 0.42, 0.22);
+        vec3 goldenCoreCol = mix(dawnBandCol, duskBandCol, uDuskMix);
+        vec3 goldenUpperCol = mix(vec3(0.95, 0.58, 0.48), vec3(0.84, 0.34, 0.40), uDuskMix);
+
+        float goldenClear = max(0.16, 1.0 - uStormDarkening * 0.72);
+        skyColor += goldenCoreCol * horizonBand * (0.24 + 0.76 * sunAzimuthTight) * goldenElev * goldenClear * 0.54;
+        skyColor += goldenUpperCol * upperBand * (0.18 + 0.82 * sunAzimuthWide) * goldenElev * goldenClear * 0.22;
+
+        // Dusty rose Belt of Venus above cool Earth's shadow wedge opposite the setting/rising sun.
+        float antiAzimuth = pow(max(1.0 - sunAzimuth, 1e-4), 1.6);
+        float venusArch = smoothstep(0.02, 0.11, posElev) * (1.0 - smoothstep(0.12, 0.30, posElev));
+        float earthShadow = 1.0 - smoothstep(0.0, 0.08, posElev);
+        skyColor += vec3(0.46, 0.26, 0.40) * venusArch * antiAzimuth * deepTwilightArc * goldenClear * 0.26;
+        skyColor = mix(skyColor, skyColor * vec3(0.58, 0.64, 0.82), earthShadow * antiAzimuth * deepTwilightArc * 0.38);
+
+        // Smooth deep-twilight-to-night indigo transition keeping midnight deep and crisp for stars.
+        float midnightPurity = smoothstep(0.45, 1.0, uNightWeight);
+        skyColor = mix(skyColor, mix(uSkyHorizonColor, uSkyTopColor, zenithBlend), midnightPurity * 0.35);
 
         // Soft misty band blending the lower sky seamlessly into scene.fog.
-        float horizonMist = 1.0 - smoothstep(-0.02, 0.24, elevation);
-        skyColor = mix(skyColor, uFogColor, horizonMist * 0.92);
+        float horizonMist = 1.0 - smoothstep(-0.01, 0.20, elevation);
+        skyColor = mix(skyColor, uFogColor, horizonMist * 0.90);
+
+        // Gentle luminous solar-horizon bleed above the fog seam during golden hour.
+        skyColor += goldenCoreCol * exp(-posElev * 8.5) * smoothstep(-0.01, 0.04, elevation)
+          * sunAzimuthTight * goldenElev * goldenClear * 0.16;
 
         if (elevation < 0.0) {
-          float belowFactor = smoothstep(0.0, -0.18, elevation);
+          float belowFactor = smoothstep(0.0, -0.16, elevation);
           skyColor = mix(skyColor, uFogColor, belowFactor);
         }
 
-        float aboveHorizon = smoothstep(-0.04, 0.06, dir.y);
-        float discCloudClear = max(0.08, 1.0 - uCloudCover * 0.85 - uStormDarkening * 0.55);
+        float aboveHorizon = smoothstep(-0.04, 0.05, dir.y);
+        float discCloudClear = max(0.16, 1.0 - uCloudCover * 0.56 - uStormDarkening * 0.62);
         float haloCloudClear = max(0.22, 1.0 - uStormDarkening * 0.65);
 
-        // Solar Mie scattering halo + crisp sun disc.
-        vec3 sunDir = normalize(uSunDirection);
-        float sunRiseFade = smoothstep(-0.08, 0.06, sunDir.y);
-        float sunCos = max(dot(dir, sunDir), 0.0);
-        float sunStrength = clamp(uSunIntensity / 2.1, 0.0, 1.15);
-        float mieWide = pow(sunCos, 6.0) * 0.26 * (0.35 + 0.65 * sunStrength);
-        float mieTight = pow(sunCos, 64.0) * 0.55 * (0.25 + 0.75 * sunStrength);
-        float sunDisc = smoothstep(0.99918, 0.99972, sunCos);
+        // Solar disc with limb-darkening, multi-layered Mie corona, and low-sun flattening/reddening.
+        float sunCos = sunDot;
+        float sunCosPos = max(sunCos, 0.0);
+        float sunRiseFade = smoothstep(-0.09, 0.04, sunDir.y);
+        float sunStrength = clamp(uSunIntensity / 2.2, 0.0, 1.15);
+        float sunLowFactor = 1.0 - smoothstep(-0.02, 0.20, sunDir.y);
 
-        skyColor += uSunColor * (mieWide + mieTight) * aboveHorizon * sunRiseFade * haloCloudClear;
+        vec3 sunRefUp = abs(sunDir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 sunRight = normalize(cross(sunRefUp, sunDir));
+        vec3 sunUp = normalize(cross(sunDir, sunRight));
+        vec3 sunDelta = dir - sunDir * sunCos;
+
+        // Atmospheric refraction slightly flattens and widens the low horizon sun.
+        float sunFlattenY = 1.0 + 0.22 * sunLowFactor * sunLowFactor;
+        float sunAngularRadius = mix(0.0275, 0.0320, sunLowFactor);
+        vec2 sunDiscUv = vec2(dot(sunDelta, sunRight), dot(sunDelta, sunUp) * sunFlattenY) / sunAngularRadius;
+        float sunR = length(sunDiscUv);
+
+        float sunEdgeSoft = mix(0.04, 0.085, sunLowFactor);
+        float sunDiscMask = (1.0 - smoothstep(1.0 - sunEdgeSoft, 1.0 + sunEdgeSoft * 0.6, sunR)) * step(0.0, sunCos);
+
+        float sunMu = sqrt(max(0.0, 1.0 - min(sunR * sunR, 1.0)));
+        float sunLimbDark = mix(0.42, 1.0, pow(max(sunMu, 1e-4), 0.55));
+        vec3 lowSunRedden = vec3(1.0, mix(1.0, 0.54, sunLowFactor), mix(1.0, 0.22, sunLowFactor));
+        vec3 sunCoreCol = mix(uSunColor, vec3(1.0, 0.98, 0.92), 0.48 * (1.0 - sunLowFactor * 0.52)) * lowSunRedden;
+        vec3 sunLimbCol = uSunColor * vec3(1.0, 0.62, 0.30) * lowSunRedden;
+        vec3 sunDiscCol = mix(sunLimbCol, sunCoreCol, pow(max(sunMu, 1e-4), 0.62)) * sunLimbDark;
+
+        float airmassBoost = 1.0 + sunLowFactor * 0.42;
+        float mieBroad = pow(max(sunCosPos, 1e-4), 4.5) * 0.16 * airmassBoost * (0.30 + 0.70 * sunStrength);
+        float mieAureole = pow(max(sunCosPos, 1e-4), 28.0) * 0.30 * (0.28 + 0.72 * sunStrength);
+        float mieCorona = pow(max(sunCosPos, 1e-4), 175.0) * 0.58 * (0.25 + 0.75 * sunStrength);
+        float limbCorona = exp(-sunR * 1.55) * 0.32 * step(0.0, sunCos) * (0.25 + 0.75 * sunStrength);
+
+        vec3 coronaCol = uSunColor * mix(vec3(1.0), vec3(1.0, 0.62, 0.30), sunLowFactor * 0.85);
+        vec3 broadCol = mix(uSunColor, vec3(1.0, 0.58, 0.28), sunLowFactor * 0.75);
+
+        skyColor += (broadCol * mieBroad + coronaCol * (mieAureole + mieCorona + limbCorona))
+          * aboveHorizon * sunRiseFade * haloCloudClear;
+
+        float sunDiscVis = sunDiscMask * aboveHorizon * sunRiseFade * discCloudClear * (0.35 + 0.65 * sunStrength);
         skyColor = mix(
           skyColor,
-          uSunColor * 1.85,
-          sunDisc * aboveHorizon * sunRiseFade * discCloudClear * (0.25 + 0.75 * sunStrength)
+          sunDiscCol * mix(2.35, 2.15, sunLowFactor),
+          clamp(sunDiscVis, 0.0, 1.0)
         );
 
-        // Crisp lunar disc + cool moon halo, gently muted during bright midday.
-        vec3 moonDir = normalize(uMoonDirection);
-        float moonRiseFade = smoothstep(-0.06, 0.06, moonDir.y);
-        float daylightMute = 1.0 - smoothstep(0.08, 0.45, sunDir.y) * 0.72;
-        float moonCos = max(dot(dir, moonDir), 0.0);
-        float moonHalo = (pow(moonCos, 16.0) * 0.13 + pow(moonCos, 100.0) * 0.30) * (0.35 + 0.65 * clamp(uMoonIntensity / 0.4, 0.0, 1.0));
-        float moonDisc = smoothstep(0.99945, 0.99975, moonCos);
+        // Lunar disc with moon-local tangent-space procedural maria & limb shading + cool silver halo.
+        float moonRiseFade = smoothstep(-0.06, 0.05, moonDir.y);
+        float daylightMute = 1.0 - smoothstep(0.08, 0.45, sunDir.y) * 0.78;
+        float moonCos = dot(dir, moonDir);
+        float moonCosPos = max(moonCos, 0.0);
+        float moonStrength = clamp(uMoonIntensity / 0.40, 0.0, 1.0);
+        float moonNightBoost = mix(0.45, 1.0, uNightWeight);
 
-        skyColor += uMoonColor * moonHalo * aboveHorizon * moonRiseFade * daylightMute * haloCloudClear;
-        skyColor = mix(
-          skyColor,
-          uMoonColor * 1.25,
-          moonDisc * aboveHorizon * moonRiseFade * daylightMute * discCloudClear
-        );
+        vec3 moonRefUp = abs(moonDir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 moonRight = normalize(cross(moonRefUp, moonDir));
+        vec3 moonUp = normalize(cross(moonDir, moonRight));
+        vec3 moonDelta = dir - moonDir * moonCos;
 
-        // Thin wind-sheared cloud deck above the nearby cumulus clusters.
-        if (elevation>.012){
-          vec2 uv=dir.xz/(elevation+.085)*vec2(2.3,4.1)-uCloudFlow;
-          float density=billows(uv);
-          float mass=smoothstep(.56-.36*uCloudCover,.84-.38*uCloudCover,density);
-          vec3 lit=mix(uSkyHorizonColor,uSunColor,sunStrength*(.36+.48*sunCos));
-          lit*=.67+.48*density-.36*uStormDarkening;
-          skyColor=mix(skyColor,lit,mass*smoothstep(.012,.19,elevation)*(.4+.47*uCloudCover));
+        float moonAngularRadius = 0.0275;
+        vec2 moonLocal = vec2(dot(moonDelta, moonRight), dot(moonDelta, moonUp)) / moonAngularRadius;
+        float moonR = length(moonLocal);
+        float moonDiscMask = (1.0 - smoothstep(0.94, 1.04, moonR)) * step(0.0, moonCos);
+
+        // Tightly confined cool-silver atmospheric lunar halo so stars remain crisp across the sky.
+        float moonInnerHalo = exp(-moonR * 1.18) * 0.24 * step(0.0, moonCos);
+        float moonMidHalo = pow(max(moonCosPos, 1e-4), 96.0) * 0.28;
+        float moonOuterHalo = pow(max(moonCosPos, 1e-4), 26.0) * 0.075;
+        float moonHaloFactor = (moonInnerHalo + moonMidHalo + moonOuterHalo)
+          * (0.35 + 0.65 * moonStrength) * moonNightBoost;
+        vec3 moonHaloColor = mix(uMoonColor, vec3(0.74, 0.86, 1.0), 0.50);
+
+        skyColor += moonHaloColor * moonHaloFactor * aboveHorizon * moonRiseFade * daylightMute * haloCloudClear;
+
+        if (moonDiscMask > 0.001) {
+          float moonZ = sqrt(max(0.0, 1.0 - min(moonR * moonR, 1.0)));
+          vec3 moonSphereN = normalize(vec3(moonLocal.x, moonLocal.y, max(moonZ, 0.001)));
+
+          // Spherical selenographic coordinates so lunar maria foreshorten realistically at the limb.
+          vec2 lunarSph = vec2(
+            atan(moonSphereN.x, max(moonSphereN.z, 0.001)),
+            asin(clamp(moonSphereN.y, -0.9999, 0.9999))
+          );
+          mat2 lunarTilt = mat2(0.92, -0.39, 0.39, 0.92);
+          vec2 luv = lunarTilt * lunarSph;
+
+          vec2 mWarp = vec2(
+            cloudNoise(luv * 2.6 + vec2(4.1, 1.7)),
+            cloudNoise(luv * 2.6 + vec2(9.3, 6.4))
+          ) - 0.5;
+          float mariaFbm = billows(luv * 2.15 + mWarp * 0.72 + vec2(2.4, 5.1));
+          float regolithDetail = cloudFbm(luv * 5.8 + vec2(11.2, 3.7));
+          float microCraters = cloudNoise(luv * 14.5 + vec2(3.7, 8.2));
+
+          // Asymmetric selenographic basalt mare basins in spherical [-pi/2, pi/2] coordinates
+          // leaving bright cratered southern highlands and natural irregular bays.
+          vec2 pProcellarum = (luv - vec2(-0.62, 0.06)) * vec2(1.05, 0.78);
+          vec2 pImbrium = luv - vec2(-0.24, 0.48);
+          vec2 pSerenitatis = luv - vec2(0.24, 0.42);
+          vec2 pTranquillitatis = (luv - vec2(0.48, 0.06)) * vec2(0.95, 1.15);
+          vec2 pFecunditatis = luv - vec2(0.58, -0.28);
+          vec2 pCrisium = (luv - vec2(0.90, 0.24)) * vec2(1.5, 1.2);
+          vec2 pNubium = luv - vec2(-0.24, -0.34);
+
+          float basins = clamp(
+            exp(-dot(pProcellarum, pProcellarum) * 3.1) * 0.88 +
+            exp(-dot(pImbrium, pImbrium) * 4.4) * 0.90 +
+            exp(-dot(pSerenitatis, pSerenitatis) * 6.2) * 0.80 +
+            exp(-dot(pTranquillitatis, pTranquillitatis) * 4.8) * 0.84 +
+            exp(-dot(pFecunditatis, pFecunditatis) * 7.2) * 0.64 +
+            exp(-dot(pCrisium, pCrisium) * 14.0) * 0.82 +
+            exp(-dot(pNubium, pNubium) * 7.8) * 0.52,
+            0.0,
+            1.0
+          );
+          // Modulate basin shapes with multi-octave domain-warped FBM for organic mare shores.
+          float mariaField = basins * 0.74 + (mariaFbm - 0.35) * 0.56;
+          float mariaMask = smoothstep(0.46, 0.72, mariaField);
+
+          // Bright southern highland ray scatter (Tycho-like highland prominence).
+          vec2 pTycho = luv - vec2(-0.10, -0.68);
+          float highlandBright = exp(-dot(pTycho, pTycho) * 5.0) * 0.16;
+
+          vec3 highlandAlbedo = vec3(0.94, 0.96, 0.99) * (0.84 + 0.24 * regolithDetail + 0.08 * microCraters + highlandBright);
+          vec3 mariaAlbedo = vec3(0.36, 0.40, 0.47) * (0.82 + 0.28 * regolithDetail + 0.08 * microCraters);
+          vec3 lunarAlbedo = mix(highlandAlbedo, mariaAlbedo, mariaMask * 0.92);
+
+          // Lommel-Seeliger-like regolith limb shading + gentle off-axis 3D gibbous relief.
+          vec3 moonLightLocal = normalize(vec3(0.32, 0.22, 0.92));
+          float moonDiff = clamp(dot(moonSphereN, moonLightLocal), 0.0, 1.0);
+          float lunarLimb = mix(0.42, 1.0, pow(max(moonZ, 1e-4), 0.44));
+          float lunarPhase = mix(0.58, 1.06, smoothstep(0.04, 0.84, moonDiff));
+          vec3 moonSurface = lunarAlbedo * uMoonColor * lunarLimb * lunarPhase * mix(0.98, 1.16, uNightWeight);
+
+          float moonDiscVis = moonDiscMask * aboveHorizon * moonRiseFade * daylightMute * max(discCloudClear, 0.55);
+          skyColor = mix(skyColor, moonSurface, clamp(moonDiscVis, 0.0, 1.0));
+        }
+
+        // High-altitude domain-warped cloud deck with wispy cirrus edges & sun/moon rim lighting.
+        if (elevation > 0.012) {
+          vec2 uv = dir.xz / (elevation + 0.09) * vec2(2.1, 3.6) - uCloudFlow;
+          float density = billows(uv);
+          float cirrusWisp = billows(uv * vec2(1.75, 0.78) + vec2(4.2, -1.9) - uCloudFlow * 0.45);
+
+          float coverLo = 0.56 - 0.34 * uCloudCover;
+          float coverHi = 0.86 - 0.36 * uCloudCover;
+          float coreMass = smoothstep(coverLo, coverHi, density);
+          float wispyFringe = smoothstep(coverLo - 0.16, coverHi - 0.04, density) * 0.36;
+          float cirrusStreaks = smoothstep(0.58, 0.86, cirrusWisp) * 0.28 * (1.0 - uStormDarkening * 0.65);
+          float cloudDensity = clamp(max(coreMass, wispyFringe) + cirrusStreaks * (1.0 - coreMass * 0.6), 0.0, 1.0);
+
+          // Directional thickness offset toward the dominant celestial body for sun/moon edge rim light.
+          vec2 activeLightRaw = mix(sunDir.xz, moonDir.xz, uNightWeight);
+          float activeLightLen = length(activeLightRaw);
+          vec2 activeLightXZ = activeLightLen > 1e-4 ? activeLightRaw / activeLightLen : vec2(1.0, 0.0);
+          float lightSideDensity = cloudFbm(uv + activeLightXZ * 0.22);
+          float lightFacing = clamp(0.5 + (density - lightSideDensity) * 2.4, 0.0, 1.0);
+
+          float thinEdge = smoothstep(0.02, 0.34, cloudDensity) * (1.0 - smoothstep(0.40, 0.92, cloudDensity));
+          float sunForwardRim = (pow(max(sunCosPos, 1e-4), 5.0) * 0.45 + pow(max(sunCosPos, 1e-4), 20.0) * 0.85)
+            * sunRiseFade * (0.30 + 0.70 * sunStrength);
+          float moonForwardRim = (pow(max(moonCosPos, 1e-4), 8.0) * 0.22 + pow(max(moonCosPos, 1e-4), 32.0) * 0.55)
+            * moonRiseFade * moonStrength * uNightWeight;
+
+          vec3 cloudShadowCol = mix(uSkyTopColor * 0.64, uFogColor * 0.88, 0.42);
+          vec3 cloudSunLitCol = mix(uSkyHorizonColor * 1.05, uSunColor * 1.12, 0.42 + uTwilightWeight * 0.38);
+          vec3 cloudTwilightUnder = mix(vec3(0.98, 0.64, 0.42), vec3(0.94, 0.46, 0.36), uDuskMix);
+          cloudSunLitCol = mix(cloudSunLitCol, cloudTwilightUnder, uTwilightWeight * 0.42 * goldenClear);
+
+          vec3 dayCloud = mix(cloudShadowCol, cloudSunLitCol, clamp(0.28 + lightFacing * 0.52 + sunCosPos * 0.20, 0.0, 1.0));
+          vec3 nightCloud = mix(
+            uSkyTopColor * 0.68,
+            mix(uSkyHorizonColor * 0.78, uMoonColor * 0.30, 0.38),
+            clamp(0.18 + lightFacing * 0.44 + moonCosPos * 0.32, 0.0, 1.0)
+          );
+          vec3 litCloud = mix(dayCloud, nightCloud, uNightWeight);
+          litCloud *= 0.78 + 0.34 * density - 0.36 * uStormDarkening;
+
+          // Luminous directional sun & moon silver-lining rims along wispy edges.
+          float rimClear = max(0.25, 1.0 - uStormDarkening * 0.65);
+          litCloud += coronaCol * sunForwardRim * (0.28 + 0.72 * thinEdge) * rimClear * 0.58;
+          litCloud += moonHaloColor * moonForwardRim * (0.22 + 0.78 * thinEdge) * rimClear * 0.42;
+
+          float horizonFade = smoothstep(0.012, 0.22, elevation);
+          // Keep night deck subtler in clear/moderate weather so stars and lunar maria shine cleanly.
+          float nightDeckScale = mix(1.0, 0.56 + 0.40 * uStormDarkening, uNightWeight);
+          float deckAlpha = cloudDensity * horizonFade * (0.36 + 0.50 * uCloudCover) * nightDeckScale;
+          skyColor = mix(skyColor, litCloud, clamp(deckAlpha, 0.0, 0.90));
         }
 
         // Brief sheet-lightning glow across storm clouds.
@@ -1594,11 +1962,16 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
       uNightWeight: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
+      attribute vec2 aPuffMeta;
+
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
+      varying vec3 vLocalViewDir;
       varying float vFogDepth;
       varying vec3 vInstanceColor;
       varying vec3 vPuff;
+      varying float vPuffHeight;
+      varying float vPuffSeed;
 
       void main() {
         #ifdef USE_INSTANCING_COLOR
@@ -1607,21 +1980,36 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
           vInstanceColor = vec3(1.0);
         #endif
 
-        vPuff=position;
+        vPuff = position;
+        vPuffHeight = aPuffMeta.x;
+        vPuffSeed = aPuffMeta.y;
+
         mat4 instMat = modelMatrix * instanceMatrix;
         vec4 worldPos = instMat * vec4(position, 1.0);
         vWorldPos = worldPos.xyz;
 
-        // Compute smooth ellipsoidal normal via analytical inverse-transpose so
-        // low-poly icosahedron puffs look soft and volumetric rather than faceted.
-        vec3 localN = normalize(position);
+        // Smooth analytical ellipsoidal normal via inverse-transpose scaling so
+        // non-uniformly stretched puffs shade volumetrically without faceting.
+        vec3 localN = normalize(normal);
         vec3 c0 = instMat[0].xyz;
         vec3 c1 = instMat[1].xyz;
         vec3 c2 = instMat[2].xyz;
+        float len0Sq = max(dot(c0, c0), 1e-4);
+        float len1Sq = max(dot(c1, c1), 1e-4);
+        float len2Sq = max(dot(c2, c2), 1e-4);
         vWorldNormal = normalize(
-          c0 * (localN.x / max(dot(c0, c0), 1e-4)) +
-          c1 * (localN.y / max(dot(c1, c1), 1e-4)) +
-          c2 * (localN.z / max(dot(c2, c2), 1e-4))
+          c0 * (localN.x / len0Sq) +
+          c1 * (localN.y / len1Sq) +
+          c2 * (localN.z / len2Sq)
+        );
+
+        // View direction mapped back into unscaled puff-local unit-sphere space so
+        // Fresnel edge dissolve stays isotropic and fluffy even on flat undersides.
+        vec3 toCam = cameraPosition - worldPos.xyz;
+        vLocalViewDir = vec3(
+          dot(toCam, c0) / len0Sq,
+          dot(toCam, c1) / len1Sq,
+          dot(toCam, c2) / len2Sq
         );
 
         vec4 mvPosition = viewMatrix * worldPos;
@@ -1649,54 +2037,121 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
+      varying vec3 vLocalViewDir;
       varying float vFogDepth;
       varying vec3 vInstanceColor;
       varying vec3 vPuff;
+      varying float vPuffHeight;
+      varying float vPuffSeed;
 
       void main() {
-        vec3 N = normalize(vWorldNormal);
         vec3 viewToCloud = normalize(vWorldPos - cameraPosition);
         vec3 V = -viewToCloud;
 
-        // Soft Fresnel edge feathering gives puffs a wispy volumetric silhouette.
-        float ndotv = clamp(dot(N, V), 0.0, 1.0);
-        float density=billows(vPuff.xy*2.8+vPuff.z*1.44+vInstanceColor.rb*17.);
-        float edgeFeather=smoothstep(.06,.78,ndotv+(density-.54)*.83);
-        float alpha = uOpacity * edgeFeather;
+        // Isotropic unit-sphere Fresnel dissolves silhouettes smoothly from ANY viewing angle
+        // (both side horizon views and looking straight up at flat cumulus bases).
+        vec3 pDir = normalize(vPuff);
+        float localNdotV = clamp(dot(pDir, normalize(vLocalViewDir)), 0.0, 1.0);
+        float worldNdotV = clamp(dot(normalize(vWorldNormal), V), 0.0, 1.0);
+        float ndotv = min(localNdotV, worldNdotV * 0.35 + localNdotV * 0.65);
+
+        vec2 puffUv = vec2(
+          pDir.x * 2.15 + pDir.z * 1.45,
+          pDir.y * 2.25 - pDir.z * 0.95
+        ) + vec2(vPuffSeed * 23.1, vPuffSeed * 13.7);
+        float density = billows(puffUv);
+        float fineWisp = cloudNoise(pDir.xz * 4.8 + pDir.y * 3.4 + vec2(vPuffSeed * 11.3, 4.7));
+        float combinedDensity = mix(density, fineWisp, 0.25);
+
+        // Deep wispy FBM silhouette carving removes any oval boundary and yields fluffy cumulus edges.
+        float fresnelCore = pow(max(localNdotV, 1e-4), 1.45);
+        float rimGuard = smoothstep(0.08, 0.56, localNdotV);
+        float edgeCarve = (combinedDensity - 0.52) * mix(1.22, 0.45, fresnelCore);
+        float edgeFeather = smoothstep(0.16, 0.84, fresnelCore + edgeCarve) * rimGuard;
+        edgeFeather = edgeFeather * edgeFeather * (3.0 - 2.0 * edgeFeather);
+
+        // Gently thin night clouds in clear skies so stars and moonlight remain unobstructed.
+        float nightAlphaScale = mix(1.0, 0.52 + 0.42 * uStormDarkening, uNightWeight);
+        float alpha = uOpacity * edgeFeather * nightAlphaScale;
         if (alpha <= 0.004) {
           discard;
         }
 
+        // Subtle procedural micro-billow normal perturbation gives fluffy volumetric surface relief.
+        vec3 bumpOffset = vec3(
+          density - 0.5,
+          (fineWisp - 0.5) * 0.8,
+          (combinedDensity - 0.5)
+        ) * 0.48;
+        vec3 N = normalize(normalize(vWorldNormal) + bumpOffset);
+
         vec3 sunDir = normalize(uSunDirection);
         vec3 moonDir = normalize(uMoonDirection);
-        float sunStrength = clamp(uSunIntensity / 2.1, 0.0, 1.15);
-        float moonStrength = clamp(uMoonIntensity / 0.4, 0.0, 1.15);
+        float sunStrength = clamp(uSunIntensity / 2.2, 0.0, 1.15);
+        float moonStrength = clamp(uMoonIntensity / 0.40, 0.0, 1.15);
 
-        // Directional sun/moon wrap lighting: warm sunlit crowns, cool shadowed undersides.
-        float crownLift = smoothstep(-0.62, 0.72, N.y);
-        float sunWrap = smoothstep(-0.35, 0.92, dot(N, sunDir));
-        float moonWrap = smoothstep(-0.35, 0.92, dot(N, moonDir));
+        // Strong vertical light-scattering combining local normal height and cluster stack height.
+        float localHeight = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+        float verticalHeight = clamp(
+          localHeight * 0.54 + vPuffHeight * 0.46 + (combinedDensity - 0.50) * 0.18,
+          0.0,
+          1.0
+        );
+        float sunWrap = smoothstep(-0.38, 0.88, dot(N, sunDir));
+        float moonWrap = smoothstep(-0.38, 0.88, dot(N, moonDir));
+        // Multi-scatter powder lift softens dense cumulus cores.
+        float powder = 1.0 - 0.36 * exp(-combinedDensity * 3.2);
 
-        vec3 coolShadow = mix(uSkyTopColor * 0.62, uFogColor * 0.92, 0.42);
-        vec3 warmCrown = mix(vec3(1.0, 0.98, 0.94), uSunColor * 1.18, 0.42 + uTwilightWeight * 0.34);
-        vec3 nightCrown = mix(vec3(0.42, 0.50, 0.66), uSkyHorizonColor * 1.35, 0.5);
+        // Cool blue-gray shadowed cloud bases vs bright warm sunlit crowns.
+        vec3 coolBaseDay = mix(
+          mix(uSkyTopColor * 0.52, vec3(0.40, 0.48, 0.60), 0.46),
+          uFogColor * 0.80,
+          0.22
+        );
+        vec3 twilightBase = mix(coolBaseDay, vec3(0.36, 0.30, 0.44), uTwilightWeight * 0.58);
+        vec3 coolShadow = mix(twilightBase, vec3(0.20, 0.24, 0.30), uStormDarkening * 0.55);
 
-        float litFactor = clamp(crownLift * 0.48 + sunWrap * 0.52, 0.0, 1.0);
-        vec3 dayLit = mix(coolShadow, warmCrown, litFactor);
-        vec3 nightLit = mix(coolShadow * 0.78, nightCrown, clamp(crownLift * 0.5 + moonWrap * 0.5, 0.0, 1.0));
+        vec3 warmCrown = mix(
+          vec3(1.06, 1.01, 0.94),
+          uSunColor * 1.26,
+          0.46 + uTwilightWeight * 0.44
+        );
+
+        float dayScatter = clamp(
+          pow(max(verticalHeight, 1e-4), 1.10) * 0.58 + sunWrap * (0.30 + 0.18 * verticalHeight),
+          0.0,
+          1.0
+        );
+        vec3 midBounce = mix(coolShadow, warmCrown, 0.55)
+          * mix(vec3(0.95, 0.98, 1.02), vec3(1.07, 0.96, 0.87), uTwilightWeight);
+        vec3 dayLit = mix(coolShadow, midBounce, smoothstep(0.0, 0.52, dayScatter));
+        dayLit = mix(dayLit, warmCrown, smoothstep(0.40, 0.94, dayScatter));
+        dayLit *= mix(0.86, 1.08, powder);
+
+        vec3 nightBase = mix(uSkyTopColor * 0.72, vec3(0.08, 0.11, 0.18), 0.55);
+        vec3 nightCrown = mix(vec3(0.26, 0.33, 0.48), vec3(0.50, 0.60, 0.76), moonStrength * 0.78);
+        float nightScatter = clamp(verticalHeight * 0.48 + moonWrap * 0.52, 0.0, 1.0);
+        vec3 nightLit = mix(nightBase, nightCrown, nightScatter);
+
         vec3 baseLit = mix(dayLit, nightLit, uNightWeight);
 
-        // Mie forward-scattering silver lining when looking toward the sun (or moon at night).
-        float sunForward = pow(max(dot(viewToCloud, sunDir), 0.0), 4.0);
-        float rimThinness = 0.28 + 0.72 * pow(1.0 - ndotv, 1.45);
-        float silverAtten = mix(1.0, 0.38, uStormDarkening);
-        vec3 sunSilver = uSunColor * sunForward * rimThinness * (0.45 + 0.55 * sunStrength) * (0.42 + uTwilightWeight * 0.42) * silverAtten;
+        // Mie forward-scattering silver lining along wispy sunlit/moonlit rims.
+        float sunFwdCos = max(dot(viewToCloud, sunDir), 1e-4);
+        float sunForward = pow(sunFwdCos, 4.5);
+        float sunForwardTight = pow(sunFwdCos, 18.0);
+        float rimThinness = (0.24 + 0.76 * pow(max(1.0 - ndotv, 1e-4), 1.35))
+          * (0.52 + 0.48 * (1.0 - combinedDensity));
+        float silverAtten = mix(1.0, 0.36, uStormDarkening);
+        vec3 sunSilver = uSunColor * (sunForward * 0.55 + sunForwardTight * 0.55)
+          * rimThinness * (0.42 + 0.58 * sunStrength) * (0.44 + uTwilightWeight * 0.46) * silverAtten;
 
-        float moonForward = pow(max(dot(viewToCloud, moonDir), 0.0), 4.0);
-        vec3 moonSilver = vec3(0.72, 0.84, 1.0) * moonForward * rimThinness * moonStrength * uNightWeight * 0.28 * silverAtten;
+        float moonForward = pow(max(dot(viewToCloud, moonDir), 1e-4), 6.0);
+        vec3 moonSilver = vec3(0.72, 0.85, 1.0) * moonForward * rimThinness
+          * moonStrength * uNightWeight * 0.34 * silverAtten;
 
-        vec3 litCloud = baseLit * vInstanceColor * uCloudTint * (.72+.65*density) + sunSilver + moonSilver;
-        litCloud += vec3(0.76, 0.86, 1.0) * uLightningFlash * (0.28 + 0.38 * (1.0 - crownLift));
+        vec3 litCloud = baseLit * vInstanceColor * uCloudTint * (0.84 + 0.32 * combinedDensity)
+          + sunSilver + moonSilver;
+        litCloud += vec3(0.76, 0.86, 1.0) * uLightningFlash * (0.26 + 0.40 * (1.0 - verticalHeight));
 
         // Exponential distance fog matching scene.fog (FogExp2).
         float dist = max(0.0, vFogDepth);

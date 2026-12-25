@@ -519,6 +519,8 @@ export class HudController {
     this.settingsToggleBtn.setAttribute('aria-pressed', String(open));
     if (open) {
       this.setTourMenuOpen(false);
+    } else {
+      this.setDisasterMenuOpen(false);
     }
   }
 
@@ -843,6 +845,7 @@ export class HudController {
     this.disasterVolcanoBtn.addEventListener('click', () => {
       this.callbacks.onTriggerVolcano();
       this.setDisasterMenuOpen(false);
+      this.setSettingsMenuOpen(false);
     });
 
     this.disasterWildfireBtn = document.createElement('button');
@@ -852,6 +855,7 @@ export class HudController {
     this.disasterWildfireBtn.addEventListener('click', () => {
       this.callbacks.onTriggerWildfire();
       this.setDisasterMenuOpen(false);
+      this.setSettingsMenuOpen(false);
     });
 
     this.disasterMeteorBtn = document.createElement('button');
@@ -865,6 +869,7 @@ export class HudController {
       }
       this.callbacks.onTriggerMeteor();
       this.setDisasterMenuOpen(false);
+      this.setSettingsMenuOpen(false);
     });
 
     this.disasterMeteorNoteEl = document.createElement('div');

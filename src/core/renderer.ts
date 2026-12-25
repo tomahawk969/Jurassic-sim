@@ -19,6 +19,8 @@ export class RendererManager {
   private height = 1;
   private pixelRatio = 1;
   private composer: EffectComposer | null = null;
+  private composerRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private composerSamples = 0;
   private renderPass: RenderPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private outputPass: OutputPass | null = null;
@@ -105,11 +107,17 @@ export class RendererManager {
     this.renderer.shadowMap.needsUpdate = true;
     this.resize();
     if (quality.postProcessing) {
-      if (!this.composer && !this.contextLost) {
-        this.ensureComposer(
-          this.lastScene ?? new THREE.Scene(),
-          this.lastCamera ?? new THREE.PerspectiveCamera(),
-        );
+      const desiredSamples = this.getComposerSamples();
+      if (this.composer && this.composerSamples !== desiredSamples) {
+        this.disposeComposer();
+      }
+      if (
+        !this.composer &&
+        !this.contextLost &&
+        this.lastScene &&
+        this.lastCamera
+      ) {
+        this.ensureComposer(this.lastScene, this.lastCamera);
       }
     } else {
       this.disposeComposer();
@@ -235,17 +243,34 @@ export class RendererManager {
     }
   }
 
+  private getComposerSamples(): number {
+    return this.renderer.capabilities.isWebGL2 && this.quality.antialias
+      ? 4
+      : 0;
+  }
+
   private ensureComposer(
     scene: THREE.Scene,
     camera: THREE.Camera,
   ): EffectComposer {
-    if (this.composer && this.renderPass) {
+    const samples = this.getComposerSamples();
+    if (this.composer && this.renderPass && this.composerSamples === samples) {
       this.renderPass.scene = scene;
       this.renderPass.camera = camera;
       return this.composer;
     }
 
-    const composer = new EffectComposer(this.renderer);
+    if (this.composer) {
+      this.disposeComposer();
+    }
+
+    const renderTarget = new THREE.WebGLRenderTarget(this.width, this.height, {
+      type: THREE.HalfFloatType,
+      samples,
+    });
+    renderTarget.texture.name = 'EffectComposer.rt1';
+
+    const composer = new EffectComposer(this.renderer, renderTarget);
     const renderPass = new RenderPass(scene, camera);
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(this.width, this.height),
@@ -262,6 +287,8 @@ export class RendererManager {
     composer.setSize(this.width, this.height);
 
     this.composer = composer;
+    this.composerRenderTarget = renderTarget;
+    this.composerSamples = samples;
     this.renderPass = renderPass;
     this.bloomPass = bloomPass;
     this.outputPass = outputPass;
@@ -287,6 +314,11 @@ export class RendererManager {
       this.composer.dispose();
       this.composer = null;
     }
+    if (this.composerRenderTarget) {
+      this.composerRenderTarget.dispose();
+      this.composerRenderTarget = null;
+    }
+    this.composerSamples = 0;
     this.renderer.info.autoReset = true;
   }
 
@@ -303,6 +335,7 @@ export class RendererManager {
 
   private readonly handleContextRestored = (): void => {
     this.contextLost = false;
+    this.disposeComposer();
     this.renderer.shadowMap.needsUpdate = true;
     this.resize();
     for (const listener of this.contextRestoredListeners) {

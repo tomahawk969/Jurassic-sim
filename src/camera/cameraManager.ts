@@ -309,6 +309,26 @@ export class CameraManager {
     this.firstPerson.setTerrain(terrain);
     this.follow.setTerrain(terrain);
 
+    if (this.autoOrbiting) {
+      if (this.mode !== 'drone') {
+        this.stopAutoOrbit();
+      } else {
+        const lake = terrain.getLakeInfo();
+        this.drone.getPose(this.camera.position, this.camera.quaternion);
+        this.autoOrbitCenterX = lake.center.x;
+        this.autoOrbitCenterZ = lake.center.y;
+        this.autoOrbitRadius = Math.max(58, lake.radius + 38);
+        this.autoOrbitAngle = Math.atan2(
+          this.camera.position.x - this.autoOrbitCenterX,
+          this.camera.position.z - this.autoOrbitCenterZ,
+        );
+        this.transitioning = false;
+        this.applyAutoOrbitPose();
+        this.camera.updateMatrixWorld();
+        return;
+      }
+    }
+
     if (this.transitioning) {
       if (this.mode === 'drone') {
         this.drone.getPose(this.transitionToPos, this.transitionToQuat);
@@ -394,22 +414,7 @@ export class CameraManager {
         this.stopAutoOrbit();
       } else {
         this.autoOrbitAngle += safeDt * 0.065;
-        const ox = this.autoOrbitCenterX + Math.sin(this.autoOrbitAngle) * this.autoOrbitRadius;
-        const oz = this.autoOrbitCenterZ + Math.cos(this.autoOrbitAngle) * this.autoOrbitRadius;
-        const groundY = Math.max(
-          this.terrain.getHeightAt(ox, oz),
-          this.terrain.getEffectiveWaterLevel(),
-        );
-        const oy = Math.min(145, groundY + this.autoOrbitHeightOffset + Math.sin(this.autoOrbitAngle * 2) * 4);
-        this.camera.position.set(ox, oy, oz);
-        const targetGroundY = Math.max(
-          this.terrain.getHeightAt(this.autoOrbitCenterX, this.autoOrbitCenterZ),
-          this.terrain.getEffectiveWaterLevel(),
-        );
-        this.orbitTarget.set(this.autoOrbitCenterX, targetGroundY + 5, this.autoOrbitCenterZ);
-        this.orbitLookMat.lookAt(this.camera.position, this.orbitTarget, this.orbitUp);
-        this.orbitLookEuler.setFromRotationMatrix(this.orbitLookMat, 'YXZ');
-        this.camera.quaternion.setFromEuler(this.orbitLookEuler);
+        this.applyAutoOrbitPose();
       }
     } else if (this.mode === 'drone') {
       this.input.consumeZoomDelta();
@@ -479,5 +484,35 @@ export class CameraManager {
   public dispose(): void {
     this.modeListeners.clear();
     this.autoOrbitListeners.clear();
+  }
+
+  private applyAutoOrbitPose(): void {
+    const ox =
+      this.autoOrbitCenterX +
+      Math.sin(this.autoOrbitAngle) * this.autoOrbitRadius;
+    const oz =
+      this.autoOrbitCenterZ +
+      Math.cos(this.autoOrbitAngle) * this.autoOrbitRadius;
+    const groundY = Math.max(
+      this.terrain.getHeightAt(ox, oz),
+      this.terrain.getEffectiveWaterLevel(),
+    );
+    const oy = Math.min(
+      145,
+      groundY + this.autoOrbitHeightOffset + Math.sin(this.autoOrbitAngle * 2) * 4,
+    );
+    this.camera.position.set(ox, oy, oz);
+    const targetGroundY = Math.max(
+      this.terrain.getHeightAt(this.autoOrbitCenterX, this.autoOrbitCenterZ),
+      this.terrain.getEffectiveWaterLevel(),
+    );
+    this.orbitTarget.set(
+      this.autoOrbitCenterX,
+      targetGroundY + 5,
+      this.autoOrbitCenterZ,
+    );
+    this.orbitLookMat.lookAt(this.camera.position, this.orbitTarget, this.orbitUp);
+    this.orbitLookEuler.setFromRotationMatrix(this.orbitLookMat, 'YXZ');
+    this.camera.quaternion.setFromEuler(this.orbitLookEuler);
   }
 }

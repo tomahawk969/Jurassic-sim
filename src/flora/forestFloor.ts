@@ -11,7 +11,7 @@ import { createFoliageWindMaterial } from './windShader';
 import type { SkyAtmosphereOutput } from '../world/sky';
 
 const tileSize = 10;
-const ranges = { low: 26, medium: 44, high: 62 };
+const ranges = { low: 32, medium: 52, high: 74 };
 const tau = Math.PI * 2;
 type Site = {
   x: number;
@@ -29,7 +29,7 @@ export function fernSuitability(humidity: number, moisture: number, above: numbe
   if (above < 0.04 || above > 32) return 0;
   const bank = 1 - THREE.MathUtils.smoothstep(above, 0.3, 4);
   return (
-    Math.min(0.98, (0.12 + moisture * 0.5 + shade * 0.27 + bank * 0.5) * humidity * 1.22) *
+    Math.min(0.98, (0.18 + moisture * 0.54 + shade * 0.28 + bank * 0.48) * humidity * 1.26) *
     (1 - THREE.MathUtils.smoothstep(above, 18, 32))
   );
 }
@@ -184,12 +184,12 @@ export class ForestFloor {
     shrub.far.dispose();
     this.understory = createFoliageWindMaterial({ kind, map: leafMap(kind), windAmplitude: 0.046 });
     this.meshes = {
-      detail: new THREE.InstancedMesh(fern.near, this.leaves.material, 220),
-      shrub: new THREE.InstancedMesh(shrub.near, this.understory.material, 180),
-      fern: new THREE.InstancedMesh(fern.far, this.leaves.material, 5100),
-      wood: new THREE.InstancedMesh(woodGeometry(false), this.bark, 200),
-      leaves: new THREE.InstancedMesh(litterGeometry(), this.bark, 850),
-      root: new THREE.InstancedMesh(woodGeometry(true), this.bark, 1050),
+      detail: new THREE.InstancedMesh(fern.near, this.leaves.material, 420),
+      shrub: new THREE.InstancedMesh(shrub.near, this.understory.material, 340),
+      fern: new THREE.InstancedMesh(fern.far, this.leaves.material, 8400),
+      wood: new THREE.InstancedMesh(woodGeometry(false), this.bark, 340),
+      leaves: new THREE.InstancedMesh(litterGeometry(), this.bark, 1450),
+      root: new THREE.InstancedMesh(woodGeometry(true), this.bark, 1800),
     };
     for (const [key, m] of Object.entries(this.meshes)) {
       m.count = 0;
@@ -213,7 +213,7 @@ export class ForestFloor {
     const stream = new SeededRandom(this.terrain.seed + '::floor::' + i + ',' + j);
     const sites: Site[] = [];
     const shade = this.shade[key];
-    for (let k = 0; k < 10; k++) {
+    for (let k = 0; k < 13; k++) {
       const rng = stream.fork(k);
       const x = (i + rng.next()) * tileSize,
         z = (j + rng.next()) * tileSize;
@@ -221,30 +221,32 @@ export class ForestFloor {
       const above = s.h - this.terrain.waterLevel;
       if (s.steep || above < 0.05 || above > 32) continue;
       const suit = fernSuitability(this.era.atmosphere.humidity, s.moisture, above, shade);
-      const patch = k < 6;
+      const patch = k < 8;
       if (patch && !rng.chance(suit)) continue;
-      const n = patch ? rng.int(4, 10) : 1;
+      const isWoodSlot = k === 12;
+      const n = patch ? rng.int(5, 11) : isWoodSlot ? 1 : rng.int(1, 3);
+      const spread = patch ? 1.85 : 1.6;
       for (let l = 0; l < n; l++) {
-        const px = x + rng.range(-1.55, 1.55),
-          pz = z + rng.range(-1.55, 1.55);
+        const px = x + rng.range(-spread, spread),
+          pz = z + rng.range(-spread, spread);
         if (Math.max(Math.abs(px), Math.abs(pz)) >= WORLD_HALF_SIZE - 1) continue;
         const { h, steep, nx, nz } = this.terrain.sampleSurface(px, pz);
         if (steep || h < this.terrain.waterLevel + 0.03) continue;
         const kind = patch
-          ? k < 4 && l === 0 && rng.chance(0.53)
+          ? k < 5 && l === 0 && rng.chance(0.58)
             ? 'shrub'
             : 'fern'
-          : k === 9 && rng.chance(0.26 + shade * 0.4)
+          : isWoodSlot && rng.chance(0.3 + shade * 0.44)
             ? 'wood'
             : 'leaves';
         const size =
           kind === 'shrub'
-            ? rng.range(0.82, 1.94)
+            ? rng.range(0.86, 2.05)
             : kind === 'fern'
-              ? rng.range(0.22, 0.79) * (0.8 + suit * 0.52)
+              ? rng.range(0.26, 0.86) * (0.82 + suit * 0.54)
               : kind === 'wood'
-                ? rng.range(1.5, 4.6)
-                : rng.range(0.7, 1.4);
+                ? rng.range(1.6, 4.8)
+                : rng.range(0.8, 1.55);
         sites.push({ x: px, z: pz, y: h, nx, nz, yaw: rng.range(0, tau), size, hue: rng.next(), kind });
       }
     }
@@ -271,7 +273,8 @@ export class ForestFloor {
     }
     this.bark.roughness = 0.93 - 0.42 * this.terrain.forestLight.film.value;
     const { x: cx, z: cz } = camera.position,
-      range = ranges[this.level];
+      range = ranges[this.level],
+      rangeSq = range * range;
     for (const mesh of this.group.children as THREE.InstancedMesh[]) mesh.count = 0;
     const survey = time >= this.nextSurvey;
     if (survey) {
@@ -289,14 +292,16 @@ export class ForestFloor {
         const index = Math.floor(p.x / tileSize) + 25 + (Math.floor(p.z / tileSize) + 25) * 50;
         this.shade[index] = Math.min(1, this.shade[index] + h * 0.036);
       }
-      if ((p.x - cx) ** 2 + (p.z - cz) ** 2 > range * range || h < 6) continue;
+      const treeDistSq = (p.x - cx) ** 2 + (p.z - cz) ** 2;
+      if (treeDistSq > rangeSq || h < 6) continue;
       this.sphere.center.set(p.x, p.y, p.z);
       this.sphere.radius = 4;
       if (!this.frustum.intersectsSphere(this.sphere)) continue;
+      const rootFade = 1 - THREE.MathUtils.smoothstep(treeDistSq, 0.64 * rangeSq, rangeSq);
       for (let i = 0; i < 5; i++) {
         const a = p.rotationY + i * 2.44;
         const size = h * (0.077 + 0.025 * Math.sin(7 * a));
-        this.placeWood(p.x, p.z, a, size, h * 0.019, true);
+        this.placeWood(p.x, p.z, a, size, h * 0.019 * rootFade, true);
       }
     }
     if (survey) this.tiles.clear();
@@ -320,14 +325,20 @@ export class ForestFloor {
         for (const site of this.tile(i, j)) {
           const { kind, x, y, z, yaw, size, nx, nz, hue } = site;
           const d2 = (cx - x) ** 2 + (cz - z) ** 2;
-          const limit = kind === 'leaves' ? range * 0.61 : range;
-          if (d2 >= limit * limit || y < env.waterLevel + 0.02) continue;
-          const fade = 1 - THREE.MathUtils.smoothstep(d2, 0.64 * limit * limit, limit * limit);
+          const limit = kind === 'leaves' ? range * 0.68 : range;
+          const limitSq = limit * limit;
+          if (d2 >= limitSq || y < env.waterLevel + 0.02) continue;
+          const fade = 1 - THREE.MathUtils.smoothstep(d2, 0.64 * limitSq, limitSq);
           if (kind === 'wood') {
             this.placeWood(x, z, yaw, size, size * 0.074 * fade, false);
             continue;
           }
-          const m = this.meshes[kind === 'fern' && d2 < 81 && this.level !== 'low' ? 'detail' : kind];
+          const useDetail =
+            kind === 'fern' &&
+            d2 < 121 &&
+            this.level !== 'low' &&
+            this.meshes.detail.count < this.meshes.detail.instanceMatrix.count;
+          const m = useDetail ? this.meshes.detail : this.meshes[kind];
           if (m.count >= m.instanceMatrix.count) continue;
           pose.position.set(x, y - (kind === 'leaves' ? 0 : 0.04), z);
           pose.rotation.set(nz, yaw, -nx, 'ZXY');

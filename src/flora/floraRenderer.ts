@@ -24,9 +24,9 @@ const LAYER_LOD_DISTANCES: Record<
   FloraSpeciesConfig['canopyLayer'],
   LodThresholds
 > = {
-  canopy: { near: 75, far: 320 },
-  understory: { near: 55, far: 210 },
-  ground: { near: 36, far: 105 },
+  canopy: { near: 88, far: 360 },
+  understory: { near: 65, far: 245 },
+  ground: { near: 44, far: 140 },
 };
 
 const WIND_AMPLITUDE_BY_ARCHETYPE: Record<

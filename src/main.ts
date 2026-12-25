@@ -131,7 +131,13 @@ function createWorld(
   const canopy = new CanopyAir(seed, era.atmosphere.humidity);
   const water = new WaterSystem(terrain, era, quality);
   const volcanoSummit = terrain.getVolcanoSummit();
-  const sky = new SkySystem(era, seed, volcanoSummit, quality);
+  const sky = new SkySystem(
+    era,
+    seed,
+    volcanoSummit,
+    quality,
+    terrain.waterLevel,
+  );
   const weatherSystem = new WeatherSystem(era, seed, quality);
   if (weatherMode !== 'auto') {
     weatherSystem.setMode(weatherMode);
@@ -571,6 +577,18 @@ async function bootstrap(): Promise<void> {
     if (!(error instanceof Error) || !error.message.includes('creating WebGL context')) throw error;
     showStudy(appRoot, true);
     return;
+  }
+
+  const localPreview = Boolean(document.getElementById('embedded-models'));
+  if (localPreview && !document.querySelector('.study')) {
+    const back = document.createElement('button');
+    back.id = 'to-models';
+    back.textContent = 'ดูโมเดล 3D';
+    back.onclick = () => {
+      location.hash = 'models';
+      location.reload();
+    };
+    document.body.appendChild(back);
   }
 
   const scene = new THREE.Scene();
@@ -1048,6 +1066,14 @@ async function bootstrap(): Promise<void> {
       floraSimulation.isBlockedByTree(x, z, r),
     );
     cameraManager.setTerrain(terrain);
+    if (cameraManager.isAutoOrbiting()) {
+      cameraManager.startAutoOrbit(
+        world.lakeX,
+        world.lakeZ,
+        Math.max(58, world.lakeRadius + 38),
+        30,
+      );
+    }
 
     disasterManager.updateVisuals(
       simTime,
@@ -1963,6 +1989,7 @@ async function bootstrap(): Promise<void> {
     if (event.code === 'Escape') {
       if (selectedPlantId !== null || infoCard?.getData() !== null) {
         selectedPlantId = null;
+        infoCardAnimalGen = null;
         infoCard?.setData(null);
         pushHudTelemetry();
       }
@@ -2061,7 +2088,6 @@ window.addEventListener('hashchange', () => {
   }
 });
 
-const localPreview = Boolean(document.getElementById('embedded-models'));
 if (initialRouteHash === '#v6') {
   const appRoot = document.getElementById('app');
   if (appRoot) {
@@ -2085,11 +2111,4 @@ if (initialRouteHash === '#v6') {
   });
 } else {
   void bootstrap();
-  if (localPreview && !document.querySelector('.study')) {
-    const back = document.createElement('button');
-    back.id = 'to-models';
-    back.textContent = 'ดูโมเดล 3D';
-    back.onclick = () => { location.hash='models'; location.reload(); };
-    document.body.appendChild(back);
-  }
 }

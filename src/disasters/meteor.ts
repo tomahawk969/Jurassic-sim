@@ -144,8 +144,10 @@ export interface MeteorAtmosphereContribution {
 export class MeteorDisaster {
   readonly group = new THREE.Group();
 
+  private readonly terrain: TerrainSystem;
   private readonly era: EraConfig;
   private readonly rng: SeededRandom;
+  private readonly impactGroundY: number;
   private readonly impactPoint = new THREE.Vector3();
   private readonly startPoint = new THREE.Vector3();
   private readonly currentPos = new THREE.Vector3();
@@ -176,6 +178,7 @@ export class MeteorDisaster {
     seed: string,
     quality: QualityPresetConfig,
   ) {
+    this.terrain = terrain;
     this.era = era;
     this.rng = new SeededRandom(seed).fork('meteor');
     this.group.name = 'MeteorDisaster';
@@ -205,7 +208,8 @@ export class MeteorDisaster {
       }
     }
 
-    const impactY = Math.max(terrain.getHeightAt(bestX, bestZ), terrain.waterLevel);
+    this.impactGroundY = terrain.getHeightAt(bestX, bestZ);
+    const impactY = Math.max(this.impactGroundY, terrain.getEffectiveWaterLevel());
     this.impactPoint.set(bestX, impactY, bestZ);
 
     // Choose a high diagonal entry azimuth opposite the volcano side so the streak
@@ -346,6 +350,13 @@ export class MeteorDisaster {
     if (!this.canTrigger() || this.phase !== 'idle') {
       return false;
     }
+
+    const impactY = Math.max(this.impactGroundY, this.terrain.getEffectiveWaterLevel());
+    this.impactPoint.y = impactY;
+    this.startPoint.y = impactY + METEOR_START_ALTITUDE;
+    this.travelDir.subVectors(this.impactPoint, this.startPoint).normalize();
+    this.impactDomeMesh.position.y = impactY - 1.5;
+    this.shockwaveRingMesh.position.y = impactY + 14;
 
     this.phase = 'approach';
     this.phaseTime = 0;
