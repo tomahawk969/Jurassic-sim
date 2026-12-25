@@ -344,5 +344,19 @@
   "welcome.ctrlDesktop3": "Space pauses time · H hides UI · Open Menu for weather, seed, and tools",
   "welcome.ctrlTouch1": "Left stick to move · Right pad to look · Up / Down buttons for altitude",
   "welcome.ctrlTouch2": "Tap any dinosaur or plant to inspect or follow it closely",
-  "welcome.ctrlTouch3": "Use Tour for scenic viewpoints · Open Menu for weather, quality, and tools"
+  "welcome.ctrlTouch3": "Use Tour for scenic viewpoints · Open Menu for weather, quality, and tools",
+  "faunaIntent.morningDrink": "Morning water trek",
+  "faunaIntent.riverDrink": "Heading to riverbank",
+  "faunaIntent.waterfallVisit": "Visiting waterfall basin",
+  "faunaIntent.herdMigrate": "Migrating with herd",
+  "faunaIntent.seasonalMigrate": "Seasonal dry migration",
+  "faunaIntent.shadeRest": "Resting in canopy shade",
+  "faunaIntent.patrol": "Patrolling hunting grounds",
+  "faunaIntent.packFlank": "Flanking prey (pack)",
+  "faunaIntent.seekShelter": "Seeking storm shelter",
+  "faunaIntent.shelter": "Sheltering under canopy",
+  "faunaIntent.evacuateHazard": "Evacuating disaster zone",
+  "faunaIntent.bedDown": "Returning to bedding grove",
+  "faunaIntent.roost": "Roosting on ridge",
+  "faunaIntent.soar": "Soaring on thermals"
 }

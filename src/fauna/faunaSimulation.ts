@@ -1,3 +1,11 @@
+import {
+  computeDiurnalDrives,
+  computePackIntercept,
+  isPackHunterSpecies,
+  type HerdDirective,
+  type TaggedWaterSpot,
+  type WaterSpotKind,
+} from './behaviorPlanner';
 import { detour } from './detour';
 import { activityKey, newMemory, elapse, danger, risk, canProtect, consumeMeat } from './ecology';
 import { strideMetres } from './gait';
@@ -7,6 +15,7 @@ import type {
   FaunaAIState,
   FaunaAgeStage,
   FaunaEnvironmentInput,
+  FaunaIntent,
   FaunaRecord,
   FaunaSpeciesConfig,
   FaunaStats,
@@ -42,11 +51,7 @@ const ALL_AI_STATES: readonly FaunaAIState[] = [
 
 const STEER_OFFSETS = [0, 0.45, -0.45, 0.95, -0.95, 1.5, -1.5, 2.2, -2.2, Math.PI];
 
-interface WaterSpot {
-  x: number;
-  z: number;
-  groundY: number;
-}
+type WaterSpot = TaggedWaterSpot;
 
 interface FlightSpot {
   x: number;
@@ -69,6 +74,7 @@ export class FaunaSimulation {
   private readonly terrain: TerrainSystem;
   private readonly flora: FloraSimulation;
   private readonly rng: SeededRandom;
+  private readonly herdRng: SeededRandom;
 
   private readonly speciesById = new Map<string, number>();
   private readonly predatorSets: readonly ReadonlySet<string>[];
@@ -91,6 +97,8 @@ export class FaunaSimulation {
   private readonly slotDeterredTargetGen = new Uint32Array(POOL_CAPACITY);
   private readonly slotDeterredTimer = new Float32Array(POOL_CAPACITY);
   private readonly slotStalking = new Uint8Array(POOL_CAPACITY);
+  private readonly slotPackRole = new Int8Array(POOL_CAPACITY);
+  private readonly slotWaterKind: WaterSpotKind[] = new Array<WaterSpotKind>(POOL_CAPACITY).fill('lake');
   private readonly slotTargetScale = new Float32Array(POOL_CAPACITY);
   private readonly slotThermalPhase = new Float32Array(POOL_CAPACITY);
   private readonly slotThermalDir = new Int8Array(POOL_CAPACITY);
@@ -100,6 +108,8 @@ export class FaunaSimulation {
   private readonly speciesMigrationCooldown: Float32Array;
   private readonly speciesTargetCounts: Int32Array;
   private readonly herdHomes = new Map<number, { x: number; z: number }>();
+  private readonly herdDirectives = new Map<number, HerdDirective>();
+  private readonly packAimScratch = { x: 0, z: 0 };
 
   // Precomputed shoreline drinking spots, lake air spots, dry roosting ridges, and thermal updrafts.
   private readonly waterSpots: WaterSpot[] = [];
@@ -115,6 +125,9 @@ export class FaunaSimulation {
   private readonly volcanoZ: number;
   private readonly spawnX: number;
   private readonly spawnZ: number;
+  private waterfallPlungeX = 0;
+  private waterfallPlungeZ = 0;
+  private hasWaterfallPlunge = false;
 
   private quality: QualityPresetConfig;
   private nextHerdId = 1;
@@ -147,6 +160,15 @@ export class FaunaSimulation {
   private grazesCompleted = 0;
   private drinksCompleted = 0;
   private fleesTriggered = 0;
+  private packHuntsCoordinated = 0;
+  private herdMigrationsStarted = 0;
+  private stormSheltersTaken = 0;
+  private hazardEvacuations = 0;
+  private readonly drinksBySource: Record<WaterSpotKind, number> = {
+    lake: 0,
+    river: 0,
+    waterfall: 0,
+  };
 
   constructor(
     terrain: TerrainSystem,
@@ -172,6 +194,7 @@ export class FaunaSimulation {
     this.preySets = this.speciesList.map((species) => new Set(species.preySpeciesIds));
 
     this.rng = new SeededRandom(seed).fork('fauna-sim');
+    this.herdRng = new SeededRandom(seed).fork('fauna-herds');
 
     const lakeInfo = terrain.getLakeInfo();
     this.lakeX = lakeInfo.center.x;
@@ -399,6 +422,36 @@ export class FaunaSimulation {
   }
 
   /**
+   * Returns detailed advanced-AI telemetry (drinking by landmark source,
+   * coordinated pack hunts, herd migrations, storm sheltering, and hazard evacuations).
+   */
+  getBehaviorMetrics(): {
+    drinksBySource: Record<WaterSpotKind, number>;
+    waterSpotCounts: Record<WaterSpotKind, number>;
+    packHuntsCoordinated: number;
+    herdMigrationsStarted: number;
+    stormSheltersTaken: number;
+    hazardEvacuations: number;
+  } {
+    const waterSpotCounts: Record<WaterSpotKind, number> = {
+      lake: 0,
+      river: 0,
+      waterfall: 0,
+    };
+    for (let i = 0; i < this.waterSpots.length; i += 1) {
+      waterSpotCounts[this.waterSpots[i].kind] += 1;
+    }
+    return {
+      drinksBySource: { ...this.drinksBySource },
+      waterSpotCounts,
+      packHuntsCoordinated: this.packHuntsCoordinated,
+      herdMigrationsStarted: this.herdMigrationsStarted,
+      stormSheltersTaken: this.stormSheltersTaken,
+      hazardEvacuations: this.hazardEvacuations,
+    };
+  }
+
+  /**
    * Adjusts target population ceilings when quality preset changes without
    * resetting existing animal histories or positions.
    */
@@ -461,6 +514,8 @@ export class FaunaSimulation {
       this.slotDeterredTargetGen[i] = 0;
       this.slotDeterredTimer[i] = 0;
       this.slotStalking[i] = 0;
+      this.slotPackRole[i] = 0;
+      this.slotWaterKind[i] = 'lake';
       this.slotTargetScale[i] = 1;
       this.slotThermalPhase[i] = 0;
       this.slotThermalDir[i] = 1;
@@ -473,6 +528,7 @@ export class FaunaSimulation {
     this.speciesActiveCounts.fill(0);
     this.speciesMigrationCooldown.fill(0);
     this.herdHomes.clear();
+    this.herdDirectives.clear();
   }
 
   private stepFixed(dt: number, env: FaunaEnvironmentInput): void {
@@ -486,6 +542,9 @@ export class FaunaSimulation {
         this.speciesMigrationCooldown[s] = Math.max(0, this.speciesMigrationCooldown[s] - dt);
       }
     }
+
+    // Advance shared herd diurnal & seasonal migration directives.
+    this.updateHerdDirectives(dt, env);
 
     // Effective perception scale based on fog and daylight.
     const fogFactor = 1 / Math.max(0.85, Math.min(2.4, env.fogMultiplier));
@@ -674,6 +733,7 @@ export class FaunaSimulation {
 
         if (threatScore >= 0) {
           this.enterHazardFlee(record, threatHazardX, threatHazardZ, species);
+          this.alertHerdToHazard(record, threatHazardX, threatHazardZ);
         }
       }
 
@@ -875,15 +935,36 @@ export class FaunaSimulation {
       return;
     }
 
-    // Sleep state.
+    // Sleep state (night bedding, midday shade rest, or storm canopy shelter).
     if (record.state === 'sleep') {
       record.vx = 0;
       record.vz = 0;
       record.bank = lerp(record.bank, 0, Math.min(1, dt * 4));
       record.y = this.terrain.getHeightAt(record.x, record.z);
+
+      const shelteringInStorm = record.mind.intent === 'shelter';
+      if (shelteringInStorm) {
+        if (
+          env.rainIntensity < 0.28 ||
+          record.thirst > 0.88 ||
+          record.hunger > 0.88 ||
+          record.stateTimer <= 0
+        ) {
+          this.enterWander(record, species);
+        }
+        return;
+      }
+
+      // Diurnal herbivores stay peacefully asleep through the night until dawn unless
+      // hungry, thirsty, or their rest timer ends; daytime naps end once rested.
+      const dawnWake =
+        isHerbivore && env.dayPhase === 'dawn' && record.energy >= 0.58;
+      const energyWake =
+        (!isHerbivore || env.dayPhase !== 'night') && record.energy >= 0.94;
       if (
+        dawnWake ||
+        energyWake ||
         record.stateTimer <= 0 ||
-        record.energy >= 0.92 ||
         record.thirst > 0.88 ||
         record.hunger > 0.9
       ) {
@@ -1010,7 +1091,8 @@ export class FaunaSimulation {
         };
         record.thirst = 0;
         this.drinksCompleted++;
-        this.note(record, 'drink');
+        this.drinksBySource[this.slotWaterKind[record.id]] += 1;
+        this.note(record, this.slotWaterKind[record.id] === 'waterfall' ? 'waterfallDrink' : 'drink');
       } else {
         const meal = isPackCarnivore
           ? this.flora.forageAt(record.x, record.z)
@@ -1100,12 +1182,14 @@ export class FaunaSimulation {
         !(this.slotDefenseTimer[target.id] > 0 && record.hunger < 0.78)
       ) {
         this.slotStalking[record.id] = 0;
+        this.slotPackRole[record.id] = 0;
         this.transitionToDie(target, targetSpeciesIdx, 'predation');
         record.hunger -= consumeMeat(target.mind, record.hunger);
         this.note(record, 'hunt');
         record.energy = clamp01(record.energy - 0.12);
         record.satiatedCooldown = record.hunger > 0.3 ? 8 : this.rng.range(55, 95);
         this.huntsCompleted += 1;
+        this.summonPackToCarcass(record, target);
         this.enterWander(record, species);
         return;
       }
@@ -1158,13 +1242,14 @@ export class FaunaSimulation {
         return;
       }
 
-      // Stalk-to-sprint ambush pacing and clamped predictive intercept for major predators.
+      // Stalk-to-sprint ambush pacing and coordinated pack flanking intercept.
       const isAmbush = isAmbushPredator(species.id);
+      const packRole = this.slotPackRole[record.id] as -1 | 0 | 1;
       const preyFleeingMe =
         target.state === 'flee' &&
         target.targetAnimalId === record.id &&
         target.targetAnimalGen === record.generation;
-      const stalking = isAmbush && dist > 22 && !preyFleeingMe;
+      const stalking = isAmbush && packRole === 0 && dist > 22 && !preyFleeingMe;
       this.slotStalking[record.id] = stalking ? 1 : 0;
 
       const chaseSpeed =
@@ -1174,14 +1259,10 @@ export class FaunaSimulation {
 
       let aimX = target.x;
       let aimZ = target.z;
-      if (isAmbush) {
-        const preySpeed = Math.hypot(target.vx, target.vz);
-        if (preySpeed > 0.35) {
-          const closingSpeed = Math.max(species.walkSpeedMps, chaseSpeed);
-          const leadTime = Math.min(1.8, dist / Math.max(1.0, closingSpeed));
-          aimX = clamp(target.x + target.vx * leadTime, -EDGE_LIMIT + 4, EDGE_LIMIT - 4);
-          aimZ = clamp(target.z + target.vz * leadTime, -EDGE_LIMIT + 4, EDGE_LIMIT - 4);
-        }
+      if (packRole !== 0 || isAmbush) {
+        computePackIntercept(record, target, packRole, chaseSpeed, EDGE_LIMIT, this.packAimScratch);
+        aimX = this.packAimScratch.x;
+        aimZ = this.packAimScratch.z;
       }
 
       this.moveTerrestrialToward(record, species, aimX, aimZ, chaseSpeed, dt, env.waterLevel);
@@ -1192,29 +1273,126 @@ export class FaunaSimulation {
       record.vx = record.vz = 0;
       return;
     }
-    // Wander state: evaluate drives and select next behavior.
+
+    const drives = computeDiurnalDrives(species, env);
+
+    // Arriving beneath a tall canopy tree during a storm or hot midday -> settle into sheltered rest.
+    if (
+      (record.mind.intent === 'seekShelter' || record.mind.intent === 'shadeRest') &&
+      Math.hypot(record.targetX - record.x, record.targetZ - record.z) < 5.5
+    ) {
+      if (record.mind.intent === 'seekShelter' && drives.preferStormShelter) {
+        this.stormSheltersTaken += 1;
+        this.note(record, 'shelter');
+        this.enterSleep(record, false, 'shelter');
+        return;
+      }
+      if (record.mind.intent === 'shadeRest' && drives.preferShadeRest) {
+        this.enterSleep(record, false, 'shadeRest');
+        return;
+      }
+    }
+
+    // Immediate storm sheltering response when heavy rain breaks out while wandering.
+    if (
+      allowHeavyQuery &&
+      drives.preferStormShelter &&
+      record.mind.intent !== 'seekShelter' &&
+      record.hunger < 0.82 &&
+      record.thirst < 0.82
+    ) {
+      const canopy = this.findShelterCanopy(record, species, env.waterLevel);
+      if (canopy !== null) {
+        if (Math.hypot(canopy.x - record.x, canopy.z - record.z) < 6.0) {
+          this.stormSheltersTaken += 1;
+          this.note(record, 'shelter');
+          this.enterSleep(record, false, 'shelter');
+          return;
+        }
+        record.mind.intent = 'seekShelter';
+        record.targetX = canopy.x;
+        record.targetZ = canopy.z;
+        record.stateTimer = this.travelBudget(record, species);
+      }
+    }
+
+    // Wander state: evaluate structured diurnal drives and select next purposeful behavior.
     if (allowHeavyQuery && record.stateTimer <= 0) {
-      // 1. Sleep when tired (or resting at night when mostly satisfied).
-      if (
-        (record.energy < 0.24 && record.thirst < 0.86 && record.hunger < 0.86) ||
-        (isNight &&
-          record.energy < 0.62 &&
-          record.hunger < 0.72 &&
-          record.thirst < 0.72 &&
-          this.rng.chance(0.5))
-      ) {
-        this.enterSleep(record, isNight);
+      // 1. Storm sheltering if heavy rain persists.
+      if (drives.preferStormShelter && record.hunger < 0.82 && record.thirst < 0.82) {
+        const canopy = this.findShelterCanopy(record, species, env.waterLevel);
+        if (canopy !== null) {
+          if (Math.hypot(canopy.x - record.x, canopy.z - record.z) < 6.0) {
+            this.stormSheltersTaken += 1;
+            this.note(record, 'shelter');
+            this.enterSleep(record, false, 'shelter');
+            return;
+          }
+          record.mind.intent = 'seekShelter';
+          record.targetX = canopy.x;
+          record.targetZ = canopy.z;
+          record.stateTimer = this.travelBudget(record, species);
+          return;
+        }
+      }
+
+      // 2. Sleep when tired, bedding down at night, or resting in shade during hot midday.
+      const exhausted = record.energy < 0.24 && record.thirst < 0.86 && record.hunger < 0.86;
+      const nightRest =
+        drives.isNightRestWindow &&
+        record.energy <= (isHerbivore ? 1.0 : drives.sleepEnergyMax) &&
+        record.hunger < (isCarnivore ? 0.42 : 0.78) &&
+        record.thirst < 0.78 &&
+        this.rng.chance(drives.sleepChance);
+      if (exhausted || nightRest) {
+        if (nightRest && species.socialMode === 'herd') {
+          const directive = this.herdDirectives.get(record.herdId);
+          if (
+            directive &&
+            Math.hypot(directive.goalX - record.x, directive.goalZ - record.z) > 28 &&
+            record.energy > 0.35
+          ) {
+            record.mind.intent = 'bedDown';
+            record.targetX = clamp(
+              directive.goalX + this.rng.range(-9, 9),
+              -EDGE_LIMIT + 12,
+              EDGE_LIMIT - 12,
+            );
+            record.targetZ = clamp(
+              directive.goalZ + this.rng.range(-9, 9),
+              -EDGE_LIMIT + 12,
+              EDGE_LIMIT - 12,
+            );
+            record.stateTimer = this.rng.range(8, 15);
+            return;
+          }
+        }
+        this.enterSleep(record, isNight, 'none');
         return;
       }
 
-      // 2. Drink when thirsty.
+      // 3. Drink when thirsty (lowered at dawn/dusk so herds perform daily water treks to lake/river/waterfall).
       if (
-        record.thirst > 0.56 - 0.12 * Math.max(0, env.thirstRateMultiplier - 1) &&
+        record.thirst > drives.drinkThreshold &&
         (record.hunger < 0.86 || record.thirst >= record.hunger - 0.04)
       ) {
-        const spot = this.findNearestWaterSpot(record, env.waterLevel, species);
+        const spot = this.findNearestWaterSpot(
+          record,
+          env.waterLevel,
+          species,
+          drives.preferWaterfallCool,
+        );
         if (spot !== null) {
           record.state = 'drink';
+          this.slotWaterKind[record.id] = spot.kind;
+          record.mind.intent =
+            spot.kind === 'waterfall'
+              ? 'waterfallVisit'
+              : spot.kind === 'river'
+                ? 'riverDrink'
+                : env.dayPhase === 'dawn'
+                  ? 'morningDrink'
+                  : 'none';
           record.targetX = spot.x;
           record.targetZ = spot.z;
           record.stateTimer = this.travelBudget(record, species);
@@ -1222,23 +1400,28 @@ export class FaunaSimulation {
         }
       }
 
-      // 3. Eat: hunt/scavenge for carnivores, graze for herbivores.
-      if (isCarnivore && record.hunger > 0.42 && record.satiatedCooldown <= 0) {
+      // 4. Eat: coordinated pack hunt / ambush / scavenge for carnivores, purposeful grazing for herbivores.
+      if (isCarnivore && record.hunger > drives.huntThreshold && record.satiatedCooldown <= 0) {
         if (species.preySpeciesIds.length > 0) {
           const prey = this.findNearestPrey(record, species, speciesIdx, sightScale);
           if (prey !== null) {
             record.state = 'hunt';
+            record.mind.intent = 'none';
+            this.slotPackRole[record.id] = 0;
             this.setTargetAnimal(record, prey);
             record.targetX = prey.x;
             record.targetZ = prey.z;
             record.stateTimer = this.rng.range(18, 28);
+            this.coordinatePackHunt(record, prey, species);
             return;
           }
         }
         // Check for a nearby carcass to scavenge.
-        const carcass = this.findNearestCarcass(record, species, species.sightRangeM * 1.15);
+        const carcass = this.findNearestCarcass(record, species, species.sightRangeM * 1.25);
         if (carcass !== null) {
           record.state = 'hunt';
+          record.mind.intent = 'none';
+          this.slotPackRole[record.id] = 0;
           this.setTargetAnimal(record, carcass);
           record.targetX = carcass.x;
           record.targetZ = carcass.z;
@@ -1252,10 +1435,11 @@ export class FaunaSimulation {
         }
       }
 
-      if (isHerbivore && record.hunger > 0.4) {
+      if (isHerbivore && record.hunger > drives.eatThreshold) {
         const plant = this.findPreferredPlant(record, species);
         if (plant !== null) {
           record.state = 'graze';
+          record.mind.intent = 'forage';
           record.targetPlantId = plant.id;
           record.targetX = plant.x;
           record.targetZ = plant.z;
@@ -1264,7 +1448,29 @@ export class FaunaSimulation {
         }
       }
 
-      // 4. Reproduce when mature, healthy, fed, and below population ceiling.
+      // 5. Midday shade rest under canopy when fed & hydrated during peak sun heat.
+      if (
+        drives.preferShadeRest &&
+        record.hunger < 0.48 &&
+        record.thirst < 0.50 &&
+        record.energy < drives.sleepEnergyMax &&
+        this.rng.chance(drives.sleepChance)
+      ) {
+        const canopy = this.findShelterCanopy(record, species, env.waterLevel);
+        if (canopy !== null) {
+          if (Math.hypot(canopy.x - record.x, canopy.z - record.z) < 7.5) {
+            this.enterSleep(record, false, 'shadeRest');
+            return;
+          }
+          record.mind.intent = 'shadeRest';
+          record.targetX = canopy.x;
+          record.targetZ = canopy.z;
+          record.stateTimer = this.travelBudget(record, species);
+          return;
+        }
+      }
+
+      // 6. Reproduce when mature, healthy, fed, and below population ceiling.
       if (
         record.ageStage === 'adult' &&
         record.reproCooldown <= 0 &&
@@ -1277,6 +1483,7 @@ export class FaunaSimulation {
         const mate = this.findReproMate(record, species);
         if (mate !== null) {
           record.state = 'reproduce';
+          record.mind.intent = 'none';
           this.setTargetAnimal(record, mate);
           record.targetX = mate.x;
           record.targetZ = mate.z;
@@ -1285,19 +1492,26 @@ export class FaunaSimulation {
         }
       }
 
-      if (this.rng.chance(0.09 * record.mind.caution + 0.42 * record.mind.stress)) {
-        record.mind.scanning = this.rng.range(1.1, 2.8);
+      if (this.rng.chance(0.08 * record.mind.caution + 0.36 * record.mind.stress)) {
+        record.mind.scanning = this.rng.range(1.1, 2.6);
       }
-      // Otherwise choose a new wander waypoint with herd/territory bias.
+      // 7. Purposeful herd migration, seasonal travel, waterfall visit, or predator territory patrol.
       this.pickTerrestrialWanderTarget(record, species, env);
     }
+
+    const travelBoost =
+      record.mind.intent === 'seekShelter'
+        ? 1.24
+        : record.mind.intent === 'seasonalMigrate' || record.mind.intent === 'herdMigrate'
+          ? 1.08
+          : 1.0;
 
     this.moveTerrestrialToward(
       record,
       species,
       record.targetX,
       record.targetZ,
-      species.walkSpeedMps * rainSlow,
+      species.walkSpeedMps * travelBoost * rainSlow,
       dt,
       env.waterLevel,
     );
@@ -1349,8 +1563,14 @@ export class FaunaSimulation {
         record.y < roost.groundY + 5 &&
         this.terrain.getHeightAt(record.x, record.z) > env.waterLevel
       ) {
+        const roostIntent: FaunaIntent =
+          env.rainIntensity >= 0.48 ? 'shelter' : 'roost';
+        if (roostIntent === 'shelter') {
+          this.stormSheltersTaken += 1;
+          this.note(record, 'shelter');
+        }
         record.mind.roost = null;
-        this.enterSleep(record, isNight);
+        this.enterSleep(record, isNight, roostIntent);
       } else {
         this.moveFlyingToward(
           record,
@@ -1398,7 +1618,11 @@ export class FaunaSimulation {
       record.vz = 0;
       record.pitch = lerp(record.pitch, 0, Math.min(1, dt * 3));
       record.bank = lerp(record.bank, 0, Math.min(1, dt * 3));
-      if (record.stateTimer <= 0 || record.energy >= 0.92) {
+      if (
+        record.stateTimer <= 0 ||
+        record.energy >= 0.94 ||
+        (env.dayPhase === 'dawn' && env.rainIntensity < 0.35 && record.energy >= 0.55)
+      ) {
         this.enterWander(record, species);
       }
       return;
@@ -1448,6 +1672,7 @@ export class FaunaSimulation {
           record.mind.water = { x: record.x, z: record.z, ttl: 650 };
           record.energy = clamp01(record.energy + 0.06);
           this.drinksCompleted += 1;
+          this.drinksBySource.lake += 1;
         }
         this.enterWander(record, species);
       }
@@ -1490,16 +1715,20 @@ export class FaunaSimulation {
       return;
     }
 
-    // Wander / soar above the valley.
+    // Wander / soar above the valley with diurnal fishing & storm/night roosting.
+    const flightDrives = computeDiurnalDrives(species, env);
     if (allowHeavyQuery && record.stateTimer <= 0) {
       if (
-        record.thirst < 0.72 &&
-        record.hunger < 0.7 &&
-        (record.energy < 0.25 || (isNight && record.energy < 0.62 && this.rng.chance(0.45)))
+        record.thirst < 0.78 &&
+        record.hunger < 0.78 &&
+        (flightDrives.preferStormShelter ||
+          record.energy < 0.25 ||
+          (isNight && record.energy < flightDrives.sleepEnergyMax && this.rng.chance(flightDrives.sleepChance)))
       ) {
         const roost = this.pickRoostSpot();
         if (roost !== null) {
           record.mind.roost = roost;
+          record.mind.intent = flightDrives.preferStormShelter ? 'seekShelter' : 'roost';
           record.targetX = roost.x;
           record.targetZ = roost.z;
           record.targetY = roost.groundY + 0.08;
@@ -1508,9 +1737,10 @@ export class FaunaSimulation {
         }
       }
 
-      if (record.thirst > 0.56 && this.flightWaterSpots.length > 0) {
+      if (record.thirst > flightDrives.drinkThreshold && this.flightWaterSpots.length > 0) {
         const spot = this.flightBank(record.mind.water, env.waterLevel);
         record.state = 'drink';
+        record.mind.intent = env.dayPhase === 'dawn' ? 'morningDrink' : 'none';
         record.targetX = spot.x;
         record.targetZ = spot.z;
         record.targetY = env.waterLevel + 1.85;
@@ -1518,9 +1748,10 @@ export class FaunaSimulation {
         return;
       }
 
-      if (record.hunger > 0.44 && this.flightWaterSpots.length > 0) {
+      if (record.hunger > flightDrives.eatThreshold && this.flightWaterSpots.length > 0) {
         const spot = this.flightBank(record.mind.food, env.waterLevel);
         record.state = 'graze';
+        record.mind.intent = 'forage';
         record.targetX = spot.x;
         record.targetZ = spot.z;
         record.targetY = env.waterLevel + 1.9;
@@ -1539,12 +1770,14 @@ export class FaunaSimulation {
         const mate = this.findReproMate(record, species);
         if (mate !== null) {
           record.state = 'reproduce';
+          record.mind.intent = 'none';
           this.setTargetAnimal(record, mate);
           record.stateTimer = 20;
           return;
         }
       }
 
+      record.mind.intent = 'soar';
       this.pickFlightWanderTarget(record, env.waterLevel);
     }
 
@@ -2299,18 +2532,30 @@ export class FaunaSimulation {
     record: FaunaRecord,
     waterLevel: number,
     species: FaunaSpeciesConfig,
-  ) {
+    preferWaterfallCool = false,
+  ): WaterSpot | null {
     let best: WaterSpot | null = null;
     let score = Infinity;
     const memory = record.mind.water;
     for (const spot of this.waterSpots) {
       const depth = waterLevel - spot.groundY;
-      if (depth < 0 || depth > Math.min(0.31, species.maxWaterDepthM)) continue;
+      if (depth < 0 || depth > Math.min(0.35, species.maxWaterDepthM)) continue;
+      const dist = Math.hypot(spot.x - record.x, spot.z - record.z);
       const familiar = memory && Math.hypot(spot.x - memory.x, spot.z - memory.z) < 14;
+      // Gently reward natural riverbanks & cool waterfall mist plunge pool when within reach.
+      const waterfallBonus =
+        spot.kind === 'waterfall' && dist < 175
+          ? preferWaterfallCool
+            ? 54
+            : 26
+          : 0;
+      const riverBonus = spot.kind === 'river' && dist < 105 ? 10 : 0;
       let cost =
-        Math.hypot(spot.x - record.x, spot.z - record.z) +
+        dist +
         risk(record.mind, spot.x, spot.z) -
-        (familiar ? 18 : 0);
+        (familiar ? 16 : 0) -
+        waterfallBonus -
+        riverBonus;
       if (cost >= score) continue;
       // Prefer an unobstructed approach when several banks are near.
       for (let i = 1; i < 8; i++) {
@@ -2326,6 +2571,337 @@ export class FaunaSimulation {
       }
     }
     return best;
+  }
+
+  /**
+   * Finds a dry walkable shelter position directly beneath a tall living canopy tree
+   * for heavy storm sheltering or midday heat shade rest.
+   */
+  private findShelterCanopy(
+    record: FaunaRecord,
+    species: FaunaSpeciesConfig,
+    waterLevel: number,
+  ): { x: number; z: number } | null {
+    const candidates = this.flora.findEdiblePlantsInRadius(record.x, record.z, 76, 26);
+    let bestX = 0;
+    let bestZ = 0;
+    let bestScore = Infinity;
+    let found = false;
+    const standDist = Math.max(3.2, species.bodyRadiusM * 1.45 + 1.4);
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const p = candidates[i];
+      if (!p.active || p.stage === 'dead' || p.heightScale < 4.5) continue;
+      const spec = getFloraSpecies(p.speciesId);
+      const isCanopy = spec?.canopyLayer === 'canopy';
+      const baseDist = Math.hypot(p.x - record.x, p.z - record.z);
+      const score =
+        baseDist +
+        risk(record.mind, p.x, p.z) -
+        (isCanopy ? 24 : 8) -
+        Math.min(18, p.heightScale * 0.9);
+      if (score >= bestScore) continue;
+
+      // Pick a dry stand-under-canopy point beside the trunk so the animal doesn't clip the bole.
+      const toAnimalAng = Math.atan2(record.z - p.z, record.x - p.x);
+      for (let a = 0; a < 4; a += 1) {
+        const ang = toAnimalAng + a * (Math.PI / 2);
+        const sx = clamp(p.x + Math.cos(ang) * standDist, -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+        const sz = clamp(p.z + Math.sin(ang) * standDist, -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+        if (this.isTerrestrialWalkable(sx, sz, species, waterLevel, 0.02)) {
+          bestScore = score;
+          bestX = sx;
+          bestZ = sz;
+          found = true;
+          break;
+        }
+      }
+    }
+
+    return found ? { x: bestX, z: bestZ } : null;
+  }
+
+  /**
+   * Coordinates packmates of social predator species to join a live hunt with
+   * left/right flanking intercept roles (`-1` / `+1`) around the lead pursuer (`0`).
+   */
+  private coordinatePackHunt(
+    leader: FaunaRecord,
+    prey: FaunaRecord,
+    species: FaunaSpeciesConfig,
+  ): void {
+    if (!isPackHunterSpecies(species.id)) return;
+    const maxFlankers = species.id === 'tyrannosaurus' ? 1 : 2;
+    const joinRangeSq = 58 * 58;
+    let joined = 0;
+
+    for (let i = 0; i < this.activeCount && joined < maxFlankers; i += 1) {
+      const otherId = this.activeIndices[i];
+      if (otherId === leader.id) continue;
+      const mate = this.pool[otherId];
+      if (
+        !mate.active ||
+        mate.speciesId !== leader.speciesId ||
+        mate.state === 'die' ||
+        mate.state === 'flee' ||
+        mate.state === 'hunt' ||
+        mate.satiatedCooldown > 0 ||
+        mate.hunger < 0.24 ||
+        mate.energy < 0.28
+      ) {
+        continue;
+      }
+      const dx = mate.x - leader.x;
+      const dz = mate.z - leader.z;
+      if (dx * dx + dz * dz > joinRangeSq) continue;
+
+      const role: -1 | 1 = joined === 0 ? 1 : -1;
+      mate.state = 'hunt';
+      mate.mind.intent = 'packFlank';
+      mate.mind.feeding = 0;
+      this.setTargetAnimal(mate, prey);
+      mate.targetX = prey.x;
+      mate.targetZ = prey.z;
+      mate.stateTimer = this.rng.range(18, 28);
+      this.slotPackRole[otherId] = role;
+      this.slotStalking[otherId] = 0;
+      joined += 1;
+    }
+
+    if (joined > 0) {
+      this.packHuntsCoordinated += 1;
+      this.note(leader, 'packHunt');
+    }
+  }
+
+  /**
+   * Directs nearby hungry packmates to share a freshly downed carcass.
+   */
+  private summonPackToCarcass(killer: FaunaRecord, carcass: FaunaRecord): void {
+    if (carcass.mind.meat < 0.05) return;
+    const shareRangeSq = 46 * 46;
+    for (let i = 0; i < this.activeCount; i += 1) {
+      const otherId = this.activeIndices[i];
+      if (otherId === killer.id) continue;
+      const mate = this.pool[otherId];
+      if (
+        !mate.active ||
+        mate.speciesId !== killer.speciesId ||
+        mate.state === 'die' ||
+        mate.state === 'flee' ||
+        mate.hunger < 0.22
+      ) {
+        continue;
+      }
+      const dx = mate.x - carcass.x;
+      const dz = mate.z - carcass.z;
+      if (dx * dx + dz * dz > shareRangeSq) continue;
+      mate.state = 'hunt';
+      mate.mind.intent = 'none';
+      this.slotPackRole[otherId] = 0;
+      this.setTargetAnimal(mate, carcass);
+      mate.targetX = carcass.x;
+      mate.targetZ = carcass.z;
+      mate.stateTimer = 24;
+    }
+  }
+
+  /**
+   * Updates shared herd diurnal & seasonal migration goals so herds move cohesively
+   * between waterholes, upland foraging groves, waterfall/shade refuges, and bedding sites.
+   */
+  private updateHerdDirectives(dt: number, env: FaunaEnvironmentInput): void {
+    const isDrySeason = env.thirstRateMultiplier > 1.07;
+
+    for (const [herdId, dir] of this.herdDirectives) {
+      dir.replanTimer -= dt;
+      const phaseChanged = env.dayPhase !== dir.lastDayPhase;
+      const seasonChanged = isDrySeason !== dir.migratingSeasonally;
+      if (!phaseChanged && !seasonChanged && dir.replanTimer > 0) {
+        continue;
+      }
+
+      const speciesIdx = this.speciesById.get(dir.speciesId);
+      if (speciesIdx === undefined) continue;
+      const species = this.speciesList[speciesIdx];
+      if (species.socialMode !== 'herd' || species.locomotion === 'flying') {
+        dir.lastDayPhase = env.dayPhase;
+        dir.replanTimer = 120;
+        continue;
+      }
+
+      // Compute living herd centroid as starting reference.
+      let cx = dir.homeX;
+      let cz = dir.homeZ;
+      let memberCount = 0;
+      let sumX = 0;
+      let sumZ = 0;
+      for (let i = 0; i < this.activeCount; i += 1) {
+        const rec = this.pool[this.activeIndices[i]];
+        if (rec.active && rec.state !== 'die' && rec.herdId === herdId) {
+          sumX += rec.x;
+          sumZ += rec.z;
+          memberCount += 1;
+        }
+      }
+      if (memberCount === 0) {
+        dir.replanTimer = 45;
+        continue;
+      }
+      cx = sumX / memberCount;
+      cz = sumZ / memberCount;
+
+      const prevGoalX = dir.goalX;
+      const prevGoalZ = dir.goalZ;
+      dir.lastDayPhase = env.dayPhase;
+      dir.migratingSeasonally = isDrySeason;
+      dir.replanTimer = this.herdRng.range(75, 130);
+
+      let nextX = dir.homeX;
+      let nextZ = dir.homeZ;
+
+      if (isDrySeason && env.dayPhase !== 'night') {
+        // Seasonal dry-season migration toward persistent lake/river/waterfall corridor.
+        dir.phase = 'seasonalMigration';
+        const anchor = this.pickWaterfrontRallyPoint(cx, cz, env.waterLevel, species, true);
+        nextX = anchor.x;
+        nextZ = anchor.z;
+      } else if (env.dayPhase === 'dawn') {
+        dir.phase = 'morningWater';
+        const anchor = this.pickWaterfrontRallyPoint(cx, cz, env.waterLevel, species, false);
+        nextX = anchor.x;
+        nextZ = anchor.z;
+      } else if (env.dayPhase === 'dusk') {
+        dir.phase = 'eveningWater';
+        const anchor = this.pickWaterfrontRallyPoint(cx, cz, env.waterLevel, species, false);
+        nextX = anchor.x;
+        nextZ = anchor.z;
+      } else if (env.dayPhase === 'night') {
+        dir.phase = 'nightBedding';
+        // Sheltered dry grove slightly upland from open shoreline.
+        const toOuterLen = Math.hypot(dir.homeX - this.lakeX, dir.homeZ - this.lakeZ) || 1;
+        const bedX = clamp(
+          dir.homeX + ((dir.homeX - this.lakeX) / toOuterLen) * 14,
+          -EDGE_LIMIT + 20,
+          EDGE_LIMIT - 20,
+        );
+        const bedZ = clamp(
+          dir.homeZ + ((dir.homeZ - this.lakeZ) / toOuterLen) * 14,
+          -EDGE_LIMIT + 20,
+          EDGE_LIMIT - 20,
+        );
+        nextX = this.isTerrestrialWalkable(bedX, bedZ, species, env.waterLevel, 0.02)
+          ? bedX
+          : dir.homeX;
+        nextZ = this.isTerrestrialWalkable(bedX, bedZ, species, env.waterLevel, 0.02)
+          ? bedZ
+          : dir.homeZ;
+      } else if (env.shadeSeekingBias > 0.42 && this.herdRng.chance(0.5)) {
+        dir.phase = 'middayRefuge';
+        if (
+          this.hasWaterfallPlunge &&
+          Math.hypot(cx - this.waterfallPlungeX, cz - this.waterfallPlungeZ) < 185 &&
+          this.herdRng.chance(0.65)
+        ) {
+          const ang = Math.atan2(cz - this.waterfallPlungeZ, cx - this.waterfallPlungeX);
+          nextX = clamp(this.waterfallPlungeX + Math.cos(ang) * 18, -EDGE_LIMIT + 18, EDGE_LIMIT - 18);
+          nextZ = clamp(this.waterfallPlungeZ + Math.sin(ang) * 18, -EDGE_LIMIT + 18, EDGE_LIMIT - 18);
+        } else {
+          const plants = this.flora.findEdiblePlantsInRadius(dir.homeX, dir.homeZ, 70, 12);
+          const tall = plants.find((p) => p.heightScale >= 7 && p.y > env.waterLevel + 0.5);
+          nextX = tall ? tall.x : dir.homeX;
+          nextZ = tall ? tall.z : dir.homeZ;
+        }
+      } else {
+        // Active daytime foraging circuit across lush groves in the valley.
+        dir.phase = 'forageGrove';
+        const angle = this.herdRng.range(0, Math.PI * 2);
+        const dist = this.herdRng.range(24, Math.min(72, species.territoryRadiusM * 0.78));
+        const candX = clamp(dir.homeX + Math.cos(angle) * dist, -EDGE_LIMIT + 20, EDGE_LIMIT - 20);
+        const candZ = clamp(dir.homeZ + Math.sin(angle) * dist, -EDGE_LIMIT + 20, EDGE_LIMIT - 20);
+        const nearbyFlora = this.flora.findEdiblePlantsInRadius(candX, candZ, 32, 4);
+        if (nearbyFlora.length > 0 && nearbyFlora[0].y > env.waterLevel + 0.2) {
+          nextX = nearbyFlora[0].x;
+          nextZ = nearbyFlora[0].z;
+        } else if (this.isTerrestrialWalkable(candX, candZ, species, env.waterLevel, 0.05)) {
+          nextX = candX;
+          nextZ = candZ;
+        }
+      }
+
+      dir.goalX = nextX;
+      dir.goalZ = nextZ;
+      if (Math.hypot(nextX - prevGoalX, nextZ - prevGoalZ) > 22) {
+        this.herdMigrationsStarted += 1;
+      }
+    }
+  }
+
+  private pickWaterfrontRallyPoint(
+    fromX: number,
+    fromZ: number,
+    waterLevel: number,
+    species: FaunaSpeciesConfig,
+    favorWaterfallOrRiver: boolean,
+  ): { x: number; z: number } {
+    let bestSpot: WaterSpot | null = null;
+    let bestCost = Infinity;
+    for (let i = 0; i < this.waterSpots.length; i += 1) {
+      const spot = this.waterSpots[i];
+      const depth = waterLevel - spot.groundY;
+      if (depth < -0.1 || depth > 0.4) continue;
+      const dist = Math.hypot(spot.x - fromX, spot.z - fromZ);
+      const kindBonus =
+        spot.kind === 'waterfall'
+          ? favorWaterfallOrRiver
+            ? 62
+            : 28
+          : favorWaterfallOrRiver && spot.kind === 'river'
+            ? 32
+            : 0;
+      const cost = dist - kindBonus;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestSpot = spot;
+      }
+    }
+    if (!bestSpot) {
+      return { x: fromX, z: fromZ };
+    }
+    // Rally on dry ground ~14m back from the bank so the herd gathers comfortably near water.
+    const outX = fromX - bestSpot.x;
+    const outZ = fromZ - bestSpot.z;
+    const outLen = Math.hypot(outX, outZ) || 1;
+    const rx = clamp(bestSpot.x + (outX / outLen) * 14, -EDGE_LIMIT + 16, EDGE_LIMIT - 16);
+    const rz = clamp(bestSpot.z + (outZ / outLen) * 14, -EDGE_LIMIT + 16, EDGE_LIMIT - 16);
+    if (this.isTerrestrialWalkable(rx, rz, species, waterLevel, 0.05)) {
+      return { x: rx, z: rz };
+    }
+    return { x: bestSpot.x, z: bestSpot.z };
+  }
+
+  private alertHerdToHazard(source: FaunaRecord, hazardX: number, hazardZ: number): void {
+    const alertRangeSq = 46 * 46;
+    for (let i = 0; i < this.activeCount; i += 1) {
+      const otherId = this.activeIndices[i];
+      if (otherId === source.id) continue;
+      const other = this.pool[otherId];
+      if (
+        !other.active ||
+        other.state === 'die' ||
+        (other.state === 'flee' && other.mind.intent === 'evacuateHazard') ||
+        other.speciesId !== source.speciesId ||
+        other.herdId !== source.herdId
+      ) {
+        continue;
+      }
+      const dx = other.x - source.x;
+      const dz = other.z - source.z;
+      if (dx * dx + dz * dz <= alertRangeSq) {
+        const otherSpec = this.speciesList[this.slotSpeciesIdx[otherId]];
+        this.enterHazardFlee(other, hazardX, hazardZ, otherSpec);
+      }
+    }
   }
 
   private flightBank(known: FaunaRecord['mind']['water'], level: number) {
@@ -2344,6 +2920,7 @@ export class FaunaSimulation {
   private enterDefensiveStand(record: FaunaRecord, threat: FaunaRecord): void {
     danger(record.mind, threat.x, threat.z);
     record.mind.feeding = 0;
+    record.mind.intent = 'none';
     record.state = 'flee';
     this.setTargetAnimal(record, threat);
     record.targetX = threat.x;
@@ -2356,6 +2933,7 @@ export class FaunaSimulation {
     this.slotDefenseCooldown[record.id] = 14.0;
     this.slotAlertTimer[record.id] = 6.0;
     this.slotStalking[record.id] = 0;
+    this.slotPackRole[record.id] = 0;
     this.fleesTriggered += 1;
   }
 
@@ -2365,6 +2943,7 @@ export class FaunaSimulation {
     const dist = Math.hypot(dx, dz) || 1;
     danger(record.mind, threat.x, threat.z);
     record.mind.feeding = 0;
+    record.mind.intent = 'none';
     record.state = 'flee';
     this.setTargetAnimal(record, threat);
     record.targetX = clamp(record.x + (dx / dist) * 42, -EDGE_LIMIT, EDGE_LIMIT);
@@ -2374,6 +2953,7 @@ export class FaunaSimulation {
     this.slotAlertTimer[record.id] = 6.0;
     this.slotDefenseTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
+    this.slotPackRole[record.id] = 0;
     this.fleesTriggered += 1;
 
     // Slight adrenaline boost if herd-bound.
@@ -2403,15 +2983,18 @@ export class FaunaSimulation {
 
     if (record.state !== 'flee') {
       this.fleesTriggered += 1;
+      this.hazardEvacuations += 1;
     }
 
     danger(record.mind, hazardX, hazardZ);
     record.mind.feeding = 0;
+    record.mind.intent = 'evacuateHazard';
     record.state = 'flee';
     this.clearTargetAnimal(record);
     record.targetPlantId = -1;
     this.slotDefenseTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
+    this.slotPackRole[record.id] = 0;
     record.targetX = clamp(record.x + dirX * 56, -EDGE_LIMIT, EDGE_LIMIT);
     record.targetZ = clamp(record.z + dirZ * 56, -EDGE_LIMIT, EDGE_LIMIT);
     if (species.locomotion === 'flying') {
@@ -2464,30 +3047,45 @@ export class FaunaSimulation {
     this.routes.delete(record.id);
     record.mind.feeding = 0;
     record.mind.roost = null;
+    record.mind.intent = species.locomotion === 'flying' ? 'soar' : 'none';
     record.state = 'wander';
     this.clearTargetAnimal(record);
     record.targetPlantId = -1;
-    record.stateTimer = this.rng.range(3.5, 8.5);
+    record.stateTimer = this.rng.range(2.5, 6.0);
     record.targetX = record.x + Math.sin(record.heading) * 12;
     record.targetZ = record.z + Math.cos(record.heading) * 12;
     this.slotDefenseTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
+    this.slotPackRole[record.id] = 0;
     if (species.locomotion === 'flying') {
       this.pickFlightWanderTarget(record, this.terrain.getEffectiveWaterLevel());
     }
   }
 
-  private enterSleep(record: FaunaRecord, isNight: boolean): void {
+  private enterSleep(
+    record: FaunaRecord,
+    isNight: boolean,
+    intent: FaunaIntent = 'none',
+  ): void {
     record.state = 'sleep';
+    record.mind.intent = intent;
     this.clearTargetAnimal(record);
     record.targetPlantId = -1;
     this.slotDefenseTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
-    record.stateTimer = isNight ? this.rng.range(16, 30) : this.rng.range(10, 20);
+    this.slotPackRole[record.id] = 0;
+    record.stateTimer =
+      intent === 'shelter'
+        ? this.rng.range(20, 36)
+        : isNight
+          ? this.rng.range(24, 42)
+          : this.rng.range(12, 22);
   }
 
   private enterForage(record: FaunaRecord, species: FaunaSpeciesConfig): void {
     this.slotStalking[record.id] = 0;
+    this.slotPackRole[record.id] = 0;
+    record.mind.intent = 'forage';
     record.state = 'graze';
     record.targetPlantId = -1;
 
@@ -2542,9 +3140,36 @@ export class FaunaSimulation {
   ): void {
     let centerX = record.territoryX;
     let centerZ = record.territoryZ;
+    let intent: FaunaIntent = 'none';
 
-    // Herd cohesion: bias gently toward the average position of living herd mates.
+    // 1. Purposeful Herd Migration / Diurnal Directive
     if (species.socialMode === 'herd') {
+      const directive = this.herdDirectives.get(record.herdId);
+      if (directive) {
+        centerX = directive.goalX;
+        centerZ = directive.goalZ;
+        const distToGoal = Math.hypot(directive.goalX - record.x, directive.goalZ - record.z);
+
+        if (directive.phase === 'seasonalMigration') {
+          intent = 'seasonalMigrate';
+        } else if (directive.phase === 'nightBedding') {
+          intent = 'bedDown';
+        } else if (
+          directive.phase === 'middayRefuge' &&
+          this.hasWaterfallPlunge &&
+          Math.hypot(directive.goalX - this.waterfallPlungeX, directive.goalZ - this.waterfallPlungeZ) < 35
+        ) {
+          intent = 'waterfallVisit';
+        } else if (distToGoal > 18) {
+          intent = 'herdMigrate';
+        } else if (directive.phase === 'morningWater' || directive.phase === 'eveningWater') {
+          intent = 'morningDrink';
+        } else {
+          intent = 'forage';
+        }
+      }
+
+      // Blend gently with living herd mates so groups move together across the valley.
       let sumX = 0;
       let sumZ = 0;
       let count = 0;
@@ -2562,13 +3187,24 @@ export class FaunaSimulation {
         }
       }
       if (count > 1) {
-        centerX = lerp(centerX, sumX / count, 0.55);
-        centerZ = lerp(centerZ, sumZ / count, 0.55);
+        centerX = lerp(centerX, sumX / count, 0.35);
+        centerZ = lerp(centerZ, sumZ / count, 0.35);
+      }
+    } else if (species.diet === 'carnivore') {
+      // 2. Predator Patrol: patrol game corridors & waterhole approaches during hunt windows.
+      intent = 'patrol';
+      if (this.waterSpots.length > 0 && (env.dayPhase === 'dawn' || env.dayPhase === 'dusk')) {
+        const patrolWater = this.waterSpots[
+          Math.abs(record.id * 17 + Math.floor(this.elapsed / 90)) % this.waterSpots.length
+        ];
+        // Patrol an ambush arc ~28m back from a waterhole or river crossing.
+        const ang = Math.atan2(record.territoryZ - patrolWater.z, record.territoryX - patrolWater.x);
+        centerX = lerp(record.territoryX, patrolWater.x + Math.cos(ang) * 28, 0.55);
+        centerZ = lerp(record.territoryZ, patrolWater.z + Math.sin(ang) * 28, 0.55);
       }
     }
 
-    // Dry-season refuge. A herd follows the closest still-wet bank remembered
-    // by one of its members, and disperses toward its usual range in rains.
+    // Dry-season refuge backup: remember closest wet bank known by herd mates.
     if (env.thirstRateMultiplier > 1.07 && species.socialMode === 'herd') {
       let refuge = null,
         best = Infinity;
@@ -2590,28 +3226,35 @@ export class FaunaSimulation {
         }
       }
       if (refuge) {
-        const weight = Math.min(0.82, (env.thirstRateMultiplier - 1.07) * 3);
+        const weight = Math.min(0.75, (env.thirstRateMultiplier - 1.07) * 2.8);
         centerX = lerp(centerX, refuge.x, weight);
         centerZ = lerp(centerZ, refuge.z, weight);
+        intent = 'seasonalMigrate';
       }
     }
 
-    // Subtle midday shade-seeking bias toward nearby forest foliage.
-    if (env.shadeSeekingBias > 0.35 && this.rng.chance(env.shadeSeekingBias * 0.4)) {
-      const shady = this.flora.findEdiblePlantsInRadius(record.x, record.z, 45, 4);
-      if (shady.length > 0) {
-        record.targetX = clamp(shady[0].x + this.rng.range(-4, 4), -EDGE_LIMIT, EDGE_LIMIT);
-        record.targetZ = clamp(shady[0].z + this.rng.range(-4, 4), -EDGE_LIMIT, EDGE_LIMIT);
-        record.stateTimer = this.rng.range(5, 11);
+    // Midday shade-seeking bias toward tall forest foliage.
+    if (env.shadeSeekingBias > 0.38 && this.rng.chance(env.shadeSeekingBias * 0.45)) {
+      const canopy = this.findShelterCanopy(record, species, env.waterLevel);
+      if (canopy !== null) {
+        record.mind.intent = 'shadeRest';
+        record.targetX = canopy.x;
+        record.targetZ = canopy.z;
+        record.stateTimer = this.rng.range(6, 12);
         return;
       }
     }
 
-    // Try a few candidate waypoints inside the species territory.
-    const wanderRadius = Math.min(48, species.territoryRadiusM * 0.55);
+    record.mind.intent = intent;
+
+    // Try candidate waypoints tightly clustered around the purposeful destination.
+    const spreadRadius =
+      intent === 'herdMigrate' || intent === 'seasonalMigrate' || intent === 'bedDown'
+        ? 16
+        : Math.min(42, species.territoryRadiusM * 0.5);
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const angle = this.rng.range(0, Math.PI * 2);
-      const dist = this.rng.range(10, wanderRadius);
+      const dist = this.rng.range(4, spreadRadius);
       const tx = clamp(centerX + Math.cos(angle) * dist, -EDGE_LIMIT + 12, EDGE_LIMIT - 12);
       const tz = clamp(centerZ + Math.sin(angle) * dist, -EDGE_LIMIT + 12, EDGE_LIMIT - 12);
       if (
@@ -2620,7 +3263,7 @@ export class FaunaSimulation {
       ) {
         record.targetX = tx;
         record.targetZ = tz;
-        record.stateTimer = this.rng.range(6, 14);
+        record.stateTimer = this.rng.range(6, 13);
         return;
       }
     }
@@ -2764,6 +3407,8 @@ export class FaunaSimulation {
     this.slotDeterredTargetGen[record.id] = 0;
     this.slotDeterredTimer[record.id] = 0;
     this.slotStalking[record.id] = 0;
+    this.slotPackRole[record.id] = 0;
+    record.mind.intent = 'none';
     if (speciesIdx >= 0) {
       this.speciesLivingCounts[speciesIdx] = Math.max(0, this.speciesLivingCounts[speciesIdx] - 1);
     }
@@ -2817,6 +3462,18 @@ export class FaunaSimulation {
       if (herdId === this.nextHerdId) {
         this.nextHerdId += 1;
         this.herdHomes.set(herdId, { x: terrX, z: terrZ });
+        this.herdDirectives.set(herdId, {
+          herdId,
+          speciesId: species.id,
+          goalX: terrX,
+          goalZ: terrZ,
+          homeX: terrX,
+          homeZ: terrZ,
+          phase: 'forageGrove',
+          replanTimer: 30,
+          lastDayPhase: 'day',
+          migratingSeasonally: false,
+        });
       }
 
       const migrant = this.spawnAnimal(
@@ -2845,8 +3502,95 @@ export class FaunaSimulation {
 
   private precomputeNavigationSpots(): void {
     const waterLevel = this.terrain.getEffectiveWaterLevel();
+    const riverPath = this.terrain.getRiverPath();
 
-    // 1. Safe shoreline drinking spots sampled around the valley lake & river.
+    // Locate the waterfall plunge pool where the highland drop meets valley water level.
+    let plungeNode = riverPath.length > 0 ? riverPath[Math.floor(riverPath.length * 0.24)] : null;
+    for (let i = 0; i < riverPath.length; i += 1) {
+      const n = riverPath[i];
+      if (n.t >= 0.16 && this.terrain.getHeightAt(n.x, n.z) <= waterLevel + 0.5) {
+        plungeNode = n;
+        break;
+      }
+    }
+    if (plungeNode) {
+      this.waterfallPlungeX = plungeNode.x;
+      this.waterfallPlungeZ = plungeNode.z;
+      this.hasWaterfallPlunge = true;
+    }
+
+    const classifyWaterKind = (x: number, z: number): WaterSpotKind => {
+      if (
+        this.hasWaterfallPlunge &&
+        Math.hypot(x - this.waterfallPlungeX, z - this.waterfallPlungeZ) < 26
+      ) {
+        return 'waterfall';
+      }
+      if (Math.hypot(x - this.lakeX, z - this.lakeZ) <= this.lakeRadius * 1.16) {
+        return 'lake';
+      }
+      return 'river';
+    };
+
+    // 1a. Explicit bank-accessible drinking spots around the headwater waterfall plunge pool.
+    if (plungeNode) {
+      for (let i = 0; i < 24; i += 1) {
+        const ang = (i / 24) * Math.PI * 2;
+        for (let r = 3; r <= 24; r += 1.0) {
+          const sx = clamp(plungeNode.x + Math.cos(ang) * r, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+          const sz = clamp(plungeNode.z + Math.sin(ang) * r, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+          const gy = this.terrain.getHeightAt(sx, sz);
+          const depth = waterLevel - gy;
+          if (depth >= 0.04 && depth <= 0.32) {
+            // Check standing bank ~2.2m outward from the water edge is gently sloped.
+            const bankX = clamp(sx + Math.cos(ang) * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+            const bankZ = clamp(sz + Math.sin(ang) * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+            if (this.terrain.sampleAt(bankX, bankZ).slope < 0.6) {
+              this.waterSpots.push({ x: sx, z: sz, groundY: gy, kind: 'waterfall' });
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 1b. Explicit shallow drinking spots along both banks of the meandering river.
+    for (let i = 0; i < riverPath.length; i += 2) {
+      const node = riverPath[i];
+      if (node.t < 0.24 || node.t > 0.88) continue;
+      if (Math.hypot(node.x - this.lakeX, node.z - this.lakeZ) <= this.lakeRadius * 1.15) continue;
+      if (
+        this.hasWaterfallPlunge &&
+        Math.hypot(node.x - this.waterfallPlungeX, node.z - this.waterfallPlungeZ) < 24
+      ) {
+        continue;
+      }
+      const perpX = -node.tz;
+      const perpZ = node.tx;
+      for (const side of [-1, 1]) {
+        for (let wMul = 0.72; wMul <= 1.38; wMul += 0.04) {
+          const sx = clamp(node.x + perpX * side * node.halfWidth * wMul, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+          const sz = clamp(node.z + perpZ * side * node.halfWidth * wMul, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+          const gy = this.terrain.getHeightAt(sx, sz);
+          const depth = waterLevel - gy;
+          if (depth >= 0.04 && depth <= 0.30) {
+            const bankX = clamp(sx + perpX * side * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+            const bankZ = clamp(sz + perpZ * side * 2.2, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
+            if (this.terrain.sampleAt(bankX, bankZ).slope < 0.56) {
+              this.waterSpots.push({
+                x: sx,
+                z: sz,
+                groundY: gy,
+                kind: 'river',
+              });
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 1c. Safe shoreline drinking spots sampled around the valley lake & river.
     const step = 2;
     for (let x = -170; x <= 170; x += step) {
       for (let z = -170; z <= 170; z += step) {
@@ -2855,7 +3599,7 @@ export class FaunaSimulation {
         if (depth >= -0.6 && depth <= 0.95) {
           const sample = this.terrain.sampleAt(x, z);
           if (sample.slope < 0.42) {
-            this.waterSpots.push({ x, z, groundY });
+            this.waterSpots.push({ x, z, groundY, kind: classifyWaterKind(x, z) });
           }
         }
       }
@@ -2871,7 +3615,7 @@ export class FaunaSimulation {
           const gy = this.terrain.getHeightAt(sx, sz);
           const depth = waterLevel - gy;
           if (depth >= -0.25 && depth <= 0.35) {
-            this.waterSpots.push({ x: sx, z: sz, groundY: gy });
+            this.waterSpots.push({ x: sx, z: sz, groundY: gy, kind: 'lake' });
             break;
           }
         }
@@ -2990,6 +3734,18 @@ export class FaunaSimulation {
         const herdId = this.nextHerdId;
         this.nextHerdId += 1;
         this.herdHomes.set(herdId, homePos);
+        this.herdDirectives.set(herdId, {
+          herdId,
+          speciesId: species.id,
+          goalX: homePos.x,
+          goalZ: homePos.z,
+          homeX: homePos.x,
+          homeZ: homePos.z,
+          phase: 'forageGrove',
+          replanTimer: 12 + ((herdId * 7) % 26),
+          lastDayPhase: 'day',
+          migratingSeasonally: false,
+        });
         homes.push({ herdId, x: homePos.x, z: homePos.z });
       }
 
@@ -3198,6 +3954,8 @@ export class FaunaSimulation {
     this.slotDeterredTargetGen[slotId] = 0;
     this.slotDeterredTimer[slotId] = 0;
     this.slotStalking[slotId] = 0;
+    this.slotPackRole[slotId] = 0;
+    this.slotWaterKind[slotId] = 'lake';
     this.slotThermalPhase[slotId] = this.rng.range(0, Math.PI * 2);
     this.slotThermalDir[slotId] = this.rng.chance(0.5) ? 1 : -1;
     this.slotThermalIndex[slotId] =
@@ -3263,6 +4021,8 @@ export class FaunaSimulation {
     this.slotDeterredTargetGen[slotId] = 0;
     this.slotDeterredTimer[slotId] = 0;
     this.slotStalking[slotId] = 0;
+    this.slotPackRole[slotId] = 0;
+    this.slotWaterKind[slotId] = 'lake';
     this.slotTargetScale[slotId] = 1;
     this.slotThermalPhase[slotId] = 0;
     this.slotThermalDir[slotId] = 1;

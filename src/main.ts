@@ -33,6 +33,7 @@ import type {
   WeatherState,
 } from './data/types';
 import { DisasterManager } from './disasters/disasterManager';
+import { activityKey } from './fauna/ecology';
 import { getFaunaSpecies } from './fauna/faunaRegistry';
 import { FaunaRenderer } from './fauna/faunaRenderer';
 import { FaunaSimulation } from './fauna/faunaSimulation';
@@ -376,6 +377,7 @@ function buildAnimalInfoCardData(
     locomotion: species.locomotion,
     ageStage: animal.ageStage,
     state: animal.state,
+    activityKey: activityKey(animal),
     hunger: animal.hunger,
     thirst: animal.thirst,
     energy: animal.energy,

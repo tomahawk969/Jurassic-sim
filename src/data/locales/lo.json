@@ -344,5 +344,19 @@
   "welcome.ctrlDesktop3": "Space ຢຸດເວລາ · H ເຊື່ອງ UI · ເປີດເມນູເພື່ອປັບອາກາດ seed ແລະ ເຄື່ອງມື",
   "welcome.ctrlTouch1": "ຈອຍຊ້າຍເຄື່ອນທີ່ · ແປ້ນຂວາໝຸນມຸມມອງ · ປຸ່ມຂຶ້ນ/ລົງປັບຄວາມສູງ",
   "welcome.ctrlTouch2": "ແຕະໄດໂນເສົາ ຫຼື ພືດເພື່ອເບິ່ງຂໍ້ມູນ ຫຼື ຕິດຕາມໃກ້ຊິດ",
-  "welcome.ctrlTouch3": "ກົດທົວເພື່ອເບິ່ງມຸມສວຍທັນທີ · ເປີດເມນູເພື່ອປັບອາກາດ ຄຸນນະພາບ ແລະ ເຄື່ອງມື"
+  "welcome.ctrlTouch3": "ກົດທົວເພື່ອເບິ່ງມຸມສວຍທັນທີ · ເປີດເມນູເພື່ອປັບອາກາດ ຄຸນນະພາບ ແລະ ເຄື່ອງມື",
+  "faunaIntent.morningDrink": "ຍ່າງໄປດື່ມນ້ຳຍາມເຊົ້າ",
+  "faunaIntent.riverDrink": "ມຸ່ງໜ້າສູ່ແຄມລຳທານ",
+  "faunaIntent.waterfallVisit": "ແວ່ແອ່ງນ້ຳຕົກຕົ້ນນ້ຳ",
+  "faunaIntent.herdMigrate": "ເຄື່ອນຍ້າຍໄປກັບຝູງ",
+  "faunaIntent.seasonalMigrate": "ອົບພະຍົບຕາມລະດູແລ້ງຫາແຫຼ່ງນ້ຳ",
+  "faunaIntent.shadeRest": "ພັກຫຼົບຮ້ອນໃຕ້ຮົ່ມໄມ້",
+  "faunaIntent.patrol": "ລາດຕະເວນຫາເຫຍື່ອ",
+  "faunaIntent.packFlank": "ຕີໂອບລ້ອມເຫຍື່ອເປັນຝູງ",
+  "faunaIntent.seekShelter": "ກຳລັງຫາທີ່ຫຼົບພາຍຸຝົນ",
+  "faunaIntent.shelter": "ຫຼົບພາຍຸໃຕ້ຍອດໄມ້ໃຫຍ່",
+  "faunaIntent.evacuateHazard": "ອົບພະຍົບໜີໄພພິບັດທັງຝູງ",
+  "faunaIntent.bedDown": "ກັບດົງໄມ້ເພື່ອນອນພັກ",
+  "faunaIntent.roost": "ເກາະພັກເທິງສັນຜາ",
+  "faunaIntent.soar": "ລ່ອນລົມຮ້ອນເໜືອຮ່ອມພູ"
 }

@@ -299,7 +299,7 @@ export class InfoCardController {
     this.setMeta(
       1,
       this.i18n.t('infoCard.state'),
-      this.i18n.t(`faunaState.${data.state}`),
+      this.i18n.t(data.activityKey ?? `faunaState.${data.state}`),
     );
     this.setMeta(
       2,

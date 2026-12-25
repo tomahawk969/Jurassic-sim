@@ -344,5 +344,19 @@
   "welcome.ctrlDesktop3": "Space หยุดเวลา · H ซ่อน UI · เปิดเมนูเพื่อปรับอากาศ seed และเครื่องมือ",
   "welcome.ctrlTouch1": "จอยซ้ายเดิน · แป้นขวาหมุนมุมมอง · ปุ่มขึ้น/ลงปรับระดับความสูง",
   "welcome.ctrlTouch2": "แตะไดโนเสาร์หรือพืชเพื่อดูข้อมูลหรือติดตามอย่างใกล้ชิด",
-  "welcome.ctrlTouch3": "กดทัวร์เพื่อชมมุมสวยทันที · เปิดเมนูเพื่อปรับอากาศ คุณภาพ และเครื่องมือ"
+  "welcome.ctrlTouch3": "กดทัวร์เพื่อชมมุมสวยทันที · เปิดเมนูเพื่อปรับอากาศ คุณภาพ และเครื่องมือ",
+  "faunaIntent.morningDrink": "เดินไปดื่มน้ำยามเช้า",
+  "faunaIntent.riverDrink": "มุ่งหน้าสู่ริมลำธาร",
+  "faunaIntent.waterfallVisit": "แวะแอ่งน้ำตกต้นน้ำ",
+  "faunaIntent.herdMigrate": "เคลื่อนย้ายไปกับฝูง",
+  "faunaIntent.seasonalMigrate": "อพยพตามฤดูแล้งหาแหล่งน้ำ",
+  "faunaIntent.shadeRest": "พักหลบร้อนใต้ร่มไม้",
+  "faunaIntent.patrol": "ลาดตระเวนหาเหยื่อ",
+  "faunaIntent.packFlank": "ตีโอบล้อมเหยื่อเป็นฝูง",
+  "faunaIntent.seekShelter": "กำลังหาที่หลบพายุฝน",
+  "faunaIntent.shelter": "หลบพายุใต้เรือนยอดไม้",
+  "faunaIntent.evacuateHazard": "อพยพหนีภัยพิบัติทั้งฝูง",
+  "faunaIntent.bedDown": "กลับดงไม้เพื่อนอนพัก",
+  "faunaIntent.roost": "เกาะพักบนสันผา",
+  "faunaIntent.soar": "ร่อนลมร้อนเหนือหุบเขา"
 }

@@ -409,6 +409,28 @@ export interface FaunaSpeciesConfig {
 }
 
 /**
+ * High-level purposeful behavioral intent explaining why an animal is performing
+ * its current state (used by AI decision making, HUD/InfoCard, and 24h telemetry).
+ */
+export type FaunaIntent =
+  | 'none'
+  | 'morningDrink'
+  | 'riverDrink'
+  | 'waterfallVisit'
+  | 'forage'
+  | 'herdMigrate'
+  | 'seasonalMigrate'
+  | 'shadeRest'
+  | 'patrol'
+  | 'packFlank'
+  | 'seekShelter'
+  | 'shelter'
+  | 'evacuateHazard'
+  | 'bedDown'
+  | 'roost'
+  | 'soar';
+
+/**
  * Mutable pooled state record for an individual simulated animal.
  */
 export interface AnimalMemory {
@@ -417,6 +439,7 @@ export interface AnimalMemory {
   stress: number;
   guardian: number;
   guarding: boolean;
+  intent: FaunaIntent;
   roost: {x:number;z:number;groundY:number}|null;
   feeding: number;
   scanning: number;
@@ -606,6 +629,7 @@ export interface AnimalInfoCardData {
   locomotion: FaunaLocomotion;
   ageStage: FaunaAgeStage;
   state: FaunaAIState;
+  activityKey?: string;
   hunger: number;
   thirst: number;
   energy: number;

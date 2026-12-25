@@ -17,6 +17,7 @@ export function newMemory(seed: string, serial: number): AnimalMemory {
     scanning: 0,
     meat: 0,
     guarding: false,
+    intent: 'none',
   };
 }
 
@@ -63,9 +64,45 @@ export function consumeMeat(carcass: AnimalMemory, need: number) {
 }
 
 export function activityKey(a: FaunaRecord) {
-  if (a.state === 'flee' && a.mind.guarding) return 'study.guard';
-  if (a.mind.scanning > 0 && a.state === 'wander') return 'study.scan';
-  if (!a.mind.feeding && a.state === 'drink') return 'study.seekWater';
-  if (!a.mind.feeding && a.state === 'graze') return 'study.seekFood';
+  const intent = a.mind.intent;
+  if (a.state === 'flee') {
+    if (a.mind.guarding) return 'study.guard';
+    if (intent === 'evacuateHazard') return 'faunaIntent.evacuateHazard';
+    return 'faunaState.flee';
+  }
+  if (a.state === 'hunt') {
+    if (intent === 'packFlank') return 'faunaIntent.packFlank';
+    return 'faunaState.hunt';
+  }
+  if (a.state === 'drink') {
+    if (!a.mind.feeding) {
+      if (intent === 'waterfallVisit') return 'faunaIntent.waterfallVisit';
+      if (intent === 'riverDrink') return 'faunaIntent.riverDrink';
+      if (intent === 'morningDrink') return 'faunaIntent.morningDrink';
+      return 'study.seekWater';
+    }
+    return 'faunaState.drink';
+  }
+  if (a.state === 'graze') {
+    if (!a.mind.feeding) return 'study.seekFood';
+    return 'faunaState.graze';
+  }
+  if (a.state === 'sleep') {
+    if (intent === 'shelter') return 'faunaIntent.shelter';
+    if (intent === 'shadeRest') return 'faunaIntent.shadeRest';
+    if (intent === 'roost') return 'faunaIntent.roost';
+    return 'faunaState.sleep';
+  }
+  if (a.state === 'wander') {
+    if (a.mind.scanning > 0) return 'study.scan';
+    if (intent === 'seekShelter') return 'faunaIntent.seekShelter';
+    if (intent === 'seasonalMigrate') return 'faunaIntent.seasonalMigrate';
+    if (intent === 'herdMigrate') return 'faunaIntent.herdMigrate';
+    if (intent === 'patrol') return 'faunaIntent.patrol';
+    if (intent === 'bedDown') return 'faunaIntent.bedDown';
+    if (intent === 'waterfallVisit') return 'faunaIntent.waterfallVisit';
+    if (intent === 'roost') return 'faunaIntent.roost';
+    if (intent === 'soar') return 'faunaIntent.soar';
+  }
   return 'faunaState.' + a.state;
 }
