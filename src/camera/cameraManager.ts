@@ -33,6 +33,17 @@ export class CameraManager {
   private mode: CameraMode;
   private transitioning = false;
   private transitionElapsed = 0;
+  private autoOrbiting = false;
+  private autoOrbitCenterX = 0;
+  private autoOrbitCenterZ = 0;
+  private autoOrbitRadius = 72;
+  private autoOrbitHeightOffset = 28;
+  private autoOrbitAngle = 0;
+  private readonly autoOrbitListeners = new Set<(active: boolean) => void>();
+  private readonly orbitLookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly orbitLookMat = new THREE.Matrix4();
+  private readonly orbitUp = new THREE.Vector3(0, 1, 0);
+  private readonly orbitTarget = new THREE.Vector3();
   private shakeEnabled = true;
   private shakeIntensity = 0;
   private shakeTime = 0;
@@ -83,6 +94,9 @@ export class CameraManager {
 
     const modeChanged = mode !== this.mode;
     this.mode = mode;
+    if (this.autoOrbiting) {
+      this.stopAutoOrbit();
+    }
 
     // Sync the destination controller from the current camera pose before transitioning.
     if (mode === 'drone') {
@@ -134,6 +148,112 @@ export class CameraManager {
     this.followTargetProvider = provider;
     const pose = provider ? provider() : null;
     this.follow.setTargetPose(pose);
+  }
+
+  /**
+   * Smoothly flies the drone camera to a specific world position looking at `lookAt`.
+   */
+  public flyToPose(
+    position: THREE.Vector3,
+    lookAt: THREE.Vector3,
+    instant = false,
+  ): void {
+    this.stopAutoOrbit();
+    const modeChanged = this.mode !== 'drone';
+    this.mode = 'drone';
+
+    const surfaceY = Math.max(
+      this.terrain.getHeightAt(position.x, position.z),
+      this.terrain.getEffectiveWaterLevel(),
+    );
+    this.transitionToPos.set(
+      position.x,
+      Math.max(position.y, surfaceY + 1.8),
+      position.z,
+    );
+    this.orbitLookMat.lookAt(this.transitionToPos, lookAt, this.orbitUp);
+    this.transitionToQuat.setFromRotationMatrix(this.orbitLookMat);
+    this.drone.syncFromPose(this.transitionToPos, this.transitionToQuat);
+    this.drone.getPose(this.transitionToPos, this.transitionToQuat);
+
+    if (instant) {
+      this.transitioning = false;
+      this.transitionElapsed = 0;
+      this.camera.position.copy(this.transitionToPos);
+      this.camera.quaternion.copy(this.transitionToQuat);
+      this.camera.updateMatrixWorld();
+    } else {
+      this.transitionFromPos.copy(this.camera.position);
+      this.transitionFromQuat.copy(this.camera.quaternion);
+      this.transitionElapsed = 0;
+      this.transitioning = true;
+    }
+
+    if (modeChanged) {
+      for (const listener of [...this.modeListeners]) {
+        listener(this.mode);
+      }
+    }
+  }
+
+  /**
+   * Begins a gentle cinematic aerial orbit around `(centerX, centerZ)` until cancelled by user input.
+   */
+  public startAutoOrbit(
+    centerX: number,
+    centerZ: number,
+    radius = 78,
+    heightOffset = 30,
+  ): void {
+    if (this.mode !== 'drone') {
+      this.setMode('drone', true);
+    }
+    this.autoOrbitCenterX = centerX;
+    this.autoOrbitCenterZ = centerZ;
+    this.autoOrbitRadius = Math.max(24, radius);
+    this.autoOrbitHeightOffset = Math.max(12, heightOffset);
+    this.autoOrbitAngle = Math.atan2(
+      this.camera.position.x - centerX,
+      this.camera.position.z - centerZ,
+    );
+    this.transitioning = false;
+    if (!this.autoOrbiting) {
+      this.autoOrbiting = true;
+      for (const listener of [...this.autoOrbitListeners]) {
+        listener(true);
+      }
+    }
+  }
+
+  /**
+   * Stops the cinematic auto-orbit and syncs drone state to the current camera pose.
+   */
+  public stopAutoOrbit(): void {
+    if (!this.autoOrbiting) {
+      return;
+    }
+    this.autoOrbiting = false;
+    this.drone.syncFromPose(this.camera.position, this.camera.quaternion);
+    for (const listener of [...this.autoOrbitListeners]) {
+      listener(false);
+    }
+  }
+
+  /**
+   * Returns true while the gentle cinematic orbit is active.
+   */
+  public isAutoOrbiting(): boolean {
+    return this.autoOrbiting;
+  }
+
+  /**
+   * Subscribes to auto-orbit state changes and returns an unsubscribe function.
+   */
+  public onAutoOrbitChange(cb: (active: boolean) => void): () => void {
+    this.autoOrbitListeners.add(cb);
+    return () => {
+      this.autoOrbitListeners.delete(cb);
+    };
   }
 
   /**
@@ -258,6 +378,39 @@ export class CameraManager {
       if (t >= 1) {
         this.transitioning = false;
       }
+    } else if (this.autoOrbiting && this.mode === 'drone') {
+      // Cancel pending input deltas only after checking no explicit look input arrived.
+      const look = this.input.consumeLookDelta();
+      const zoom = this.input.consumeZoomDelta();
+      const axes = this.input.getMoveAxes();
+      if (
+        Math.abs(look.yaw) > 0.002 ||
+        Math.abs(look.pitch) > 0.002 ||
+        Math.abs(zoom) > 0.01 ||
+        Math.abs(axes.forward) > 0.05 ||
+        Math.abs(axes.right) > 0.05 ||
+        Math.abs(axes.up) > 0.05
+      ) {
+        this.stopAutoOrbit();
+      } else {
+        this.autoOrbitAngle += safeDt * 0.065;
+        const ox = this.autoOrbitCenterX + Math.sin(this.autoOrbitAngle) * this.autoOrbitRadius;
+        const oz = this.autoOrbitCenterZ + Math.cos(this.autoOrbitAngle) * this.autoOrbitRadius;
+        const groundY = Math.max(
+          this.terrain.getHeightAt(ox, oz),
+          this.terrain.getEffectiveWaterLevel(),
+        );
+        const oy = Math.min(145, groundY + this.autoOrbitHeightOffset + Math.sin(this.autoOrbitAngle * 2) * 4);
+        this.camera.position.set(ox, oy, oz);
+        const targetGroundY = Math.max(
+          this.terrain.getHeightAt(this.autoOrbitCenterX, this.autoOrbitCenterZ),
+          this.terrain.getEffectiveWaterLevel(),
+        );
+        this.orbitTarget.set(this.autoOrbitCenterX, targetGroundY + 5, this.autoOrbitCenterZ);
+        this.orbitLookMat.lookAt(this.camera.position, this.orbitTarget, this.orbitUp);
+        this.orbitLookEuler.setFromRotationMatrix(this.orbitLookMat, 'YXZ');
+        this.camera.quaternion.setFromEuler(this.orbitLookEuler);
+      }
     } else if (this.mode === 'drone') {
       this.input.consumeZoomDelta();
       this.drone.update(safeDt, this.input);
@@ -325,5 +478,6 @@ export class CameraManager {
    */
   public dispose(): void {
     this.modeListeners.clear();
+    this.autoOrbitListeners.clear();
   }
 }

@@ -16,6 +16,7 @@ import { getEraConfig } from './data/eras/eraRegistry';
 import type {
   AnimalInfoCardData,
   AudioEnvironmentInput,
+  CameraPresetId,
   DayPhase,
   EraConfig,
   EraId,
@@ -45,6 +46,10 @@ import { I18n, loadStoredLocale } from './ui/i18n';
 import { InfoCardController } from './ui/infoCard';
 import type { MinimapDotKind, MinimapFrame } from './ui/minimap';
 import { TouchControls } from './ui/touchControls';
+import {
+  LoadingOverlayController,
+  WelcomeCardController,
+} from './ui/welcome';
 import { SeasonSystem } from './world/season';
 import { SkySystem, type SkyAtmosphereOutput } from './world/sky';
 import { TerrainSystem } from './world/terrain';
@@ -490,7 +495,7 @@ function syncFaunaEnvironment(
   env.cameraZ = cameraPosition.z;
 }
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
   const appRoot = document.getElementById('app');
   if (!appRoot) {
     throw new Error('Root #app element not found.');
@@ -509,6 +514,13 @@ function bootstrap(): void {
 
   let currentEra: EraConfig = getEraConfig(initialShareState.era);
   const i18n = new I18n();
+  const loadingOverlay = new LoadingOverlayController(appRoot, i18n);
+  // Yield one paint so the loading screen is visible before heavy world generation.
+  await new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
+  loadingOverlay.setProgress(i18n.t('loading.world'), 0.45);
+
   const soundscape = new SoundscapeManager();
   const qualityManager = new QualityManager();
   const adaptiveQuality = new AdaptiveQuality();
@@ -517,6 +529,7 @@ function bootstrap(): void {
   try {
     rendererManager = new RendererManager(canvasHost, qualityManager.getConfig());
   } catch (error) {
+    loadingOverlay.dispose();
     if (!(error instanceof Error) || !error.message.includes('creating WebGL context')) throw error;
     showStudy(appRoot, true);
     return;
@@ -875,6 +888,7 @@ function bootstrap(): void {
     timeScale: clock.getTimeScale(),
     qualityLevel: qualityManager.getLevel(),
     cameraMode: cameraManager.getMode(),
+    autoOrbiting: cameraManager.isAutoOrbiting(),
     cameraPosition: {
       x: cameraManager.camera.position.x,
       y: cameraManager.camera.position.y,
@@ -1162,6 +1176,69 @@ function bootstrap(): void {
     }
   };
 
+  const presetPosScratch = new THREE.Vector3();
+  const presetLookScratch = new THREE.Vector3();
+
+  const flyToCameraPreset = (preset: CameraPresetId): void => {
+    const lake = terrain.getLakeInfo();
+    const summit = terrain.getVolcanoSummit();
+    const waterLevel = terrain.getEffectiveWaterLevel();
+
+    if (preset === 'overview') {
+      const spawn = terrain.getRecommendedSpawnPoint();
+      const y = Math.max(spawn.y + 30, waterLevel + 32);
+      presetPosScratch.set(spawn.x, y, spawn.z);
+      presetLookScratch.set(
+        lake.center.x * 0.65 + summit.x * 0.35,
+        waterLevel + 8,
+        lake.center.y * 0.65 + summit.z * 0.35,
+      );
+      cameraManager.flyToPose(presetPosScratch, presetLookScratch);
+      pushHudTelemetry();
+      return;
+    }
+
+    if (preset === 'lake') {
+      const angle = Math.atan2(
+        cameraManager.camera.position.z - lake.center.y,
+        cameraManager.camera.position.x - lake.center.x,
+      );
+      const dist = lake.radius + 22;
+      const lx = lake.center.x + Math.cos(angle) * dist;
+      const lz = lake.center.y + Math.sin(angle) * dist;
+      const ly = Math.max(terrain.getHeightAt(lx, lz) + 7.5, waterLevel + 8.5);
+      presetPosScratch.set(lx, ly, lz);
+      presetLookScratch.set(lake.center.x, waterLevel + 1.5, lake.center.y);
+      cameraManager.flyToPose(presetPosScratch, presetLookScratch);
+      pushHudTelemetry();
+      return;
+    }
+
+    if (preset === 'volcano') {
+      const toCenterAngle = Math.atan2(-summit.z, -summit.x);
+      const vx = summit.x + Math.cos(toCenterAngle) * 78;
+      const vz = summit.z + Math.sin(toCenterAngle) * 78;
+      const vy = Math.max(terrain.getHeightAt(vx, vz) + 26, summit.y + 18);
+      presetPosScratch.set(vx, vy, vz);
+      presetLookScratch.set(summit.x, summit.y - 2, summit.z);
+      cameraManager.flyToPose(presetPosScratch, presetLookScratch);
+      pushHudTelemetry();
+      return;
+    }
+
+    const nearestId = faunaSimulation.getNearestLivingAnimalId(
+      lake.center.x,
+      lake.center.y,
+    );
+    if (nearestId !== null) {
+      selectAnimal(nearestId);
+      cameraManager.setMode('follow');
+    }
+    pushHudTelemetry();
+  };
+
+  let welcomeCard: WelcomeCardController | null = null;
+
   const hud = new HudController(appRoot, {
     i18n,
     era: currentEra,
@@ -1196,6 +1273,27 @@ function bootstrap(): void {
         }
         cameraManager.setMode(mode);
         pushHudTelemetry();
+      },
+      onSelectCameraPreset: (preset) => {
+        flyToCameraPreset(preset);
+      },
+      onToggleAutoOrbit: () => {
+        if (cameraManager.isAutoOrbiting()) {
+          cameraManager.stopAutoOrbit();
+        } else {
+          const lake = terrain.getLakeInfo();
+          cameraManager.startAutoOrbit(
+            lake.center.x,
+            lake.center.y,
+            Math.max(58, lake.radius + 38),
+            30,
+          );
+        }
+        pushHudTelemetry();
+      },
+      onOpenHelp: () => {
+        welcomeCard?.setTouchDevice(touchControls.isVisible());
+        welcomeCard?.show();
       },
       onSelectWeatherMode: (mode) => {
         weatherSystem.setMode(mode);
@@ -1662,6 +1760,10 @@ function bootstrap(): void {
     pushHudTelemetry();
   });
 
+  const unsubscribeAutoOrbit = cameraManager.onAutoOrbitChange(() => {
+    pushHudTelemetry();
+  });
+
   const unsubscribeMute = soundscape.onMuteChange(() => {
     pushHudTelemetry();
   });
@@ -1754,7 +1856,31 @@ function bootstrap(): void {
   };
 
   window.addEventListener('keydown', handleKeyDown);
+
+  welcomeCard = new WelcomeCardController(appRoot, {
+    i18n,
+    isTouchDevice: touchControls.isVisible(),
+    onStart: () => {
+      soundscape.unlock();
+      cameraManager.stopAutoOrbit();
+    },
+  });
+
+  // Gentle intro orbit around the valley lake until user touches controls or clicks Start.
+  cameraManager.startAutoOrbit(
+    world.lakeX,
+    world.lakeZ,
+    Math.max(58, world.lakeRadius + 38),
+    30,
+  );
+  pushHudTelemetry();
+
   gameLoop.start();
+  loadingOverlay.setProgress(i18n.t('loading.ready'), 1);
+  loadingOverlay.hide();
+  if (welcomeCard.shouldShowOnLaunch()) {
+    welcomeCard.show();
+  }
 
   window.addEventListener('beforeunload', () => {
     isUnloading = true;
@@ -1768,8 +1894,12 @@ function bootstrap(): void {
     unsubscribeContextLost();
     unsubscribeContextRestored();
     unsubscribeCameraMode();
+    unsubscribeAutoOrbit();
     tapUnsubscribe();
     gameLoop?.stop();
+    loadingOverlay.dispose();
+    welcomeCard?.dispose();
+    welcomeCard = null;
     infoCard?.dispose();
     infoCard = null;
     hud.dispose();
@@ -1806,7 +1936,7 @@ if (location.hash === '#v6') {
     showModels();
   });
 } else {
-  bootstrap();
+  void bootstrap();
   if (localPreview && !document.querySelector('.study')) {
     const back = document.createElement('button');
     back.id = 'to-models';

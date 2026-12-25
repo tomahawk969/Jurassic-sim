@@ -2,6 +2,7 @@ import {SimulationClock} from '../core/time';
 import { ERA_ORDER, getEraConfig } from '../data/eras/eraRegistry';
 import type {
   CameraMode,
+  CameraPresetId,
   DayPhase,
   DisasterStats,
   EraConfig,
@@ -44,6 +45,7 @@ export interface HudTelemetry {
   timeScale: TimeScale;
   qualityLevel: QualityLevel;
   cameraMode: CameraMode;
+  autoOrbiting: boolean;
   cameraPosition: { x: number; y: number; z: number };
   isTouchDevice: boolean;
   seed: string;
@@ -56,6 +58,9 @@ export interface HudCallbacks {
   onSelectTimeScale: (scale: TimeScale) => void;
   onSelectQuality: (level: QualityLevel) => void;
   onSelectCameraMode: (mode: CameraMode) => void;
+  onSelectCameraPreset: (preset: CameraPresetId) => void;
+  onToggleAutoOrbit: () => void;
+  onOpenHelp: () => void;
   onSelectWeatherMode: (mode: WeatherMode) => void;
   onFollowPrev: () => void;
   onFollowNext: () => void;
@@ -79,6 +84,7 @@ export interface HudCallbacks {
 const QUALITY_LEVELS: readonly QualityLevel[] = ['low', 'medium', 'high'];
 const TIME_SCALES: readonly TimeScale[] = [1, 10, 100];
 const CAMERA_MODES: readonly CameraMode[] = ['drone', 'firstPerson', 'follow'];
+const CAMERA_PRESETS: readonly CameraPresetId[] = ['overview', 'lake', 'volcano', 'herd'];
 const WEATHER_MODES: readonly WeatherMode[] = [
   'auto',
   'clear',
@@ -108,6 +114,10 @@ const SPEAKER_ON_ICON_PATH =
   'M3 7.5h3.2L10.5 4v12l-4.3-3.5H3v-5zm9.8-.8a5 5 0 010 6.6l1.1 1.1a6.5 6.5 0 000-8.8l-1.1 1.1zm2.2-2.2a8 8 0 010 11l1.1 1.1a9.5 9.5 0 000-13.2L15 4.5z';
 const SPEAKER_MUTED_ICON_PATH =
   'M3 7.5h3.2L10.5 4v12l-4.3-3.5H3v-5zm9.5 1.1l1.1-1.1L15.5 9.4l1.9-1.9 1.1 1.1-1.9 1.9 1.9 1.9-1.1 1.1-1.9-1.9-1.9 1.9-1.1-1.1 1.9-1.9-1.9-1.9z';
+const MENU_ICON_PATH =
+  'M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h14v2H3v-2z';
+const COMPASS_ICON_PATH =
+  'M10 2a8 8 0 100 16 8 8 0 000-16zm3.8 4.2l-1.9 5.7-5.7 1.9 1.9-5.7 5.7-1.9zM10 9.1a.9.9 0 100 1.8.9.9 0 000-1.8z';
 
 /**
  * Glassmorphic HUD controller with zero hardcoded UI strings.
@@ -124,6 +134,10 @@ export class HudController {
   private seed: string;
   private debugVisible: boolean;
   private disasterMenuOpen = false;
+  private settingsMenuOpen = false;
+  private tourMenuOpen = false;
+  private ecoGraphEnabled = false;
+  private minimapEnabled = false;
   private uiHidden = false;
   private toastTimerId: number | null = null;
   private eraVeilHideTimerId: number | null = null;
@@ -182,8 +196,36 @@ export class HudController {
   private toastEl!: HTMLDivElement;
 
   private studyBtn!: HTMLButtonElement;
+  private galleryBtn!: HTMLButtonElement;
+  private modelsBtn!: HTMLButtonElement;
+  private v6StudioBtn!: HTMLButtonElement;
+  private helpBtn!: HTMLButtonElement;
+  private ecoGraphToggleBtn!: HTMLButtonElement;
+  private ecoGraphToggleLabelEl!: HTMLSpanElement;
+  private ecoGraphToggleStateEl!: HTMLSpanElement;
+  private minimapToggleBtn!: HTMLButtonElement;
+  private minimapToggleLabelEl!: HTMLSpanElement;
+  private minimapToggleStateEl!: HTMLSpanElement;
   private debugToggleBtn!: HTMLButtonElement;
   private debugToggleLabelEl!: HTMLSpanElement;
+
+  private tourMenuAnchorEl!: HTMLDivElement;
+  private tourToggleBtn!: HTMLButtonElement;
+  private tourToggleLabelEl!: HTMLSpanElement;
+  private tourPopoverEl!: HTMLDivElement;
+  private tourPopoverTitleEl!: HTMLDivElement;
+  private tourPresetButtons = new Map<CameraPresetId, HTMLButtonElement>();
+  private tourOrbitBtn!: HTMLButtonElement;
+  private tourOrbitLabelEl!: HTMLSpanElement;
+  private tourOrbitStateEl!: HTMLSpanElement;
+
+  private settingsMenuAnchorEl!: HTMLDivElement;
+  private settingsToggleBtn!: HTMLButtonElement;
+  private settingsToggleLabelEl!: HTMLSpanElement;
+  private settingsPopoverEl!: HTMLDivElement;
+  private settingsPopoverTitleEl!: HTMLDivElement;
+  private settingsWidgetsTitleEl!: HTMLDivElement;
+  private settingsViewsTitleEl!: HTMLDivElement;
 
   private disasterMenuAnchorEl!: HTMLDivElement;
   private disasterToggleBtn!: HTMLButtonElement;
@@ -343,19 +385,29 @@ export class HudController {
   }
 
   private readonly handleDocumentPointerDown = (event: PointerEvent): void => {
-    if (!this.disasterMenuOpen) {
-      return;
-    }
     const target = event.target as Node | null;
-    if (target && this.disasterMenuAnchorEl.contains(target)) {
-      return;
+    if (
+      this.settingsMenuOpen &&
+      !(target && this.settingsMenuAnchorEl.contains(target))
+    ) {
+      this.setSettingsMenuOpen(false);
     }
-    this.setDisasterMenuOpen(false);
+    if (
+      this.tourMenuOpen &&
+      !(target && this.tourMenuAnchorEl.contains(target))
+    ) {
+      this.setTourMenuOpen(false);
+    }
   };
 
   private readonly handleDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (this.disasterMenuOpen && event.code === 'Escape') {
-      this.setDisasterMenuOpen(false);
+    if (event.code === 'Escape') {
+      if (this.settingsMenuOpen) {
+        this.setSettingsMenuOpen(false);
+      }
+      if (this.tourMenuOpen) {
+        this.setTourMenuOpen(false);
+      }
     }
   };
 
@@ -437,11 +489,11 @@ export class HudController {
     this.ecosystemGraph = new EcosystemGraphController(this.ecoGraphMountEl, {
       i18n: this.i18n,
     });
-    this.ecosystemGraph.setVisible(!this.uiHidden);
+    this.ecosystemGraph.setVisible(!this.uiHidden && this.ecoGraphEnabled);
   }
 
   updateMinimap(frame: MinimapFrame, nowMs: number): void {
-    if (this.uiHidden) {
+    if (this.uiHidden || !this.minimapEnabled) {
       return;
     }
     this.minimap.update(frame, nowMs);
@@ -457,6 +509,26 @@ export class HudController {
     this.debugToggleBtn.setAttribute('aria-pressed', String(visible));
     if (visible && !this.uiHidden) {
       this.renderTelemetryValues();
+    }
+  }
+
+  setSettingsMenuOpen(open: boolean): void {
+    this.settingsMenuOpen = open;
+    this.settingsPopoverEl.hidden = !open;
+    this.settingsToggleBtn.setAttribute('aria-expanded', String(open));
+    this.settingsToggleBtn.setAttribute('aria-pressed', String(open));
+    if (open) {
+      this.setTourMenuOpen(false);
+    }
+  }
+
+  setTourMenuOpen(open: boolean): void {
+    this.tourMenuOpen = open;
+    this.tourPopoverEl.hidden = !open;
+    this.tourToggleBtn.setAttribute('aria-expanded', String(open));
+    this.tourToggleBtn.setAttribute('aria-pressed', String(open));
+    if (open) {
+      this.setSettingsMenuOpen(false);
     }
   }
 
@@ -484,12 +556,14 @@ export class HudController {
     this.uiHidden = hidden;
     if (hidden) {
       this.setDisasterMenuOpen(false);
+      this.setSettingsMenuOpen(false);
+      this.setTourMenuOpen(false);
     }
     this.chromeEl.hidden = hidden;
     this.showUiBtn.hidden = !hidden;
     this.hideUiBtn.setAttribute('aria-pressed', String(hidden));
-    this.ecosystemGraph.setVisible(!hidden);
-    this.minimap.setVisible(!hidden);
+    this.ecosystemGraph.setVisible(!hidden && this.ecoGraphEnabled);
+    this.minimap.setVisible(!hidden && this.minimapEnabled);
     if (!hidden) {
       this.renderTelemetryValues();
     }
@@ -915,24 +989,241 @@ export class HudController {
 
     this.studyBtn = document.createElement('button');
     this.studyBtn.type = 'button';
-    this.studyBtn.className = 'hud-btn';
-    this.studyBtn.onclick = () => window.open('#ecology', '_blank', 'noopener');
-    actionCluster.append(
-      this.studyBtn,
-      this.disasterMenuAnchorEl,
-      this.muteBtn,
+    this.studyBtn.className = 'hud-btn settings-item-btn';
+    this.studyBtn.onclick = () => {
+      this.setSettingsMenuOpen(false);
+      window.open('#ecology', '_blank', 'noopener');
+    };
+
+    this.galleryBtn = document.createElement('button');
+    this.galleryBtn.type = 'button';
+    this.galleryBtn.className = 'hud-btn settings-item-btn';
+    this.galleryBtn.onclick = () => {
+      this.setSettingsMenuOpen(false);
+      window.open('#gallery', '_blank', 'noopener');
+    };
+
+    this.modelsBtn = document.createElement('button');
+    this.modelsBtn.type = 'button';
+    this.modelsBtn.className = 'hud-btn settings-item-btn';
+    this.modelsBtn.onclick = () => {
+      this.setSettingsMenuOpen(false);
+      window.open('#models', '_blank', 'noopener');
+    };
+
+    this.v6StudioBtn = document.createElement('button');
+    this.v6StudioBtn.type = 'button';
+    this.v6StudioBtn.className = 'hud-btn settings-item-btn';
+    this.v6StudioBtn.onclick = () => {
+      this.setSettingsMenuOpen(false);
+      window.open('#v6', '_blank', 'noopener');
+    };
+
+    this.helpBtn = document.createElement('button');
+    this.helpBtn.type = 'button';
+    this.helpBtn.className = 'hud-btn settings-item-btn';
+    this.helpBtn.addEventListener('click', () => {
+      this.setSettingsMenuOpen(false);
+      this.callbacks.onOpenHelp();
+    });
+
+    // Tour / Cinematic camera presets popover
+    this.tourMenuAnchorEl = document.createElement('div');
+    this.tourMenuAnchorEl.className = 'disaster-menu-anchor';
+
+    this.tourToggleBtn = document.createElement('button');
+    this.tourToggleBtn.type = 'button';
+    this.tourToggleBtn.className = 'hud-btn';
+    this.tourToggleBtn.dataset.action = 'toggle-tour';
+    this.tourToggleBtn.setAttribute('aria-haspopup', 'true');
+    this.tourToggleBtn.setAttribute('aria-expanded', 'false');
+    this.tourToggleBtn.setAttribute('aria-pressed', 'false');
+    const tourIcon = createSvgIcon(COMPASS_ICON_PATH);
+    this.tourToggleLabelEl = document.createElement('span');
+    this.tourToggleBtn.append(tourIcon, this.tourToggleLabelEl);
+    this.tourToggleBtn.addEventListener('click', () => {
+      this.setTourMenuOpen(!this.tourMenuOpen);
+    });
+
+    this.tourPopoverEl = document.createElement('div');
+    this.tourPopoverEl.className = 'tour-popover glass-panel';
+    this.tourPopoverEl.setAttribute('role', 'region');
+    this.tourPopoverEl.hidden = true;
+
+    this.tourPopoverTitleEl = document.createElement('div');
+    this.tourPopoverTitleEl.className = 'settings-section-title';
+
+    const tourPresetGroup = document.createElement('div');
+    tourPresetGroup.className = 'disaster-trigger-group';
+    for (const preset of CAMERA_PRESETS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hud-btn disaster-action-btn';
+      btn.dataset.cameraPreset = preset;
+      btn.addEventListener('click', () => {
+        this.callbacks.onSelectCameraPreset(preset);
+        this.setTourMenuOpen(false);
+      });
+      this.tourPresetButtons.set(preset, btn);
+      tourPresetGroup.appendChild(btn);
+    }
+
+    const tourDivider = document.createElement('div');
+    tourDivider.className = 'disaster-divider';
+
+    this.tourOrbitBtn = document.createElement('button');
+    this.tourOrbitBtn.type = 'button';
+    this.tourOrbitBtn.className = 'hud-btn disaster-toggle-item';
+    this.tourOrbitBtn.dataset.action = 'toggle-auto-orbit';
+    this.tourOrbitBtn.setAttribute('aria-pressed', String(this.lastTelemetry.autoOrbiting));
+    this.tourOrbitLabelEl = document.createElement('span');
+    this.tourOrbitStateEl = document.createElement('span');
+    this.tourOrbitStateEl.className = 'disaster-toggle-state';
+    this.tourOrbitBtn.append(this.tourOrbitLabelEl, this.tourOrbitStateEl);
+    this.tourOrbitBtn.addEventListener('click', () => {
+      this.callbacks.onToggleAutoOrbit();
+    });
+
+    this.tourPopoverEl.append(
+      this.tourPopoverTitleEl,
+      tourPresetGroup,
+      tourDivider,
+      this.tourOrbitBtn,
+    );
+    this.tourMenuAnchorEl.append(this.tourToggleBtn, this.tourPopoverEl);
+
+    // Collapsible Settings / Menu popover keeping launch HUD clean
+    this.settingsMenuAnchorEl = document.createElement('div');
+    this.settingsMenuAnchorEl.className = 'disaster-menu-anchor';
+
+    this.settingsToggleBtn = document.createElement('button');
+    this.settingsToggleBtn.type = 'button';
+    this.settingsToggleBtn.className = 'hud-btn settings-toggle-btn';
+    this.settingsToggleBtn.dataset.action = 'toggle-settings';
+    this.settingsToggleBtn.setAttribute('aria-haspopup', 'true');
+    this.settingsToggleBtn.setAttribute('aria-expanded', 'false');
+    this.settingsToggleBtn.setAttribute('aria-pressed', 'false');
+    const menuIcon = createSvgIcon(MENU_ICON_PATH);
+    this.settingsToggleLabelEl = document.createElement('span');
+    this.settingsToggleBtn.append(menuIcon, this.settingsToggleLabelEl);
+    this.settingsToggleBtn.addEventListener('click', () => {
+      this.setSettingsMenuOpen(!this.settingsMenuOpen);
+    });
+
+    this.settingsPopoverEl = document.createElement('div');
+    this.settingsPopoverEl.className = 'settings-popover glass-panel';
+    this.settingsPopoverEl.setAttribute('role', 'region');
+    this.settingsPopoverEl.hidden = true;
+
+    this.settingsPopoverTitleEl = document.createElement('div');
+    this.settingsPopoverTitleEl.className = 'settings-popover-title';
+
+    const worldSection = document.createElement('div');
+    worldSection.className = 'settings-section';
+    worldSection.append(qualityCluster, weatherCluster, this.seedFormEl);
+
+    const divider1 = document.createElement('div');
+    divider1.className = 'disaster-divider';
+
+    this.disasterToggleBtn.classList.add('settings-item-btn');
+    this.disasterMenuAnchorEl.classList.add('settings-disaster-inline');
+
+    const widgetsSection = document.createElement('div');
+    widgetsSection.className = 'settings-section';
+    this.settingsWidgetsTitleEl = document.createElement('div');
+    this.settingsWidgetsTitleEl.className = 'settings-section-title';
+
+    this.ecoGraphToggleBtn = document.createElement('button');
+    this.ecoGraphToggleBtn.type = 'button';
+    this.ecoGraphToggleBtn.className = 'hud-btn disaster-toggle-item';
+    this.ecoGraphToggleBtn.setAttribute('aria-pressed', String(this.ecoGraphEnabled));
+    this.ecoGraphToggleLabelEl = document.createElement('span');
+    this.ecoGraphToggleStateEl = document.createElement('span');
+    this.ecoGraphToggleStateEl.className = 'disaster-toggle-state';
+    this.ecoGraphToggleBtn.append(this.ecoGraphToggleLabelEl, this.ecoGraphToggleStateEl);
+    this.ecoGraphToggleBtn.addEventListener('click', () => {
+      this.ecoGraphEnabled = !this.ecoGraphEnabled;
+      this.ecosystemGraph.setVisible(!this.uiHidden && this.ecoGraphEnabled);
+      this.renderTelemetryValues();
+    });
+
+    this.minimapToggleBtn = document.createElement('button');
+    this.minimapToggleBtn.type = 'button';
+    this.minimapToggleBtn.className = 'hud-btn disaster-toggle-item';
+    this.minimapToggleBtn.setAttribute('aria-pressed', String(this.minimapEnabled));
+    this.minimapToggleLabelEl = document.createElement('span');
+    this.minimapToggleStateEl = document.createElement('span');
+    this.minimapToggleStateEl.className = 'disaster-toggle-state';
+    this.minimapToggleBtn.append(this.minimapToggleLabelEl, this.minimapToggleStateEl);
+    this.minimapToggleBtn.addEventListener('click', () => {
+      this.minimapEnabled = !this.minimapEnabled;
+      this.minimap.setVisible(!this.uiHidden && this.minimapEnabled);
+      this.renderTelemetryValues();
+    });
+
+    widgetsSection.append(
+      this.settingsWidgetsTitleEl,
+      this.ecoGraphToggleBtn,
+      this.minimapToggleBtn,
+    );
+
+    const divider2 = document.createElement('div');
+    divider2.className = 'disaster-divider';
+
+    const toolsGrid = document.createElement('div');
+    toolsGrid.className = 'settings-tools-grid';
+    this.shareBtn.addEventListener('click', () => this.setSettingsMenuOpen(false));
+    this.screenshotBtn.addEventListener('click', () => this.setSettingsMenuOpen(false));
+    this.hideUiBtn.addEventListener('click', () => this.setSettingsMenuOpen(false));
+    toolsGrid.append(
       this.shareBtn,
       this.screenshotBtn,
       this.hideUiBtn,
       this.debugToggleBtn,
     );
 
+    const divider3 = document.createElement('div');
+    divider3.className = 'disaster-divider';
+
+    const viewsSection = document.createElement('div');
+    viewsSection.className = 'settings-section';
+    this.settingsViewsTitleEl = document.createElement('div');
+    this.settingsViewsTitleEl.className = 'settings-section-title';
+    const viewsGrid = document.createElement('div');
+    viewsGrid.className = 'settings-tools-grid';
+    viewsGrid.append(
+      this.studyBtn,
+      this.galleryBtn,
+      this.modelsBtn,
+      this.v6StudioBtn,
+    );
+    viewsSection.append(this.settingsViewsTitleEl, viewsGrid, this.helpBtn);
+
+    this.settingsPopoverEl.append(
+      this.settingsPopoverTitleEl,
+      worldSection,
+      divider1,
+      this.disasterMenuAnchorEl,
+      divider2,
+      widgetsSection,
+      toolsGrid,
+      divider3,
+      viewsSection,
+    );
+    this.settingsMenuAnchorEl.append(
+      this.settingsToggleBtn,
+      this.settingsPopoverEl,
+    );
+
+    actionCluster.append(
+      this.tourMenuAnchorEl,
+      this.muteBtn,
+      this.settingsMenuAnchorEl,
+    );
+
     controlsGroup.append(
       cameraCluster,
-      this.seedFormEl,
       langCluster,
-      qualityCluster,
-      weatherCluster,
       actionCluster,
     );
     header.append(brandGroup, controlsGroup);
@@ -1199,6 +1490,8 @@ export class HudController {
     this.minimap = new MinimapController(this.leftStackEl, {
       i18n: this.i18n,
     });
+    this.ecosystemGraph.setVisible(false);
+    this.minimap.setVisible(false);
 
     this.debugPanelEl.append(this.debugHeaderEl, debugGrid);
     middle.append(this.leftStackEl, this.debugPanelEl);
@@ -1431,7 +1724,32 @@ export class HudController {
     const t = (key: string, params?: Record<string, string | number>) =>
       this.i18n.t(key, params);
 
-    this.studyBtn.textContent = t('study.title');
+    this.studyBtn.textContent = t('settings.ecologyView');
+    this.galleryBtn.textContent = t('settings.galleryView');
+    this.modelsBtn.textContent = t('settings.modelsView');
+    this.v6StudioBtn.textContent = t('settings.v6StudioView');
+    this.helpBtn.textContent = t('settings.help');
+
+    this.settingsToggleLabelEl.textContent = t('settings.toggle');
+    this.settingsToggleBtn.title = t('settings.title');
+    this.settingsToggleBtn.setAttribute('aria-label', t('settings.title'));
+    this.settingsPopoverTitleEl.textContent = t('settings.title');
+    this.settingsPopoverEl.setAttribute('aria-label', t('settings.title'));
+    this.settingsWidgetsTitleEl.textContent = t('settings.widgets');
+    this.settingsViewsTitleEl.textContent = t('settings.views');
+    this.ecoGraphToggleLabelEl.textContent = t('ecoGraph.title');
+    this.minimapToggleLabelEl.textContent = t('minimap.title');
+
+    this.tourToggleLabelEl.textContent = t('tour.toggle');
+    this.tourToggleBtn.title = t('tour.title');
+    this.tourToggleBtn.setAttribute('aria-label', t('tour.title'));
+    this.tourPopoverTitleEl.textContent = t('tour.title');
+    this.tourPopoverEl.setAttribute('aria-label', t('tour.title'));
+    for (const [preset, btn] of this.tourPresetButtons) {
+      btn.textContent = t(`tour.${preset}`);
+    }
+    this.tourOrbitLabelEl.textContent = t('tour.autoOrbit');
+
     this.titleEl.textContent = t('app.title');
     this.subtitleEl.textContent = t('app.subtitle');
 
@@ -1487,6 +1805,7 @@ export class HudController {
     }
 
     this.updateMuteButton();
+    this.updateToggleStates();
 
     this.shareLabelEl.textContent = t('share.button');
     this.shareBtn.title = t('share.tooltip');
@@ -1594,6 +1913,22 @@ export class HudController {
     );
   }
 
+  private updateToggleStates(): void {
+    const telemetry = this.lastTelemetry;
+    this.ecoGraphToggleBtn.setAttribute('aria-pressed', String(this.ecoGraphEnabled));
+    this.ecoGraphToggleStateEl.textContent = this.i18n.t(
+      this.ecoGraphEnabled ? 'disaster.on' : 'disaster.off',
+    );
+    this.minimapToggleBtn.setAttribute('aria-pressed', String(this.minimapEnabled));
+    this.minimapToggleStateEl.textContent = this.i18n.t(
+      this.minimapEnabled ? 'disaster.on' : 'disaster.off',
+    );
+    this.tourOrbitBtn.setAttribute('aria-pressed', String(telemetry.autoOrbiting));
+    this.tourOrbitStateEl.textContent = this.i18n.t(
+      telemetry.autoOrbiting ? 'disaster.on' : 'disaster.off',
+    );
+  }
+
   private renderTelemetryValues(): void {
     if (this.uiHidden) {
       return;
@@ -1634,6 +1969,7 @@ export class HudController {
     }
 
     this.updateMuteButton();
+    this.updateToggleStates();
 
     const seasonText = this.i18n.t('season.yearFormat', {
       year: telemetry.season.yearNumber,

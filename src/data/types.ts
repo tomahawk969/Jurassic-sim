@@ -103,6 +103,11 @@ export interface RenderStats {
 export type CameraMode = 'drone' | 'firstPerson' | 'follow';
 
 /**
+ * Curated cinematic camera vantage point identifiers.
+ */
+export type CameraPresetId = 'overview' | 'lake' | 'volcano' | 'herd';
+
+/**
  * Coarse terrain biome zone classification for a world coordinate.
  */
 export type TerrainBiomeZone =
