@@ -7,6 +7,13 @@ import { Motion } from '../src/v6/motion';
 import { poseSpecies } from '../src/v6/locomotion';
 
 describe('Continuous turns', () => {
+  it('ignores a first frame timestamp that predates model initialization', () => {
+    const animal = createEmptyRecord(0);
+    steer(animal, Math.PI, 1.75, -2);
+    expect(animal.heading).toBe(0);
+    expect(animal.turnRate).toBe(0);
+    expect(Math.abs(wrapAngle(1e20))).toBeLessThanOrEqual(Math.PI);
+  });
   it('anticipates, eases out, and agrees across time steps', () => {
     const angles = [4, 30, 60, 120].map((fps) => {
       const a = createEmptyRecord(0);

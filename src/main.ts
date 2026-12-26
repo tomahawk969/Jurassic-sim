@@ -1120,6 +1120,7 @@ async function bootstrap(): Promise<void> {
       lastAtmosphere,
       weatherState,
       seasonState.waterLevelOffset,
+      faunaSimulation.getPool(),
     );
     skyEnvironment.forceRefresh();
     skyEnvironment.update(
@@ -1183,6 +1184,7 @@ async function bootstrap(): Promise<void> {
       lastAtmosphere,
       weatherState,
       camera.position.y - terrain.sampleSurface(camera.position.x, camera.position.z).h,
+      terrain.forestLight.film.value,
     );
     faunaRenderer.update(simTime, 0, camera, null);
     hud.resetEcosystemGraph();
@@ -1675,6 +1677,7 @@ async function bootstrap(): Promise<void> {
         lastAtmosphere,
         weatherState,
         seasonState.waterLevelOffset,
+        faunaSimulation.getPool(),
       );
       skyEnvironment.update(
         lastAtmosphere,
@@ -1716,7 +1719,7 @@ async function bootstrap(): Promise<void> {
       traces.update(simTime,terrain,faunaSimulation,camera.position);
       forestFloor.update(simTime,camera,plants,floraEnv,lastAtmosphere,sky.sunDirection);
       canopy.update(simTime,camera.position,qualityManager.getLevel(),plants,sky.sunDirection,
-        lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h);
+        lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h,terrain.forestLight.film.value);
       const activeSelectedId =
         cameraManager.getMode() === 'follow' &&
         selectedAnimalId !== null &&

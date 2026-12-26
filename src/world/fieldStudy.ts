@@ -1,3 +1,5 @@
+import { rainFilm } from './forestLight';
+import { mistStrength } from './understory';
 import { Population } from './population';
 import { QUALITY_PRESETS } from '../core/quality';
 import { SimulationClock } from '../core/time';
@@ -19,6 +21,10 @@ export class FieldStudy {
   readonly fauna: FaunaSimulation;
   private readonly season: SeasonSystem;
   private readonly weather: WeatherSystem;
+  film = 0;
+  mist = 0;
+  wind = 0;
+  private readonly humidity: number;
   time = 0;
   offset: number;
   climate: Climate = 'auto';
@@ -28,6 +34,7 @@ export class FieldStudy {
     seed = 'jurassic-valley-001',
   ) {
     const era = getEraConfig(eraId);
+    this.humidity = era.atmosphere.humidity;
     const quality = QUALITY_PRESETS.medium;
     this.terrain = new TerrainSystem(seed, quality, era);
     this.flora = new FloraSimulation(this.terrain, era, seed, quality);
@@ -67,6 +74,15 @@ export class FieldStudy {
     const p = this.days % 1;
     const sunlightLevel =
       Math.max(0.06, Math.sin((p - 0.25) * 2 * Math.PI)) * (1 - 0.4 * weather.rainIntensity);
+    this.film = rainFilm(this.film, weather.rainIntensity, sunlightLevel, dt);
+    this.mist = mistStrength(
+      this.humidity,
+      sunlightLevel,
+      this.film,
+      weather.rainIntensity,
+      weather.windStrength,
+    );
+    this.wind = weather.windDirectionX * weather.windStrength;
     const common = { waterLevel, sunlightLevel, rainIntensity: weather.rainIntensity };
     this.flora.step(dt, {
       ...common,

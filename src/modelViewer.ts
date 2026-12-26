@@ -1,3 +1,5 @@
+import { detailed } from './ui/specimen';
+import { activity, poseSpecies } from './v6/locomotion';
 import { steer, cornerSpeed, wrapAngle } from './fauna/steering';
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -26,12 +28,15 @@ export function showModels() {
       <option value="watch">มองรอบตัว</option><option value="feed">กินอาหาร</option>
       <option value="drink">ดื่มน้ำ</option><option value="sleep">นอน</option>
     </select>
+    <button id="map">แผนที่</button>
     <button id="face" aria-pressed="false">ใบหน้า</button>
     <button id="play">หยุด</button><button id="reset">คืนมุมกล้อง</button></nav></section>`;
   const el = (id: string) => document.getElementById(id)!;
   const picker = el('species') as HTMLSelectElement;
   const action = el('action') as HTMLSelectElement;
-  const list = [...getAllFaunaSpecies()];
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
+  const list = getAllFaunaSpecies().filter((spec) => gl || spec.isDinosaur);
   const featured = ['allosaurus', 'stegosaurus', 'brachiosaurus'];
   list.sort(
     (a, b) =>
@@ -40,21 +45,26 @@ export function showModels() {
   );
   const title = (name: string) => name[0].toUpperCase() + name.slice(1);
   list.forEach((sp) => picker.add(new Option(title(sp.id), sp.id)));
-  const canvas = document.createElement('canvas');
-  if (!canvas.getContext('webgl2', { antialias: true, alpha: true })) {
-    app.textContent =
-      'อุปกรณ์นี้เปิด WebGL 2 ไม่ได้ ลองเปิดไฟล์ใน Chrome หรือ Safari ที่เปิดใช้กราฟิก 3D';
-    return;
+  const renderer = gl
+    ? new T.WebGLRenderer({ canvas, context: gl, alpha: true, antialias: true })
+    : undefined;
+  let software: ReturnType<typeof detailed> | undefined;
+  let initialDistance = 1;
+  if (renderer) {
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFShadowMap;
   }
-  const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = T.PCFShadowMap;
   app.prepend(canvas);
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(32, 1, 0.01, 400);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
-  controls.maxPolarAngle = Math.PI * 0.51;
+  if (!renderer) {
+    controls.enablePan = false;
+    controls.minPolarAngle = Math.PI * 0.465;
+    controls.maxPolarAngle = controls.minPolarAngle;
+  }
+  if (renderer) controls.maxPolarAngle = Math.PI * 0.51;
   const key = new T.DirectionalLight(0xffe3b9, 2.93);
   key.position.set(-9, 15, 6);
   key.castShadow = true;
@@ -128,6 +138,7 @@ export function showModels() {
     camera.position
       .copy(controls.target)
       .add(new T.Vector3(-1, flying ? 0.45 : 0.12, 0.23).normalize().multiplyScalar(d));
+    initialDistance = d;
     controls.minDistance = len * 0.07;
     controls.maxDistance = d * 2.4;
     controls.update();
@@ -136,8 +147,16 @@ export function showModels() {
   function resize() {
     const w = app.clientWidth,
       h = app.clientHeight;
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2.25));
-    renderer.setSize(w, h);
+    if (renderer) {
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2.25));
+      renderer.setSize(w, h);
+    } else {
+      const scale = Math.min(1.5, 1040 / Math.max(w, h));
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+    }
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     frame();
@@ -145,7 +164,11 @@ export function showModels() {
   function choose() {
     species = list[picker.selectedIndex];
     const era = species.eras[0];
-    if (period !== era) {
+    if (!renderer) {
+      software?.mesh.geometry.dispose();
+      software?.mesh.rig.dispose();
+      software = detailed(species, canvas);
+    } else if (period !== era) {
       if (layer) {
         scene.remove(layer.group);
         layer.dispose();
@@ -223,6 +246,10 @@ export function showModels() {
     paused = !paused;
     el('play').textContent = paused ? 'เล่นต่อ' : 'หยุด';
   };
+  el('map').onclick = () => {
+    location.hash = 'ecology';
+  };
+  if (location.hash.includes('?turn')) action.value = 'bend';
   el('forest').onclick = () => {
     location.hash = 'forest';
     location.reload();
@@ -232,7 +259,7 @@ export function showModels() {
   resize();
   let last = performance.now();
   function draw(now: number) {
-    const dt = paused ? 0 : Math.min(0.08, (now - last) * 0.001);
+    const dt = paused ? 0 : Math.max(0, Math.min(0.08, (now - last) * 0.001));
     last = now;
     time += dt;
     const biped = species.locomotion === 'biped';
@@ -252,9 +279,35 @@ export function showModels() {
     record.stridePhase = (record.stridePhase + (dt * speed) / stride) % 1;
     record.animPhase += dt * (species.locomotion === 'flying' ? 4.2 : 2);
     controls.update();
-    layer.update(time, dt, camera, null);
-    if (close) trackHead();
-    renderer.render(scene, camera);
+    if (software) {
+      const { mesh, motion, length, height, center } = software;
+      motion.step(dt, activity(record));
+      motion.stride = record.stridePhase;
+      poseSpecies(species, mesh, motion, record);
+      const angle = controls.getAzimuthalAngle() + Math.PI / 2 - record.heading;
+      const zoom = controls.getDistance() / initialDistance;
+      const span = Math.max(length * 1.24, height * camera.aspect * 1.95);
+      aim.set(center, height * 0.54, 0);
+      let extent = span;
+      if (close) {
+        const skull = profiles[species.id]?.head;
+        const l = skull?.[2] ?? 1.08;
+        aim.set(l * 0.39, l * (-0.05 + 0.45 * Math.sin(((skull?.[5] ?? 0) * Math.PI) / 180)), 0);
+        mesh.nodes.head.localToWorld(aim);
+        extent = l * Math.max(2.1, 1.75 * camera.aspect);
+      }
+      software.draw({
+        yaw: angle,
+        center: aim.toArray(),
+        span: extent * zoom,
+        motion,
+        rough: false,
+      });
+    } else if (renderer) {
+      layer.update(time, dt, camera, null);
+      if (close) trackHead();
+      renderer.render(scene, camera);
+    }
     requestAnimationFrame(draw);
   }
   requestAnimationFrame(draw);

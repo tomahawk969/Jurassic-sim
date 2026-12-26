@@ -3,14 +3,16 @@ import type { FaunaRecord } from '../data/types';
 type Steering = Pick<FaunaRecord, 'heading' | 'turnRate' | 'lookTurn' | 'tailTurn'>;
 const limit = (v: number, bound: number) => Math.max(-bound, Math.min(bound, v));
 export function wrapAngle(angle: number) {
-  while (angle > Math.PI) angle -= Math.PI * 2;
-  while (angle < -Math.PI) angle += Math.PI * 2;
+  angle %= Math.PI * 2;
+  if (angle > Math.PI) angle -= Math.PI * 2;
+  if (angle < -Math.PI) angle += Math.PI * 2;
   return angle;
 }
 
 // Keep the selected side of a U-turn when a moving target crosses the rear axis.
 // Integrate small angular steps even during accelerated simulation.
 export function steer(a: Steering, target: number, maxRate: number, dt: number) {
+  if (dt <= 0) return;
   const steps = Math.max(1, Math.ceil(dt * 60));
   const h = dt / steps;
   for (let i = 0; i < steps; i++) {

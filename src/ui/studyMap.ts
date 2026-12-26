@@ -102,6 +102,25 @@ export class StudyMap {
     const { ctx: c, study } = this;
     this.landscape();
     c.drawImage(this.terrain, 0, 0);
+    // Sample terrain height at each impact, so rings never appear on dry land.
+    if (study.rainIntensity > 0.05) {
+      const level = study.terrain.getEffectiveWaterLevel();
+      c.save();
+      c.lineWidth = 1.25;
+      for (let i = 0; i < 1800 * study.rainIntensity; i++) {
+        const phase = study.time * 0.7 + i * 0.071;
+        const seed = Math.imul(i + Math.floor(phase) * 317, 1597334677) >>> 0;
+        const x = seed % size,
+          z = Math.floor(seed / 65536) % size;
+        if (this.elevation[z * size + x] > level - 0.06) continue;
+        const age = phase % 1;
+        c.strokeStyle = 'rgba(207,242,255,' + (1 - age) * 0.68 + ')';
+        c.beginPath();
+        c.arc(x, z, 1 + 5 * age, 0, Math.PI * 2);
+        c.stroke();
+      }
+      c.restore();
+    }
     const sample = study.time - this.lastTime >= 0.5;
     if (sample) {
       this.lastTime = study.time;

@@ -155,7 +155,43 @@ export class Habitat {
       c.arc(this.w * 0.26, 70, 18, 0, 2 * Math.PI);
       c.fill();
     }
-    c.fillStyle = 'rgba(255,244,204,.47)';
+    // Reflections and rain rings stay on the open strip of water between banks.
+    const bank = this.h * 0.72 - study.offset * 14;
+    const w = this.w;
+    c.save();
+    c.beginPath();
+    c.rect(w * 0.14, bank - 22, w * 0.72, Math.min(30, this.h * 0.75 - bank + 22));
+    c.clip();
+    for (let i = 0; i < 100; i++) {
+      const wave = (Math.sin(i * 17 + time * 2.2) + 1) * 0.5;
+      const x = (w + i * 149 + time * (7 + study.wind * 5)) % w;
+      c.fillStyle =
+        'rgba(255,244,205,' + 0.32 * wave * (1 - night) * (1 - study.rainIntensity) + ')';
+      c.fillRect(x, bank - 21 + ((i * 7.2) % 29), 6 + 24 * wave, 1.4);
+    }
+    c.lineWidth = 1.3;
+    for (let i = 0; i < 80 * study.rainIntensity; i++) {
+      const age = (time * 1.75 + i * 0.713) % 1;
+      c.strokeStyle = 'rgba(212,242,248,' + 0.72 * (1 - age) + ')';
+      c.beginPath();
+      c.ellipse((i * 149) % w, bank - 19 + ((i * 31) % 24), 15 * age, 3 * age, 0, 0, 2 * Math.PI);
+      c.stroke();
+    }
+    c.restore();
+    for (let i = 0; i < 9 && study.mist > 0.01; i++) {
+      const x = ((i * 277 + time * (4 + study.wind * 8) + w * 10) % (w + 300)) - 150;
+      const y = bank - 46 + Math.cos(i * 71 + time * 0.5) * 21;
+      c.save();
+      c.translate(x, y);
+      c.scale(1, 0.23);
+      const haze = c.createRadialGradient(0, 0, 0, 0, 0, 180);
+      haze.addColorStop(0, 'rgba(224,235,227,' + study.mist * (0.83 - 0.4 * night) + ')');
+      haze.addColorStop(1, 'rgba(224,235,227,0)');
+      c.fillStyle = haze;
+      c.fillRect(-180, -180, 360, 360);
+      c.restore();
+    }
+    c.fillStyle = 'rgba(255,244,204,' + 0.47 * (1 - study.rainIntensity) + ')';
     for (let i = 0; i < 30; i++) {
       c.beginPath();
       c.arc(
@@ -170,7 +206,8 @@ export class Habitat {
   }
 
   foreground(c: CanvasRenderingContext2D, study: FieldStudy, t: number) {
-    c.drawImage(this.fronds, 0, 0);
+    const dx = study.wind * (4 + Math.sin(t * 2.3) * 3);
+    c.drawImage(this.fronds, dx - 8, study.film * 4, this.w + 16, this.h);
     const rain = study.rainIntensity;
     if (rain < 0.02) return;
     c.strokeStyle = 'rgba(225,245,255,.52)';
@@ -178,9 +215,9 @@ export class Habitat {
     c.beginPath();
     for (let i = 0; i < 230 * rain; i++) {
       const y = (i * 131 + t * (540 + 19 * (i % 7))) % this.h,
-        x = (i * 73 - y * 0.15 + this.w) % this.w;
+        x = (i * 73 + y * study.wind * 0.32 + this.w) % this.w;
       c.moveTo(x, y);
-      c.lineTo(x - 2, y + 12);
+      c.lineTo(x + 3.84 * study.wind, y + 12);
     }
     c.stroke();
   }

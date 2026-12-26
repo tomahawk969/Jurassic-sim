@@ -2,6 +2,26 @@
 
 A 3D web-based Mesozoic forest environment simulation focused on beauty, realism, performance, and exploration across desktop and mobile browsers, backed by deterministic ecological simulation, procedural Web Audio soundscapes, interactive species Info Cards, and full English / Thai / Lao localization.
 
+## V9 Forest weather and water
+
+Low mist drifts below the canopy near dawn and after rainfall. Wet foliage bends under the weight of water and flutters less in gusts. Drinking and wading disturb the water normals, so nearby wavefronts move reflected light. The shader tracks up to six active wavefronts. Low, medium and high quality limit the number of mist patches to 12, 32 and 54.
+
+Open `#ecology` for the live field map or `#gallery` for stills, including a V9 dawn capture. The map runs a separate simulation and uses a software portrait renderer. The map and portrait work without WebGL 2.
+
+## V8 Nests and families
+
+In the field map choose **Find nest** to fast-forward up to 1,200 simulation seconds and pause at a nest. Select **Play** to resume. Tap an egg to follow a parent. A nest represents one viable egg. Incubation is scaled to each species' compressed life cycle. Attendance speeds development, rain slows it, and ten continuous seconds of flooding destroy the egg. Births are counted at hatching. Ground parents alternate nest duty when their immediate needs and safety permit. The timing and social behaviour are illustrative simulation assumptions.
+
+## V7 Steering
+
+Open `#models?turn` for the turning demonstration. Select **เดินเลี้ยวซ้าย–ขวา** for linked turns or **กลับตัว** for reversals. The head leads, the outer foot covers more distance and the tail follows the arc. Straight walking and running use the existing stride curves. All 13 dinosaur rigs support the software fallback. The full forest needs WebGL 2.
+
+## Publishing and offline preview
+
+The Vite build uses relative paths for project sites. In GitHub **Settings → Pages**, select **GitHub Actions** under **Source**. Push to `main` or run **Deploy GitHub Pages** manually. While Pages is disabled the workflow reports a warning, skips deployment and still uploads the **Jurassic-Sim-offline** artifact. A successful build alone does not mean the site is live.
+
+To generate a local copy after `npm ci`, run `node tools/offline.mjs`. The resulting `Jurassic-Sim.html` contains the bundled application, model data and gallery. Open the file in a browser. Run `npm run verify` for the regression suite and `npm run check:ecology` for extended population checks.
+
 ## V6.2 Dinosaur models
 
 Open `/#models` to select a species. For any of the 13 dinosaurs, choose a pose and press **ใบหน้า** to follow the head. **เต็มตัว** returns to the whole animal. Pause, orbit and zoom work in either view. **คืนมุมกล้อง** restores the default camera.

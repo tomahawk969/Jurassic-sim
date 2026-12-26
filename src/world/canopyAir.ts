@@ -1,3 +1,4 @@
+import { Understory, mistStrength } from './understory';
 import * as THREE from 'three';
 import { SeededRandom } from '../core/seededRandom';
 import type { PlantRecord, QualityLevel, WeatherState } from '../data/types';
@@ -24,6 +25,7 @@ export class CanopyAir {
   private readonly facing = new THREE.Vector3();
   private readonly flow = new THREE.Vector2();
   private previous = 0;
+  private readonly mist = new Understory();
 
   constructor(
     seed: string,
@@ -33,7 +35,10 @@ export class CanopyAir {
     this.light.onBeforeCompile = (shader) => {
       shader.vertexShader =
         'varying vec2 vBeam;\n' +
-        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvBeam=uv;');
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvBeam=uv;',
+        );
       shader.fragmentShader =
         'varying vec2 vBeam;\n' +
         shader.fragmentShader.replace(
@@ -94,7 +99,7 @@ export class CanopyAir {
     this.motes.name = 'Windborne spores';
     this.motes.frustumCulled = false;
     this.motes.renderOrder = 4;
-    this.group.add(this.beams, this.motes);
+    this.group.add(this.beams, this.motes, this.mist.mesh);
   }
 
   update(
@@ -106,11 +111,28 @@ export class CanopyAir {
     sky: SkyAtmosphereOutput,
     weather: WeatherState,
     heightAbove: number,
+    film = 0,
   ) {
     const dt = Math.max(0, time - this.previous);
     this.previous = time;
     this.flow.x += weather.windDirectionX * weather.windStrength * dt * 0.67;
     this.flow.y += weather.windDirectionZ * weather.windStrength * dt * 0.67;
+    const density = mistStrength(
+      this.humidity,
+      sky.sunlightLevel,
+      film,
+      weather.rainIntensity,
+      weather.windStrength,
+    );
+    this.mist.update(
+      time,
+      camera,
+      level,
+      plants,
+      density * (1 - THREE.MathUtils.smoothstep(heightAbove, 10, 32)),
+      sky.fogColor,
+      this.flow,
+    );
     const visibility =
       (1 - THREE.MathUtils.smoothstep(heightAbove, 10, 25)) * (1 - weather.rainIntensity);
     const strength = sky.sunIntensity * 0.48 * visibility;
@@ -157,6 +179,7 @@ export class CanopyAir {
     this.beams.instanceMatrix.needsUpdate = true;
   }
   dispose() {
+    this.mist.dispose();
     this.group.removeFromParent();
     this.beams.dispose();
     this.beams.geometry.dispose();

@@ -1,3 +1,5 @@
+import { Wakes } from './wakes';
+import type { FaunaRecord } from '../data/types';
 import * as THREE from 'three';
 import type {
   EraConfig,
@@ -23,6 +25,8 @@ const SUBDIVISIONS_BY_QUALITY: Record<QualityLevel, number> = {
 export class WaterSystem {
   readonly mesh: THREE.Mesh;
 
+  private readonly wakes=new Wakes();
+  private readonly ground=(x:number,z:number)=>this.terrain.getHeightAt(x,z);
   private readonly terrain: TerrainSystem;
   private readonly material: THREE.ShaderMaterial;
   private readonly tempSunDir = new THREE.Vector3();
@@ -57,6 +61,7 @@ export class WaterSystem {
     atmosphere: SkyAtmosphereOutput,
     weather: WeatherState,
     waterLevelOffset: number,
+    animals:readonly FaunaRecord[] = [],
   ): void {
     if (this.disposed) {
       return;
@@ -81,6 +86,9 @@ export class WaterSystem {
     }
 
     const uniforms = this.material.uniforms;
+    this.wakes.update(simTimeSeconds,this.mesh.position.y,animals,this.ground);
+    uniforms.uWakes.value=this.wakes.rings;
+    uniforms.uWakeCount.value=this.wakes.count;
     uniforms.uTime.value = simTimeSeconds;
     uniforms.uWaterLevelOffset.value = waterLevelOffset;
     (uniforms.uSunDirection.value as THREE.Vector3).copy(this.tempSunDir);
@@ -203,6 +211,8 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         value: new THREE.Vector3(-0.5, 0.65, -0.5).normalize(),
       },
       uMoonIntensity: { value: 0 },
+      uWakes: { value: Array.from({length:6},()=>new THREE.Vector4()) },
+      uWakeCount: { value: 0 },
       uRainIntensity: { value: 0 },
       uWindStrength: { value: 0.5 },
       uWindDirection: { value: new THREE.Vector2(0.8, 0.6) },
@@ -250,6 +260,8 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
       uniform float uFogDensity;
       uniform vec3 uMoonDirection;
       uniform float uMoonIntensity;
+      uniform vec4 uWakes[6];
+      uniform int uWakeCount;
       uniform float uRainIntensity;
       uniform float uWindStrength;
       uniform vec2 uWindDirection;
@@ -572,6 +584,21 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         if (uRainIntensity > 0.01) {
           rippleGrad += rainRippleGrad(vWorldPos.xz, uTime) * (uRainIntensity * 0.18);
+        }
+
+        // Concentric pressure waves from wading and drinking animals.
+        if (vFogDepth<80. && uWakeCount>0) {
+          for(int i=0;i<6;i++){
+            vec4 source=uWakes[i];
+            float age=uTime-source.z;
+            vec2 delta=vWorldPos.xz-source.xy;
+            if(age<0. || age>2.7 || dot(delta,delta)>25.) continue;
+            float d=length(delta);
+            float offset=d-1.45*age;
+            float mask=smoothstep(0.,.15,age)*(1.-smoothstep(0.35,2.7,age));
+            float front=exp(-offset*offset*5.)*cos(offset*17.);
+            rippleGrad+=delta/max(.04,d)*front*mask*source.w*2.5*detailFade;
+          }
         }
 
         float bumpBase = mix(0.048, 0.088, clamp(flowSpeed * 0.9, 0.0, 1.0));

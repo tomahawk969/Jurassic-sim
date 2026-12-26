@@ -9,7 +9,7 @@ export function showForestPreview(root: HTMLElement, i18n: I18n) {
   const embedded = JSON.parse(document.querySelector('#embedded-views')?.textContent || '{}');
   const image = (id: string) => embedded[id] ?? './preview/' + id + '.jpg';
   let era: EraId = 'jurassic';
-  let view = 'lake';
+  let view = 'forest';
   const t = (key: string) => i18n.t(key);
 
   root.className = 'forest-plates';
@@ -18,7 +18,7 @@ export function showForestPreview(root: HTMLElement, i18n: I18n) {
     <header>
       <strong><svg width="34" height="34" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
       <path d="M4 31L29 5M11 24Q1 8 30 4Q30 31 11 24ZM11 24L11 14M17 18L17 9M17 18L25 18M22 13L28 13"/></svg>
-      JURASSIC SIM <small>V5.2</small></strong>
+      JURASSIC SIM <small>V9</small></strong>
       <select id="plate-lang"><option value="en">English</option><option value="th">ไทย</option><option value="lo">ລາວ</option></select>
     </header>
     <section aria-live="polite">

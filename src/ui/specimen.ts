@@ -72,7 +72,7 @@ function model(spec: FaunaSpeciesConfig) {
 }
 
 // Use the forest skin and skeleton for dinosaurs, including on software-only devices.
-function detailed(spec: FaunaSpeciesConfig, canvas: HTMLCanvasElement) {
+export function detailed(spec: FaunaSpeciesConfig, canvas: HTMLCanvasElement) {
   const mesh = dinosaur(spec);
   mesh.geometry.computeBoundingBox();
   const box = mesh.geometry.boundingBox!;

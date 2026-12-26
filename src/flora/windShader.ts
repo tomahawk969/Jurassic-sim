@@ -28,6 +28,7 @@ export interface FoliageWindMaterialOptions {
 
 const WIND_SHADER_COMMON_INJECT = /* glsl */ `#include <common>
 uniform float uWindTime;
+uniform float uRainFilm;
 uniform float uWindStrength;
 uniform vec2 uWindDir;
 uniform float uWindAmplitude;
@@ -91,7 +92,14 @@ if ( aWindWeight > 0.0001 && uWindStrength > 0.0001 && uWindAmplitude > 0.0001 )
 
 	float primarySway = sin( gustPhase ) * 0.65 + sin( gustPhase * 0.53 + 1.15 ) * 0.35;
 	float crossSway = sin( crossPhase ) * 0.32 + cos( flutterPhase ) * 0.14;
-	float windAmp = uWindStrength * uWindAmplitude * aWindWeight;
+	// A moving gust front crosses neighbouring trees. Wet leaflets sag,
+  // flutter less, and respond later than exposed branch tips.
+  float gust = smoothstep(0.24,0.97,sin(gustPhase*0.56+0.38*sin(crossPhase*0.28)));
+  float wet = aFoliageMask*uRainFilm;
+  float windAmp = uWindStrength*uWindAmplitude*aWindWeight*(0.83+0.58*gust);
+  primarySway=mix(primarySway,sin(gustPhase-0.43),wet*0.42);
+  crossSway*=1.-0.48*wet;
+  transformed.y-=0.14*wet*aWindWeight*uWindAmplitude;
 
 	transformed.xz += localWindDir * ( primarySway * windAmp ) + localWindPerp * ( crossSway * windAmp );
 	transformed.y -= ( abs( primarySway ) * 0.14 + 0.04 ) * windAmp;
