@@ -199,7 +199,7 @@ export class Specimen {
       if (change) detail.motion = new Motion(action);
       detail.motion.step(elapsed, action);
       detail.motion.stride = this.phase;
-      poseSpecies(spec, detail.mesh, detail.motion);
+      poseSpecies(spec, detail.mesh, detail.motion, a);
       const stretch = 1 + 0.28 * (detail.motion.weights.drink + detail.motion.weights.feed);
       const span = Math.max(
         detail.length * (0.52 + 0.63 * Math.abs(Math.cos(this.yaw))) * stretch,

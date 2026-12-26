@@ -20,7 +20,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
   root.innerHTML = `<div class="study-wrap">
     <header><div class="study-brand"><svg viewBox="0 0 44 44" width="42" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
       <circle cx="22" cy="22" r="21"/><path d="M11 35L32 9Q6 12 15 30Q33 33 32 9M19 25L18 16M23 20L23 14M19 25L29 24M23 20L30 19"/></svg>
-      <div><small>JURASSIC SIM &nbsp; / &nbsp; V6.2</small><h1 data-label="title"></h1></div></div>
+      <div><small>JURASSIC SIM &nbsp; / &nbsp; V7</small><h1 data-label="title"></h1></div></div>
       <nav><select id="study-era">${ERA_ORDER.map((id) => '<option value="' + id + '"></option>').join('')}</select>
       <select id="study-lang">${SUPPORTED_LOCALES.map((l) => '<option value="' + l + '">' + i18n.t('language.' + l) + '</option>').join('')}</select>
       ${button('gallery')}<button id="scene">3D</button></nav>
@@ -71,7 +71,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
   lang.value = i18n.getLocale();
 
   function localize() {
-    document.title = 'Jurassic Sim V6.2 · ' + t('title');
+    document.title = 'Jurassic Sim V7 · ' + t('title');
     root
       .querySelectorAll<HTMLElement>('[data-label]')
       .forEach((e) => (e.textContent = t(e.dataset.label!)));

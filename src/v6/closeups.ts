@@ -61,7 +61,7 @@ export class Closeups {
     mesh.scale.setScalar(scale);
     motion.step(dt, action);
     motion.stride = a.stridePhase;
-    poseSpecies(spec, rig, motion);
+    poseSpecies(spec, rig, motion, a);
   }
   dispose() {
     for (const instances of this.pool.values())

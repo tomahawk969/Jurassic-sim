@@ -464,6 +464,9 @@ export interface FaunaRecord {
   vx: number;
   vz: number;
   heading: number;
+  turnRate: number;
+  lookTurn: number;
+  tailTurn: number;
   pitch: number;
   bank: number;
   scale: number;

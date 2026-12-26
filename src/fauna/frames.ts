@@ -8,7 +8,19 @@ function forward(from: number, to: number, period: number, alpha: number) {
 // each fixed tick, including the birth serial rather than just the pool index.
 type Snapshot = Pick<
   FaunaRecord,
-  'x' | 'y' | 'z' | 'vx' | 'vz' | 'heading' | 'pitch' | 'bank' | 'stridePhase' | 'animPhase'
+  | 'x'
+  | 'y'
+  | 'z'
+  | 'vx'
+  | 'vz'
+  | 'heading'
+  | 'pitch'
+  | 'bank'
+  | 'lookTurn'
+  | 'tailTurn'
+  | 'turnRate'
+  | 'stridePhase'
+  | 'animPhase'
 > & { serial: number };
 
 export class FaunaFrames {
@@ -30,6 +42,9 @@ export class FaunaFrames {
       p.vx = a.vx;
       p.vz = a.vz;
       p.heading = a.heading;
+      p.turnRate = a.turnRate;
+      p.lookTurn = a.lookTurn;
+      p.tailTurn = a.tailTurn;
       p.pitch = a.pitch;
       p.bank = a.bank;
       p.stridePhase = a.stridePhase;
@@ -52,6 +67,9 @@ export class FaunaFrames {
       v.vz = p.vz + (a.vz - p.vz) * alpha;
       const turn = a.heading - p.heading;
       v.heading = p.heading + Math.atan2(Math.sin(turn), Math.cos(turn)) * alpha;
+      v.turnRate = p.turnRate + (a.turnRate - p.turnRate) * alpha;
+      v.lookTurn = p.lookTurn + (a.lookTurn - p.lookTurn) * alpha;
+      v.tailTurn = p.tailTurn + (a.tailTurn - p.tailTurn) * alpha;
       v.pitch = p.pitch + (a.pitch - p.pitch) * alpha;
       v.bank = p.bank + (a.bank - p.bank) * alpha;
       v.stridePhase = forward(p.stridePhase, a.stridePhase, 1, alpha);

@@ -1,3 +1,4 @@
+import { cornerSpeed, settle, steer, wrapAngle } from './steering';
 import {
   computeDiurnalDrives,
   computePackIntercept,
@@ -758,6 +759,7 @@ export class FaunaSimulation {
 
       // Run state machine update.
       record.stateTimer -= dt;
+      const lastHeading = record.heading;
       const lastX = record.x;
       const lastZ = record.z;
       if (species.locomotion === 'flying') {
@@ -786,6 +788,7 @@ export class FaunaSimulation {
         );
       }
 
+      if (record.heading === lastHeading) settle(record, dt);
       if (species.locomotion !== 'flying') {
         const stride = strideMetres(
           species.id,
@@ -883,11 +886,7 @@ export class FaunaSimulation {
               );
             } else {
               record.vx = record.vz = 0;
-              const turn = species.turnSpeedRadps * dt;
-              record.heading = wrapAngle(
-                record.heading +
-                  clamp(wrapAngle(Math.atan2(-dx, -dz) - record.heading), -turn, turn),
-              );
+              steer(record, Math.atan2(-dx, -dz), species.turnSpeedRadps, dt);
             }
             return;
           }
@@ -907,9 +906,7 @@ export class FaunaSimulation {
 
           if (this.slotDefenseTimer[record.id] > 0 && dist < 16) {
             const faceHeading = Math.atan2(threat.x - record.x, threat.z - record.z);
-            const faceDiff = wrapAngle(faceHeading - record.heading);
-            const maxTurn = species.turnSpeedRadps * 1.25 * dt;
-            record.heading = wrapAngle(record.heading + clamp(faceDiff, -maxTurn, maxTurn));
+            steer(record, faceHeading, species.turnSpeedRadps * 1.25, dt);
             record.vx = 0;
             record.vz = 0;
             record.bank = lerp(record.bank, 0, Math.min(1, dt * 5));
@@ -1075,16 +1072,11 @@ export class FaunaSimulation {
       }
       record.vx = record.vz = 0;
       record.y = this.terrain.getHeightAt(record.x, record.z);
-      const turn = species.turnSpeedRadps * dt;
-      record.heading = wrapAngle(
-        record.heading +
-          clamp(
-            wrapAngle(
-              Math.atan2(record.targetX - record.x, record.targetZ - record.z) - record.heading,
-            ),
-            -turn,
-            turn,
-          ),
+      steer(
+        record,
+        Math.atan2(record.targetX - record.x, record.targetZ - record.z),
+        species.turnSpeedRadps,
+        dt,
       );
       m.feeding += dt;
       if (m.feeding < (drinking ? 2.6 : 3.2)) return;
@@ -2015,17 +2007,15 @@ export class FaunaSimulation {
 
     // Smoothly turn toward chosen heading and advance along actual heading (no crab-walking).
     const angleDiff = wrapAngle(chosenHeading - record.heading);
-    const maxTurn = species.turnSpeedRadps * dt;
-    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
-    record.heading = wrapAngle(record.heading + appliedTurn);
+    steer(record, chosenHeading, species.turnSpeedRadps, dt);
     record.bank = lerp(
       record.bank,
-      clamp((-appliedTurn / Math.max(0.01, dt)) * 0.08, -0.18, 0.18),
-      Math.min(1, dt * 6),
+      clamp(-record.turnRate * 0.037, -0.08, 0.08),
+      1 - Math.exp(-6 * dt),
     );
 
     if (hasWalkableDirection) {
-      const turnSpeedScale = Math.max(0.28, Math.cos(angleDiff));
+      const turnSpeedScale = cornerSpeed(angleDiff);
       const forwardStep = stepDist * turnSpeedScale;
       const moveSin = Math.sin(record.heading);
       const moveCos = Math.cos(record.heading);
@@ -2049,13 +2039,7 @@ export class FaunaSimulation {
           record.vx = (record.x - oldX) / Math.max(0.001, dt);
           record.vz = (record.z - oldZ) / Math.max(0.001, dt);
         } else {
-          // Pivot briskly in place while turning away from shoreline/trunk/edge obstacles.
-          const extraTurn = clamp(
-            wrapAngle(chosenHeading - record.heading),
-            -maxTurn * 0.35,
-            maxTurn * 0.35,
-          );
-          record.heading = wrapAngle(record.heading + extraTurn);
+          // Keep steering in place without a second yaw impulse.
           record.vx = 0;
           record.vz = 0;
         }
@@ -2156,12 +2140,8 @@ export class FaunaSimulation {
     dz += sepZ * 14;
 
     const desiredHeading = Math.atan2(dx, dz);
-    const angleDiff = wrapAngle(desiredHeading - record.heading);
-    const maxTurn = species.turnSpeedRadps * dt;
-    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
-    record.heading = wrapAngle(record.heading + appliedTurn);
-
-    const turnRate = appliedTurn / Math.max(0.001, dt);
+    steer(record, desiredHeading, species.turnSpeedRadps, dt);
+    const turnRate = record.turnRate;
     record.bank = lerp(record.bank, clamp(-turnRate * 0.42, -0.58, 0.58), Math.min(1, dt * 4));
 
     // Slightly slower during thermal climbs and slightly faster while gliding downhill.
@@ -3965,6 +3945,7 @@ export class FaunaSimulation {
     record.z = z;
     record.vx = 0;
     record.vz = 0;
+    record.turnRate = record.lookTurn = record.tailTurn = 0;
     record.heading = this.rng.range(-Math.PI, Math.PI);
     record.pitch = 0;
     record.bank = 0;
@@ -4093,6 +4074,9 @@ export function createEmptyRecord(id: number): FaunaRecord {
     vx: 0,
     vz: 0,
     heading: 0,
+    turnRate: 0,
+    lookTurn: 0,
+    tailTurn: 0,
     pitch: 0,
     bank: 0,
     scale: 1,
@@ -4135,13 +4119,6 @@ function clamp01(value: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
-}
-
-function wrapAngle(angle: number): number {
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
 }
 
 function isAmbushPredator(speciesId: string): boolean {

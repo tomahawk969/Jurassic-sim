@@ -1,3 +1,4 @@
+import { steer, cornerSpeed, wrapAngle } from './fauna/steering';
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { QUALITY_PRESETS } from './core/quality';
@@ -21,6 +22,7 @@ export function showModels() {
     <select id="species" aria-label="เลือกชนิดสัตว์"></select><button id="next" aria-label="ตัวถัดไป">›</button>
     <select id="action" aria-label="ท่าทาง">
       <option value="walk">เดิน</option><option value="run">วิ่ง</option>
+      <option value="bend">เดินเลี้ยวซ้าย–ขวา</option><option value="reverse">กลับตัว</option>
       <option value="watch">มองรอบตัว</option><option value="feed">กินอาหาร</option>
       <option value="drink">ดื่มน้ำ</option><option value="sleep">นอน</option>
     </select>
@@ -181,7 +183,10 @@ export function showModels() {
     picker.selectedIndex = (picker.selectedIndex + n + list.length) % list.length;
     choose();
   }
+  let turnTime = 0;
   function setPose() {
+    turnTime = 0;
+    record.heading = record.turnRate = record.lookTurn = record.tailTurn = record.bank = 0;
     const key = action.value;
     record.state =
       key === 'feed'
@@ -195,7 +200,11 @@ export function showModels() {
               : 'wander';
     record.mind.feeding = Number(key === 'feed' || key === 'drink');
     record.vz =
-      key === 'run' ? species.runSpeedMps * 0.73 : key === 'walk' ? species.walkSpeedMps * 0.76 : 0;
+      key === 'run'
+        ? species.runSpeedMps * 0.73
+        : ['walk', 'bend', 'reverse'].includes(key)
+          ? species.walkSpeedMps * 0.76
+          : 0;
     if (paused) record.mind.serial++;
   }
   action.onchange = setPose;
@@ -227,7 +236,18 @@ export function showModels() {
     last = now;
     time += dt;
     const biped = species.locomotion === 'biped';
-    const speed = record.vz;
+    let speed = record.vz;
+    if (action.value === 'bend' || action.value === 'reverse') {
+      turnTime += dt;
+      const rate = species.turnSpeedRadps;
+      const target =
+        action.value === 'bend'
+          ? 1.23 * Math.sin(turnTime * Math.min(rate, 1.27))
+          : (Math.floor(turnTime / (Math.PI / rate + 1.45) + 0.75) % 2) * Math.PI;
+      steer(record, target, rate, dt);
+      record.bank = -record.turnRate * 0.028;
+      speed *= cornerSpeed(wrapAngle(target - record.heading));
+    }
     const stride = strideMetres(species.id, species.bodyHeightM, biped);
     record.stridePhase = (record.stridePhase + (dt * speed) / stride) % 1;
     record.animPhase += dt * (species.locomotion === 'flying' ? 4.2 : 2);

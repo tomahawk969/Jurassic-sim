@@ -388,9 +388,12 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
               ? 0.065 * cos(3 * a + 0.8 * y) * band((y - 1.8) / 0.42) +
                 0.081 * cos(3 * a + 2 * y) * band((y - 0.88) / 0.27)
               : 0;
-        const pz = z + lateral * (w * (1 + muscle) + fold + contour);
+        // Tendon furrows follow each limb instead of the world axes.
+        const tendon = longLimb ? band((abs(up)-0.52-0.12*sin(distance*scale*4))/0.105) : 0;
+        const pz = z + lateral * (w * (1 + muscle - 0.045*tendon) + fold + contour);
 
         const col = (style?.paint ?? paint)(tint, px, py, pz, up);
+        if (longLimb) col.multiplyScalar(1 + 0.65*muscle-0.11*tendon);
         if (trunk) col.multiplyScalar(1 + fold * (style ? 4 / w : 8));
         const textured = typeof tint !== 'number';
         const u = wraps ? distance + 0.012 * sin(4 * a + 10 * distance) : px + 0.44 * pz;

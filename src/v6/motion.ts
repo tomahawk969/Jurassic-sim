@@ -92,7 +92,13 @@ export class Motion {
       this.weights[key] = damp(this.weights[key], Number(action === key), dt, 4.2);
     this.stride = (this.stride + dt * (this.weights.walk * 0.79 + this.weights.run * 1.59)) % 1;
   }
-  pose({ nodes: b, rig }: Rig, ground: Ground = flat, strideLength?: number) {
+  pose(
+    { nodes: b, rig }: Rig,
+    ground: Ground = flat,
+    strideLength?: number,
+    articulate?: () => void,
+    arc = 0,
+  ) {
     const { walk, run, watch, feed, drink, sleep } = this.weights;
     const t = this.time,
       v = walk + run,
@@ -173,10 +179,7 @@ export class Motion {
       const f = (this.stride + 0.5 * i) % 1;
       const step = clearance(f, duty) * v;
       const x =
-        -0.1 +
-        travel * reach(f, duty) +
-        0.14 * sleep +
-        0.11 * s * (1 - v - sleep);
+        -0.1 + travel * (1 + s * arc) * reach(f, duty) + 0.14 * sleep + 0.11 * s * (1 - v - sleep);
       const z = s * 0.35;
       const angle = atan2(ground(x + 0.26, z) - ground(x - 0.08, z), 0.34);
       const y = ground(x, z) + 0.105 + step * (0.265 + 0.14 * run);
@@ -188,8 +191,9 @@ export class Motion {
       b['shin' + s].rotation.z = r.shin;
       b['ankle' + s].rotation.z = r.ankle;
       b['foot' + s].rotation.z = angle - (hock - meta) - step * 0.3;
-      b['thigh' + s].scale.z = 1 + 0.048 * v * cos(turn * f);
+      b['thigh' + s].scale.z = 1 + 0.13 * s * arc * v + 0.048 * v * cos(turn * f);
     }
+    articulate?.();
     b.hips.updateMatrixWorld(true);
     rig.update();
   }
