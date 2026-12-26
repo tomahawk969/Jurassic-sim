@@ -96,3 +96,40 @@ export class FieldStudy {
     this.terrain.dispose();
   }
 }
+
+// Advance the real simulation in short slices and stop at an occupied nest.
+// Allow cancellation on slow devices and bound the search during extinction.
+export class NestSearch {
+  private until = 0;
+  get active() {
+    return this.until > 0;
+  }
+  cancel() {
+    this.until = 0;
+  }
+  start(study: FieldStudy) {
+    this.until = study.time + 1200;
+  }
+  step(study: FieldStudy) {
+    const start = performance.now();
+    while (this.active) {
+      const nest = study.fauna.nests[0];
+      if (nest || study.time >= this.until) {
+        this.cancel();
+        return (
+          nest &&
+          study.fauna
+            .getPool()
+            .find(
+              (a) =>
+                a.active &&
+                a.state !== 'die' &&
+                (a.mind.serial === nest.first || a.mind.serial === nest.second),
+            )
+        );
+      }
+      study.tick();
+      if (performance.now() - start >= 16) break;
+    }
+  }
+}

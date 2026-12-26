@@ -60,7 +60,7 @@ describe('FaunaSimulation slot generation anti-aliasing and P0 fixes', () => {
       expect(prey.active).toBe(false);
       expect(fauna.getFollowTargetPose(originalSlotId, originalGen)).toBeNull();
 
-      // Trigger reproduction so the LIFO freeStack immediately reuses `originalSlotId`.
+      // The egg reserves capacity without consuming a slot until hatching.
       Object.assign(mateA, {
         state: 'reproduce',
         stateTimer: 15,
@@ -86,7 +86,20 @@ describe('FaunaSimulation slot generation anti-aliasing and P0 fixes', () => {
 
       fauna.step(0.5, env);
 
+      expect(prey.active).toBe(false);
+      expect(fauna.nests).toHaveLength(1);
+      const nest=fauna.nests[0];
+      expect(fauna.getStats().births).toBe(0);
+      expect(nest.first).toBe(mateA.mind.serial);
+      expect(nest.y).toBeGreaterThan(env.waterLevel);
+      // Advance only this egg to avoid unrelated deaths changing LIFO order.
+      nest.progress=0.99999;
+      fauna.step(0.5,env);
+      expect(fauna.nests).toHaveLength(0);
+      expect(fauna.getStats().births).toBe(1);
       const recycled = pool[originalSlotId];
+      expect(recycled.ageSeconds).toBeLessThanOrEqual(0.5);
+      expect([nest.first,nest.second]).toContain(recycled.mind.guardian);
       expect(recycled.active).toBe(true);
       expect(recycled.speciesId).toBe('brachiosaurus');
       expect(recycled.generation).toBe(originalGen + 1);

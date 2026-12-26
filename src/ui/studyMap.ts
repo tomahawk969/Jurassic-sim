@@ -183,6 +183,24 @@ export class StudyMap {
       c.stroke();
       c.restore();
     }
+    for (const nest of study.fauna.nests) {
+      c.save();
+      c.translate(px(nest.x), px(nest.z));
+      c.fillStyle = '#422e1e';
+      c.beginPath();
+      c.arc(0, 0, 16, 0, 2 * Math.PI);
+      c.fill();
+      c.strokeStyle = nest.flooded > 0 ? '#fd886f' : '#ffe282';
+      c.lineWidth = 4;
+      c.beginPath();
+      c.arc(0, 0, 15, -Math.PI / 2, (nest.progress * 2 - 0.5) * Math.PI);
+      c.stroke();
+      c.fillStyle = nest.attended ? '#fff6c7' : '#d6ccc1';
+      c.beginPath();
+      c.ellipse(0, 0, 6, 9, 0.27, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
     if (!selected) return;
     const x = px(selected.x),
       y = px(selected.z);
@@ -209,6 +227,10 @@ export class StudyMap {
     const x = ((e.clientX - rect.left) / rect.width) * 500 - 250,
       z = ((e.clientY - rect.top) / rect.height) * 500 - 250;
     const distance = (a: Point) => Math.hypot(a.x - x, a.z - z);
+    const nest = this.study.fauna.nests.find((n) => distance(n) < 10);
+    const parent =
+      nest && animals.find((a) => a.mind.serial === nest.first || a.mind.serial === nest.second);
+    if (parent) return parent;
     return animals.slice().sort((a, b) => distance(a) - distance(b))[0];
   }
 }

@@ -1,3 +1,4 @@
+import { NestRenderer } from './nestRenderer';
 import { Closeups } from '../v6/closeups';
 import { makeHide, dress } from './hide';
 import { prepareLegs, poseLegs } from './limbMotion';
@@ -69,7 +70,7 @@ const MAX_RENDER_DIST_HIGH = 460;
 export class FaunaRenderer {
   readonly group = new THREE.Group();
 
-  private readonly simulation: Pick<FaunaSimulation, 'getPoolCapacity' | 'getPool'>;
+  private readonly simulation: Pick<FaunaSimulation, 'getPoolCapacity' | 'getPool'> & Partial<Pick<FaunaSimulation,'nests'>>;
   private readonly buckets: SpeciesRenderBucket[] = [];
   private readonly bucketBySpeciesId = new Map<string, SpeciesRenderBucket>();
   private readonly capacity: number;
@@ -112,6 +113,7 @@ export class FaunaRenderer {
   private readonly smoothedClimbRate: Float32Array;
   private readonly smoothedGlide: Float32Array;
 
+  private readonly nursery=new NestRenderer(this.group);
   private readonly details = new Closeups(this.group);
   private readonly inDetail: Uint8Array;
   private readonly detailOrder: number[] = [];
@@ -124,7 +126,7 @@ export class FaunaRenderer {
   private disposed = false;
 
   constructor(
-    simulation: Pick<FaunaSimulation, 'getPoolCapacity' | 'getPool'>,
+    simulation: Pick<FaunaSimulation, 'getPoolCapacity' | 'getPool'> & Partial<Pick<FaunaSimulation,'nests'>>,
     era: EraConfig,
     quality: QualityPresetConfig,
     private readonly studio = false,
@@ -348,6 +350,7 @@ export class FaunaRenderer {
       bucket.gltfActiveCount = 0;
     }
 
+    this.nursery.update(this.simulation.nests ?? []);
     this.details.begin();
     this.detailOrder.length = 0;
     let visibleTotal = 0;
@@ -1133,6 +1136,7 @@ export class FaunaRenderer {
       return;
     }
     this.disposed = true;
+    this.nursery.dispose();
     this.details.dispose();
     this.hide.dispose();
 

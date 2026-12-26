@@ -1,3 +1,4 @@
+import { type Nest, incubation, parentOf } from './nests';
 import { cornerSpeed, settle, steer, wrapAngle } from './steering';
 import {
   computeDiurnalDrives,
@@ -154,6 +155,7 @@ export class FaunaSimulation {
     if (this.events.length > 32) this.events.pop();
   }
 
+  readonly nests: Nest[] = [];
   private births = 0;
   private deaths = 0;
   private migrations = 0;
@@ -528,6 +530,7 @@ export class FaunaSimulation {
     this.speciesLivingCounts.fill(0);
     this.speciesActiveCounts.fill(0);
     this.speciesMigrationCooldown.fill(0);
+    this.nests.length=0;
     this.herdHomes.clear();
     this.herdDirectives.clear();
   }
@@ -535,6 +538,7 @@ export class FaunaSimulation {
   private stepFixed(dt: number, env: FaunaEnvironmentInput): void {
     this.tickCount += 1;
     this.elapsed += dt;
+    this.advanceNests(dt, env);
     this.fish = Math.min(12, this.fish + dt * 0.045 * (1 + env.rainIntensity));
 
     // Decay per-species migration cooldowns.
@@ -973,6 +977,54 @@ export class FaunaSimulation {
         this.enterWander(record, species);
       }
       return;
+    }
+
+    // Parents take turns returning to the nest. Threats and basic needs take priority.
+    if (
+      record.state === 'wander' &&
+      record.energy > 0.31 &&
+      record.hunger < 0.58 &&
+      record.thirst < 0.57 &&
+      !isNight
+    ) {
+      const nest = this.nests.find((n) => parentOf(record, n));
+      if (nest) {
+        const shift = Math.floor(nest.progress * 4) % 2;
+        const partner = record.mind.serial === nest.first ? nest.second : nest.first;
+        const onDuty = (shift === 0 ? nest.first : nest.second) === record.mind.serial;
+        if (
+          onDuty ||
+          !this.pool.some(
+            (a) =>
+              a.active &&
+              a.mind.serial === partner &&
+              a.state === 'wander' &&
+              a.energy > 0.31 &&
+              a.thirst < 0.57 &&
+              a.hunger < 0.58,
+          )
+        ) {
+          record.mind.guarding = true;
+          const dx = nest.x - record.x,
+            dz = nest.z - record.z;
+          if (Math.hypot(dx, dz) > species.bodyRadiusM + 2) {
+            this.moveTerrestrialToward(
+              record,
+              species,
+              nest.x,
+              nest.z,
+              species.walkSpeedMps * rainSlow,
+              dt,
+              env.waterLevel,
+            );
+          } else {
+            record.vx = record.vz = 0;
+            record.bank *= Math.exp(-5 * dt);
+            steer(record, Math.atan2(dx, dz), species.turnSpeedRadps, dt);
+          }
+          return;
+        }
+      }
     }
 
     // Reproduce state.
@@ -1869,6 +1921,7 @@ export class FaunaSimulation {
         record.state === 'flee' ||
         (isPackSpecies && record.state === 'graze'));
     const boidRadiusSq = isPackSpecies ? 36 * 36 : 42 * 42;
+    let adultSerial = -1, guardianAlive = false;
     const protectJuvenile =
       record.ageStage === 'juvenile' && (record.state === 'wander' || record.state === 'flee');
 
@@ -1907,15 +1960,17 @@ export class FaunaSimulation {
         }
 
         if (protectJuvenile && other.ageStage === 'adult') {
-          // Slightly prefer same-herd adults when choosing a protector.
+          if(other.mind.serial===record.mind.guardian) guardianAlive = true;
+          // Stay bonded even when another herd passes closer by.
           const biasSq =
             record.mind.guardian === other.mind.serial
-              ? dSq * 0.24
+              ? -1
               : other.herdId === record.herdId
                 ? dSq * 0.72
                 : dSq;
           if (biasSq < nearestAdultDistSq) {
             nearestAdultDistSq = biasSq;
+            adultSerial = other.mind.serial;
             nearestAdultX = other.x;
             nearestAdultZ = other.z;
             foundAdult = true;
@@ -1961,10 +2016,12 @@ export class FaunaSimulation {
       }
     }
 
+    if (protectJuvenile && !foundAdult) record.mind.guardian = -1;
     if (foundAdult) {
       const ax = nearestAdultX - record.x;
       const az = nearestAdultZ - record.z;
       const aDist = Math.hypot(ax, az);
+      if (!guardianAlive) record.mind.guardian = aDist < 24 ? adultSerial : -1;
       if (aDist > 6.0) {
         const pull = (record.state === 'flee' ? 0.85 : 1.15) * Math.min(1, (aDist - 6.0) / 12);
         dx += (ax / aDist) * pull;
@@ -3308,44 +3365,88 @@ export class FaunaSimulation {
     speciesIdx: number,
     waterLevel: number,
   ): void {
-    if (this.freeCount <= 0) {
+    const reserved = this.nests.filter((n) => n.index === speciesIdx).length;
+    if (
+      this.freeCount <= this.nests.length ||
+      this.speciesLivingCounts[speciesIdx] + reserved >= this.getSpeciesCap(speciesIdx)
+    )
+      return;
+    // Search dry ground in expanding rings. Flocks can court over open water.
+    for (let i = 0; i < 48; i++) {
+      const angle = i * 2.39996 + parentA.heading;
+      const distance =
+        (1 + Math.floor(i / 8)) *
+        (species.locomotion === 'flying' ? 10 : Math.max(1.5, species.bodyRadiusM));
+      const x = parentA.x + Math.sin(angle) * distance,
+        z = parentA.z + Math.cos(angle) * distance;
+      const y = this.terrain.getHeightAt(x, z);
+      if (
+        y <= waterLevel + 0.09 ||
+        !this.isTerrestrialWalkable(x, z, species, waterLevel, 0) ||
+        this.nests.some((n) => Math.hypot(x - n.x, z - n.z) < 4)
+      )
+        continue;
+      const cooldown = species.reproCooldownSeconds * this.rng.range(0.85, 1.18);
+      parentA.reproCooldown = parentB.reproCooldown = cooldown;
+      parentA.energy = clamp01(parentA.energy - 0.14);
+      this.nests.push({
+        x,
+        y,
+        z,
+        index: speciesIdx,
+        first: parentA.mind.serial,
+        second: parentB.mind.serial,
+        herd: parentA.herdId,
+        homeX: parentA.territoryX,
+        homeZ: parentA.territoryZ,
+        progress: 0,
+        duration: clamp(species.adultAgeSeconds * 0.105, 21, 65),
+        radius: clamp(species.bodyRadiusM * 0.54, 0.38, 1.2),
+        flooded: 0,
+        attended: false,
+      });
+      this.note(parentA, 'laid');
       return;
     }
+  }
 
-    const cooldown = species.reproCooldownSeconds * this.rng.range(0.85, 1.18);
-    parentA.reproCooldown = cooldown;
-    parentB.reproCooldown = cooldown;
-    parentA.energy = clamp01(parentA.energy - 0.14);
-
-    let spawnX = parentA.x + this.rng.range(-4, 4);
-    let spawnZ = parentA.z + this.rng.range(-4, 4);
-    spawnX = clamp(spawnX, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
-    spawnZ = clamp(spawnZ, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
-
-    if (species.locomotion !== 'flying') {
-      const groundY = this.terrain.getHeightAt(spawnX, spawnZ);
-      if (Math.max(0, waterLevel - groundY) > species.maxWaterDepthM) {
-        spawnX = parentA.x;
-        spawnZ = parentA.z;
+  private advanceNests(dt: number, env: FaunaEnvironmentInput) {
+    for (let i = this.nests.length - 1; i >= 0; i--) {
+      const nest = this.nests[i],
+        species = this.speciesList[nest.index];
+      const parents = this.pool.filter((a) => a.active && a.state !== 'die' && parentOf(a, nest));
+      nest.attended = parents.some((a) => Math.hypot(a.x - nest.x, a.z - nest.z) < 12);
+      const status = incubation(nest, env, dt);
+      if (status === 'waiting') continue;
+      this.nests.splice(i, 1);
+      if (
+        status === 'lost' ||
+        this.speciesLivingCounts[nest.index] >= this.getSpeciesCap(nest.index) ||
+        !this.isTerrestrialWalkable(nest.x, nest.z, species, env.waterLevel, 0)
+      ) {
+        if (parents[0]) this.note(parents[0], 'nestLost');
+        continue;
       }
-    }
-
-    const offspring = this.spawnAnimal(
-      species,
-      speciesIdx,
-      parentA.herdId,
-      spawnX,
-      spawnZ,
-      'juvenile',
-      parentA.territoryX,
-      parentA.territoryZ,
-      waterLevel,
-    );
-
-    if (offspring !== null) {
-      offspring.mind.guardian = parentA.mind.serial;
-      this.note(offspring, 'birth');
-      this.births += 1;
+      const child = this.spawnAnimal(
+        species,
+        nest.index,
+        nest.herd,
+        nest.x,
+        nest.z,
+        'juvenile',
+        nest.homeX,
+        nest.homeZ,
+        env.waterLevel,
+      );
+      if (!child) continue;
+      child.ageSeconds = 0;
+      child.scale = 0.56;
+      const guardian = parents.sort(
+        (a, b) => Math.hypot(a.x - nest.x, a.z - nest.z) - Math.hypot(b.x - nest.x, b.z - nest.z),
+      )[0];
+      child.mind.guardian = guardian?.mind.serial ?? -1;
+      this.note(child, 'birth');
+      this.births++;
     }
   }
 
@@ -3357,6 +3458,7 @@ export class FaunaSimulation {
       nextStage = 'elder';
     }
 
+    if (nextStage !== 'juvenile') record.mind.guardian = -1;
     record.ageStage = nextStage;
     const adultScale = this.slotTargetScale[record.id] > 0 ? this.slotTargetScale[record.id] : 1.0;
     let targetScale: number;

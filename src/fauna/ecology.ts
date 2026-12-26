@@ -94,6 +94,7 @@ export function activityKey(a: FaunaRecord) {
     return 'faunaState.sleep';
   }
   if (a.state === 'wander') {
+    if(a.mind.guarding) return 'study.brooding';
     if (a.mind.scanning > 0) return 'study.scan';
     if (intent === 'seekShelter') return 'faunaIntent.seekShelter';
     if (intent === 'seasonalMigrate') return 'faunaIntent.seasonalMigrate';

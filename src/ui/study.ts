@@ -1,10 +1,11 @@
+import { familyLabel } from '../fauna/nests';
 import { Specimen } from './specimen';
 import { drawPopulation, clockLabel, symbols } from './populationPlot';
 import { activityKey } from '../fauna/ecology';
 import { SimulationClock } from '../core/time';
 import { ERA_ORDER } from '../data/eras/eraRegistry';
 import type { EraId, FaunaRecord, LocaleCode } from '../data/types';
-import { FieldStudy, type Climate } from '../world/fieldStudy';
+import { NestSearch, FieldStudy, type Climate } from '../world/fieldStudy';
 import { I18n, loadStoredLocale, SUPPORTED_LOCALES } from './i18n';
 import { StudyMap, colors } from './studyMap';
 import './study.css';
@@ -20,7 +21,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
   root.innerHTML = `<div class="study-wrap">
     <header><div class="study-brand"><svg viewBox="0 0 44 44" width="42" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
       <circle cx="22" cy="22" r="21"/><path d="M11 35L32 9Q6 12 15 30Q33 33 32 9M19 25L18 16M23 20L23 14M19 25L29 24M23 20L30 19"/></svg>
-      <div><small>JURASSIC SIM &nbsp; / &nbsp; V7</small><h1 data-label="title"></h1></div></div>
+      <div><small>JURASSIC SIM &nbsp; / &nbsp; V8</small><h1 data-label="title"></h1></div></div>
       <nav><select id="study-era">${ERA_ORDER.map((id) => '<option value="' + id + '"></option>').join('')}</select>
       <select id="study-lang">${SUPPORTED_LOCALES.map((l) => '<option value="' + l + '">' + i18n.t('language.' + l) + '</option>').join('')}</select>
       ${button('gallery')}<button id="scene">3D</button></nav>
@@ -36,7 +37,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
     </section>
     <aside><section class="study-block controls">
       <div class="study-row"><button id="pause"></button><div class="seg speed">${[1, 5, 20].map((n) => '<button data-speed="' + n + '">' + n + '×</button>').join('')}</div>${button('reset')}</div>
-      <div class="seg climate">${climates.map(button).join('')}</div>
+      <div class="seg climate"><button id="findNest"></button>${climates.map(button).join('')}</div>
       <div class="totals"></div>
     </section>
     <section class="study-block detail">
@@ -58,6 +59,16 @@ export function showStudy(root: HTMLElement, fallback = false) {
   el('#turn').onclick = () => viewer.turn(Math.PI / 4);
   const era = el<HTMLSelectElement>('#study-era');
   const lang = el<HTMLSelectElement>('#study-lang');
+  const search = new NestSearch();
+  const jump = el('#findNest');
+  let missed = false;
+  jump.onclick = () => {
+    missed = false;
+    paused = true;
+    if (search.active) search.cancel();
+    else search.start(study);
+    render();
+  };
   const pause = el('#pause');
   const speedButtons = root.querySelectorAll<HTMLButtonElement>('[data-speed]');
   let study: FieldStudy,
@@ -71,7 +82,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
   lang.value = i18n.getLocale();
 
   function localize() {
-    document.title = 'Jurassic Sim V7 · ' + t('title');
+    document.title = 'Jurassic Sim V8 · ' + t('title');
     root
       .querySelectorAll<HTMLElement>('[data-label]')
       .forEach((e) => (e.textContent = t(e.dataset.label!)));
@@ -97,7 +108,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
       ['stress', a.mind.stress],
     ] as const;
     return `<h2>${name(a.speciesId)} <small>#${a.mind.serial}</small></h2>
-      <div class="animal-meta">${i18n.t('ageStage.' + a.ageStage)} &nbsp; · &nbsp; ${i18n.t(activityKey(a))}</div>
+      <div class="animal-meta">${i18n.t('ageStage.' + a.ageStage)} &nbsp; · &nbsp; ${i18n.t(activityKey(a))}${familyLabel(a, study.fauna.nests, t)}</div>
       <div class="indicators">${stats
         .map(([key, n], i) => {
           const pct = Math.round(100 * n);
@@ -160,6 +171,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
     el('.totals').innerHTML = Object.entries({
       animals: list.length,
       plants: study.flora.getLivingCount(),
+      nests: study.fauna.nests.length,
       births: s.births,
       deaths: s.deaths,
       migrations: s.migrations,
@@ -183,6 +195,7 @@ export function showStudy(root: HTMLElement, fallback = false) {
             '</span></div>',
         )
         .join('') || t('start');
+    jump.textContent = t(search.active ? 'stopSearch' : missed ? 'noNest' : 'findNest');
     pause.textContent = paused ? t('play') : t('pause');
     pause.classList.toggle('paused', paused);
     speedButtons.forEach((b) =>
@@ -191,6 +204,8 @@ export function showStudy(root: HTMLElement, fallback = false) {
     climates.forEach((c) => el('#' + c).setAttribute('aria-pressed', String(c === study.climate)));
   }
   function restart() {
+    search.cancel();
+    missed = false;
     study?.dispose();
     study = new FieldStudy(era.value as EraId);
     map = new StudyMap(canvas, study);
@@ -233,6 +248,8 @@ export function showStudy(root: HTMLElement, fallback = false) {
       }),
   );
   pause.onclick = () => {
+    search.cancel();
+    missed = false;
     paused = !paused;
     render();
   };
@@ -251,7 +268,14 @@ export function showStudy(root: HTMLElement, fallback = false) {
   new ResizeObserver(() => drawPopulation(graph, study, colors, t)).observe(graph);
   let previous = -1;
   function animate(now: number) {
-    if (!paused) {
+    if (search.active) {
+      const parent = search.step(study);
+      if (!search.active) {
+        missed = !parent;
+        if (parent) selected = parent.mind.serial;
+        render();
+      } else el('.map-time').textContent = clockLabel(study.days) + ' …';
+    } else if (!paused) {
       elapsed += Math.min(0.12, Math.max(0, (now - last) / 1000)) * speed;
       while (elapsed >= 0.25) {
         study.tick();

@@ -1,4 +1,5 @@
-import { FieldStudy, type Climate } from '../../src/world/fieldStudy';
+import { familyLabel } from '../../src/fauna/nests';
+import { NestSearch, FieldStudy, type Climate } from '../../src/world/fieldStudy';
 import { StudyMap } from '../../src/ui/studyMap';
 import { Specimen } from '../../src/ui/specimen';
 import { activityKey } from '../../src/fauna/ecology';
@@ -16,6 +17,8 @@ const canvas = el<HTMLCanvasElement>('animal');
 const area = el<HTMLCanvasElement>('map');
 const chart = host.querySelector<HTMLCanvasElement>('.j-chart')!;
 const view = new Specimen(canvas);
+const search = new NestSearch();
+const jump = el('findnest');
 const play = el('play'),
   toggle = el('switch'),
   turn = el('turn');
@@ -71,6 +74,7 @@ function set(key: string, value: string) {
 }
 
 function controls() {
+  jump.textContent = label(search.active ? 'stopSearch' : 'findNest');
   play.textContent = paused ? 'เดินเวลา' : 'หยุด';
   toggle.textContent = showMap ? 'ดูโมเดล' : 'แผนที่';
   turn.hidden = showMap;
@@ -94,7 +98,15 @@ function render(now: number) {
     map ??= new StudyMap(area, study, inks);
     map.draw(list, animal, name);
   } else view.draw(study, animal, now, paused);
-  set('detail', animal ? tr('ageStage.' + animal.ageStage) + ' · ' + tr(activityKey(animal)) : '');
+  set(
+    'detail',
+    animal
+      ? tr('ageStage.' + animal.ageStage) +
+          ' · ' +
+          tr(activityKey(animal)) +
+          familyLabel(animal, study.fauna.nests, label)
+      : '',
+  );
   const stats = study.fauna.getStats();
   const pct = (n: number) => Math.round(100 * n) + '%';
   if (animal) {
@@ -134,6 +146,7 @@ function render(now: number) {
   el('summary').innerHTML = Object.entries({
     animals: list.length,
     plants: study.flora.getLivingCount(),
+    nests: study.fauna.nests.length,
     births: stats.births,
     deaths: stats.deaths,
     migrations: stats.migrations,
@@ -156,6 +169,7 @@ function render(now: number) {
 }
 
 function init() {
+  search.cancel();
   study?.dispose();
   map = undefined;
   study = new FieldStudy(era.value as EraId);
@@ -218,7 +232,15 @@ toggle.onclick = () => {
   showMap = !showMap;
   changed();
 };
+jump.onclick = () => {
+  paused = true;
+  elapsed = 0;
+  if (search.active) search.cancel();
+  else search.start(study);
+  changed();
+};
 play.onclick = () => {
+  search.cancel();
   paused = !paused;
   changed();
 };
@@ -250,6 +272,18 @@ function frame(now: number) {
     return;
   }
   if (visible && !document.hidden) {
+    if (search.active) {
+      const parent = search.step(study);
+      if (!search.active) {
+        if (parent) serial = parent.mind.serial;
+        showMap = true;
+        changed();
+        if (!parent) set('log', label('noNest'));
+      } else set('clock', clockLabel(study.days) + ' …');
+      last = now;
+      requestAnimationFrame(frame);
+      return;
+    }
     if (!paused) elapsed += Math.min(0.12, Math.max(0, (now - last) / 1000)) * speed;
     if (elapsed >= 0.25) {
       const start = performance.now();
