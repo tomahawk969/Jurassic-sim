@@ -401,12 +401,15 @@ export class WorldLandmarks {
       const x = rng.range(-limit, limit);
       const z = rng.range(-limit, limit);
 
-      // Keep clear of initial player spawn overlook and caldera interior
+      // Keep clear of initial player spawn overlook, river channel, and caldera interior
       if (Math.hypot(x - spawn.x, z - spawn.z) < 13) continue;
+      if (terrain.isInRiverChannel(x, z, 2.5)) continue;
       const volDist = Math.hypot(x - volcano.x, z - volcano.z);
-      if (volDist < volcano.rimRadius * 1.45) continue;
+      if (volDist < volcano.rimRadius * 1.85) continue;
 
       const sample = terrain.sampleAt(x, z);
+      // Reject excessively steep cliff faces so boulders never overhang or float off edges
+      if (sample.slope > 0.52) continue;
       const isSteepHill = sample.slope > 0.23 && sample.height > waterLevel + 2.5;
       const isShorePromontory =
         sample.waterDepth === 0 &&
@@ -429,22 +432,31 @@ export class WorldLandmarks {
       }
       if (tooClose) continue;
 
-      const baseScale = isSteepHill ? rng.range(2.2, 5.4) : rng.range(1.3, 2.9);
-      const sx = baseScale * rng.range(0.85, 1.38);
-      const sy = baseScale * rng.range(0.55, 0.96);
-      const sz = baseScale * rng.range(0.82, 1.32);
+      const baseScale = isSteepHill ? rng.range(2.2, 5.0) : rng.range(1.3, 2.8);
+      const sx = baseScale * rng.range(0.85, 1.35);
+      const sy = baseScale * rng.range(0.55, 0.92);
+      const sz = baseScale * rng.range(0.82, 1.28);
 
-      // Sink bottom ~35% into slope so outcrops sit firmly grounded without floating edges
+      // Probe downhill perimeter corners and embed deeply based on both height & local slope
+      const minCornerH = Math.min(
+        terrain.getHeightAt(x + sx * 0.45, z),
+        terrain.getHeightAt(x - sx * 0.45, z),
+        terrain.getHeightAt(x, z + sz * 0.45),
+        terrain.getHeightAt(x, z - sz * 0.45),
+      );
+      const slopeEmbedY = sample.height - sy * (0.48 + sample.slope * 0.45);
+      const groundedY = Math.min(slopeEmbedY, minCornerH - sy * 0.12);
+
       this.outcropRecords.push({
         x,
-        y: sample.height - sy * 0.36,
+        y: groundedY,
         z,
         sx,
         sy,
         sz,
-        rx: rng.range(-0.18, 0.18),
+        rx: rng.range(-0.14, 0.14),
         ry: rng.range(0, Math.PI * 2),
-        rz: rng.range(-0.18, 0.18),
+        rz: rng.range(-0.14, 0.14),
         shade: rng.range(0.76, 1.24),
         warmth: rng.range(0, 1),
       });
@@ -479,50 +491,65 @@ export class WorldLandmarks {
     volcano: ReturnType<TerrainSystem['getVolcanoInfo']>,
   ): void {
     const maxCount = BASALT_BUDGET.high;
-    const clusterCount = 24;
+    const clusterCount = 34;
     const limit = WORLD_HALF_SIZE - 12;
+    const minRimClearance = volcano.rimRadius * 1.85;
+    const maxBasaltElevation = volcano.summitY - 18;
 
     for (let c = 0; c < clusterCount && this.basaltRecords.length < maxCount; c += 1) {
-      // Bias extra clusters near the volcano rim notch and mid-lower basalt ribs
+      // Ground columnar basalt clusters strictly on mid-to-lower volcanic flanks (never spiky on crater rim)
       const angle =
         c < 6
-          ? volcano.notchAngle + rng.range(-0.75, 0.75)
+          ? volcano.notchAngle + rng.range(-0.85, 0.85)
           : rng.range(0, Math.PI * 2);
-      const dist = volcano.baseRadius * rng.range(0.32, 0.86);
+      const minDist = Math.max(minRimClearance + 4, volcano.baseRadius * 0.44);
+      const dist = rng.range(minDist, volcano.baseRadius * 0.90);
       const cx = volcano.x + Math.cos(angle) * dist;
       const cz = volcano.z + Math.sin(angle) * dist;
 
       if (Math.abs(cx) > limit || Math.abs(cz) > limit) continue;
+      if (terrain.isInRiverChannel(cx, cz, 3.0)) continue;
       const centerSample = terrain.sampleAt(cx, cz);
-      if (centerSample.waterDepth > 0 || centerSample.height < terrain.waterLevel + 4) {
+      if (
+        centerSample.waterDepth > 0 ||
+        centerSample.height < terrain.waterLevel + 4 ||
+        centerSample.height > maxBasaltElevation ||
+        centerSample.slope > 0.56
+      ) {
         continue;
       }
 
       const pillars = rng.int(6, 10);
-      const clusterMaxH = rng.range(3.8, 7.6);
-      const clusterRadius = rng.range(0.65, 1.05);
+      // Broader, stepped natural basalt ledges instead of thin spiky needles
+      const clusterMaxH = rng.range(2.2, 4.4);
+      const clusterRadius = rng.range(0.95, 1.55);
 
       for (let p = 0; p < pillars && this.basaltRecords.length < maxCount; p += 1) {
         const ringAngle = (p / pillars) * Math.PI * 2 + rng.range(-0.25, 0.25);
-        const offsetR = p === 0 ? 0 : clusterRadius * rng.range(1.15, 2.55);
+        const offsetR = p === 0 ? 0 : clusterRadius * rng.range(0.95, 2.05);
         const px = cx + Math.cos(ringAngle) * offsetR;
         const pz = cz + Math.sin(ringAngle) * offsetR;
         if (Math.abs(px) > limit || Math.abs(pz) > limit) continue;
+        if (Math.hypot(px - volcano.x, pz - volcano.z) < minRimClearance) continue;
 
-        const py = terrain.getHeightAt(px, pz);
-        const hFactor = p === 0 ? 1.0 : rng.range(0.42, 0.88);
+        const pillarSample = terrain.sampleAt(px, pz);
+        if (pillarSample.height > maxBasaltElevation || pillarSample.waterDepth > 0) {
+          continue;
+        }
+        const hFactor = p === 0 ? 1.0 : rng.range(0.45, 0.86);
         const height = clusterMaxH * hFactor;
+        const radius = clusterRadius * rng.range(0.80, 1.12);
 
         this.basaltRecords.push({
           x: px,
-          y: py - 1.15, // firmly rooted in steep volcanic flank
+          y: pillarSample.height - height * 0.35 - radius * pillarSample.slope * 0.55,
           z: pz,
-          radius: clusterRadius * rng.range(0.76, 1.12),
+          radius,
           height,
           rotY: rng.range(0, Math.PI / 3),
-          tiltX: rng.range(-0.07, 0.07),
-          tiltZ: rng.range(-0.07, 0.07),
-          shade: rng.range(0.75, 1.25),
+          tiltX: rng.range(-0.04, 0.04),
+          tiltZ: rng.range(-0.04, 0.04),
+          shade: rng.range(0.75, 1.22),
         });
       }
     }

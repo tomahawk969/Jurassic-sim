@@ -17,7 +17,7 @@ export const WORLD_HALF_SIZE = 250;
 export const DEFAULT_WATER_LEVEL = 6.0;
 
 const CHUNK_GRID_COUNT = 4;
-const RIVER_SEGMENTS = 72;
+const RIVER_SEGMENTS = 112;
 const NORMAL_SAMPLE_STEP = 0.45;
 
 const QUALITY_GRID_SIZE: Record<QualityLevel, number> = {
@@ -284,11 +284,11 @@ export class TerrainSystem {
     this.detailNoise = new Noise2D(rng.fork('detail'));
     this.moistureNoise = new Noise2D(rng.fork('moisture'));
 
-    // 1. Seeded central lagoon placement and deep bathymetry parameters (diameter 110-145m, depth 14-18m).
+    // 1. Seeded central lagoon placement and deep bathymetry parameters (diameter 120-152m, depth 14-18m).
     const lakeRng = rng.fork('lake');
-    this.lakeX = lakeRng.range(-18, 18);
-    this.lakeZ = lakeRng.range(-18, 18);
-    this.lakeRadius = lakeRng.range(55, 72);
+    this.lakeX = lakeRng.range(-16, 16);
+    this.lakeZ = lakeRng.range(-16, 16);
+    this.lakeRadius = lakeRng.range(60, 76);
     this.lakeMaxDepth = lakeRng.range(14.0, 18.0);
     this.lakeLobePhase = lakeRng.range(0, Math.PI * 2);
     this.lakeLobePhase2 = lakeRng.range(0, Math.PI * 2);
@@ -600,9 +600,9 @@ export class TerrainSystem {
 
     const phase1 = rng.range(0, Math.PI * 2);
     const phase2 = rng.range(0, Math.PI * 2);
-    const amp1 = rng.range(12, 19);
-    const amp2 = rng.range(2.5, 4.5);
-    const baseHalfWidth = rng.range(22.0, 32.0);
+    const amp1 = rng.range(11, 17);
+    const amp2 = rng.range(2.0, 3.8);
+    const baseHalfWidth = rng.range(26.0, 38.0);
     const baseDepth = rng.range(8.2, 11.8);
 
     const rawPoints: Array<{ x: number; z: number; t: number }> = [];
@@ -681,12 +681,13 @@ export class TerrainSystem {
     let maxHalfWidth = baseHalfWidth;
     for (let i = 0; i < nodeCount; i += 1) {
       const curr = rawPoints[i];
-      // Narrower highland headwater gorge (t < 0.22) widening smoothly into a 45-65m valley channel.
+      // Narrower highland headwater gorge (t < 0.22) widening smoothly into a 52-76m valley channel
+      // and flaring cleanly into the central lagoon mouth.
       const widthScale =
-        0.46 + 0.50 * smoothstep(0.08, 0.34, curr.t) + 0.08 * smoothstep(0.68, 0.96, curr.t);
+        0.48 + 0.48 * smoothstep(0.08, 0.34, curr.t) + 0.14 * smoothstep(0.72, 0.98, curr.t);
       const halfWidth = baseHalfWidth * widthScale;
       const bedDepth = baseDepth * (0.94 + 0.08 * smoothstep(0.18, 0.86, curr.t));
-      const normalizedCurvature = Math.tanh(curvA[i] * 26.0);
+      const normalizedCurvature = Math.tanh(curvA[i] * 24.0);
 
       if (halfWidth > maxHalfWidth) {
         maxHalfWidth = halfWidth;
@@ -709,7 +710,7 @@ export class TerrainSystem {
       if (curr.z > maxZ) maxZ = curr.z;
     }
 
-    const pad = Math.ceil(maxHalfWidth * 2.15 + 8);
+    const pad = Math.ceil(maxHalfWidth * 2.35 + 10);
     this.riverMinX = minX - pad;
     this.riverMaxX = maxX + pad;
     this.riverMinZ = minZ - pad;
@@ -859,13 +860,13 @@ export class TerrainSystem {
     const coneProfile = Math.pow(1 - q, 2.35) * (1 + 2.35 * q);
     const coneHeight = this.volcanoConeAmplitude * coneProfile;
 
-    // Stepped lobate lava-flow benches/terraces along mid-flanks (staggered by azimuth).
-    const flowPhaseOffset = this.baseNoise.fbm(ux * 2.1 + 5.2, uz * 2.1 - 3.8, 2) * 1.75;
-    const benchStepH = 12.5;
+    // Gentle organic lava-flow undulations along mid-flanks (avoiding harsh horizontal stair-stepping).
+    const flowPhaseOffset = this.baseNoise.fbm(ux * 2.6 + 5.2, uz * 2.6 - 3.8, 2) * 2.4;
+    const benchStepH = 22.0;
     const benchU = coneHeight / benchStepH + flowPhaseOffset;
-    const midFlankMask = smoothstep(0.18, 0.34, q) * (1 - smoothstep(0.66, 0.88, q));
+    const midFlankMask = smoothstep(0.22, 0.42, q) * (1 - smoothstep(0.64, 0.88, q));
     const lavaBenches =
-      -((0.6 * Math.sin(benchU * Math.PI * 2)) / (Math.PI * 2)) * benchStepH * midFlankMask;
+      -((0.14 * Math.sin(benchU * Math.PI * 2)) / (Math.PI * 2)) * benchStepH * midFlankMask;
 
     // Deep radial erosion ravines (barrancos) and sharp basalt spine ridges (~8.5-11m relief).
     const twist = this.baseNoise.fbm(x * 0.017 + 7.4, z * 0.017 - 11.2, 2) * 0.38 * q;
@@ -1081,7 +1082,7 @@ export class TerrainSystem {
     const sideBlend = Math.tanh(proj.signedDist / Math.max(3.2, proj.halfWidth * 0.36));
     const innerFactor = sideBlend * proj.curvature * bendEnvelope * (1 - fordFactor * 0.65);
 
-    const bankOuterWidth = channelHalfWidth * (1.72 + innerFactor * 0.30);
+    const bankOuterWidth = channelHalfWidth * (1.88 + innerFactor * 0.28);
     if (proj.distance >= bankOuterWidth) {
       return currentHeight;
     }
@@ -1089,52 +1090,53 @@ export class TerrainSystem {
     // Shift the deep central thalweg smoothly toward the outer cut-bank on meanders
     // while keeping the shoreline anchored cleanly at |s| = 1.
     const s = proj.signedDist / channelHalfWidth;
-    const bendOffset = -proj.curvature * bendEnvelope * 0.16 * (1 - fordFactor * 0.8);
+    const bendOffset = -proj.curvature * bendEnvelope * 0.14 * (1 - fordFactor * 0.8);
     const shiftMask = 1 - smoothstep(0.0, 1.15, Math.abs(s));
     const rU = Math.abs(s - bendOffset * shiftMask);
 
-    // Upper highland headwaters (t < 0.22) cascade down into a deep plunge pool (t >= 0.24).
-    const plungeT = smoothstep(0.16, 0.25, proj.t);
-    const highlandLift = (1 - smoothstep(0.0, 0.21, proj.t)) * 18.5;
+    // Upper highland headwaters (t < 0.22) cascade smoothly into a continuous unbroken plunge pool & channel.
+    const plungeT = smoothstep(0.15, 0.23, proj.t);
+    const highlandLift = (1 - smoothstep(0.0, 0.20, proj.t)) * 18.5;
 
     // 3-tier river bathymetry cross-section:
     // 1. Deep central thalweg (8.0-12.0m deep, riverbed down to y = -6.0m)
     // 2. Mid-depth rocky/kelp shelf (2.0-5.8m deep) across rU = 0.44..0.76
     // 3. Gentle shallow bank shelf (0-1.45m deep) along outer margins for drinking,
     //    basking sandbars, and First-Person wading (MAX_WADE_DEPTH = 0.65m)
-    // 4. Smoothly blended shallow gravel fords (~0.30m deep) at t ≈ 0.45 and t ≈ 0.72
-    const fordDepth = 0.30;
+    // 4. Continuously submerged shallow gravel fords (~0.64m deep) at t ≈ 0.45 and t ≈ 0.72
+    //    so water never pinches into disconnected puddles even in dry season.
+    const fordDepth = 0.64;
     const thalwegDepth = lerp(proj.bedDepth, fordDepth, fordFactor);
     const normalMidShelfDepth = Math.min(
       thalwegDepth,
-      lerp(4.4, 2.8, innerFactor * 0.5 + 0.5),
+      lerp(4.6, 3.0, innerFactor * 0.5 + 0.5),
     );
-    const midShelfDepth = lerp(normalMidShelfDepth, thalwegDepth * 0.90, fordFactor);
+    const midShelfDepth = lerp(normalMidShelfDepth, thalwegDepth * 0.94, fordFactor);
     const normalBankShelfDepth = Math.min(
       midShelfDepth,
-      lerp(1.38, 0.72, innerFactor * 0.5 + 0.5),
+      lerp(1.42, 0.80, innerFactor * 0.5 + 0.5),
     );
-    const bankShelfDepth = lerp(normalBankShelfDepth, thalwegDepth * 0.80, fordFactor);
+    const bankShelfDepth = lerp(normalBankShelfDepth, thalwegDepth * 0.86, fordFactor);
 
-    const thalwegToMidT = smoothstep(0.28, 0.56, rU);
-    const midToBankT = smoothstep(0.58, 0.82, rU);
+    const thalwegToMidT = smoothstep(0.28, 0.58, rU);
+    const midToBankT = smoothstep(0.56, 0.84, rU);
     const midBlendDepth = lerp(thalwegDepth, midShelfDepth, thalwegToMidT);
     const submergedDepth = lerp(midBlendDepth, bankShelfDepth, midToBankT);
 
-    const shoreLipOffset = lerp(0.52, 0.26, clamp01(innerFactor));
-    const bankRiseT = smoothstep(0.78, 1.16, rU);
-    const microBed = this.detailNoise.sample(x * 0.09, z * 0.09) * lerp(0.14, 0.03, fordFactor);
+    const shoreLipOffset = lerp(0.46, 0.22, clamp01(innerFactor));
+    const bankRiseT = smoothstep(0.76, 1.24, rU);
+    const microBed = this.detailNoise.sample(x * 0.08, z * 0.08) * lerp(0.12, 0.03, fordFactor);
     const channelRelY = lerp(-submergedDepth * plungeT, shoreLipOffset, bankRiseT);
     const channelTarget =
       this.waterLevel + highlandLift + channelRelY + microBed * (1 - bankRiseT * 0.85);
 
-    const carveStart = channelHalfWidth * (0.98 + innerFactor * 0.12);
+    const carveStart = channelHalfWidth * (1.02 + innerFactor * 0.12);
     const rawCarve = 1 - smoothstep(carveStart, bankOuterWidth, proj.distance);
     const cutSharpness = clamp01(-innerFactor);
     const carveWeight = lerp(
       rawCarve,
       rawCarve * rawCarve * (3 - 2 * rawCarve),
-      cutSharpness * 0.45,
+      cutSharpness * 0.35,
     );
 
     const endFade = smoothstep(0.0, 0.06, proj.t);
@@ -1532,19 +1534,29 @@ export class TerrainSystem {
       this.evaluateVolcanoInternal(x, z, true);
       if (this.volcanoMetrics.active) {
         const vm = this.volcanoMetrics;
-        const radialMask = 1 - smoothstep(0.4, 0.94, vm.q);
-        const heightMask = smoothstep(17, 36, height);
+        const footNoise = this.baseNoise.fbm(x * 0.026 + 5.1, z * 0.026 - 9.4, 3) * 0.22;
+        const radialMask = 1 - smoothstep(0.32, 1.04, vm.q + footNoise * 0.42);
+        const foothillMask = clamp01(radialMask * smoothstep(10, 32, height + footNoise * 14.0));
+        const heightMask = smoothstep(16, 44, height + footNoise * 16.0);
         const basaltBlend = clamp01(radialMask * heightMask);
+
+        // Soft transitional volcanic-talus foothill apron so basalt blends gradually into valley loam.
+        const apronR = lerp(this.colorHill.r, this.colorRock.r, 0.48);
+        const apronG = lerp(this.colorHill.g, this.colorRock.g, 0.48);
+        const apronB = lerp(this.colorHill.b, this.colorRock.b, 0.48);
+        r = lerp(r, apronR, foothillMask * 0.52);
+        g = lerp(g, apronG, foothillMask * 0.52);
+        b = lerp(b, apronB, foothillMask * 0.52);
 
         r = lerp(r, this.colorVolcano.r, basaltBlend);
         g = lerp(g, this.colorVolcano.g, basaltBlend);
         b = lerp(b, this.colorVolcano.b, basaltBlend);
 
-        // Lighter weathered rock along exposed basalt spine ridges and lava-bench tops.
+        // Lighter weathered rock along exposed basalt spine ridges.
         const ridgeWeather = clamp01(
-          (vm.ridge * (0.62 + 0.38 * smoothstep(0.24, 0.58, slope)) + vm.benchRiser * 0.22) *
+          (vm.ridge * (0.62 + 0.38 * smoothstep(0.24, 0.58, slope)) + vm.benchRiser * 0.08) *
             basaltBlend *
-            0.82,
+            0.78,
         );
         const weatheredR = lerp(this.colorVolcano.r, this.colorRock.r, 0.62) * 1.12;
         const weatheredG = lerp(this.colorVolcano.g, this.colorRock.g, 0.62) * 1.12;

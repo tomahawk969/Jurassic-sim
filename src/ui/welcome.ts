@@ -95,6 +95,7 @@ export class LoadingOverlayController {
 export class WelcomeCardController {
   private readonly i18n: I18n;
   private readonly root: HTMLDivElement;
+  private readonly cardEl: HTMLDivElement;
   private readonly titleEl: HTMLHeadingElement;
   private readonly subtitleEl: HTMLParagraphElement;
   private readonly ctrlListEl: HTMLUListElement;
@@ -125,6 +126,8 @@ export class WelcomeCardController {
 
     const card = document.createElement('div');
     card.className = 'welcome-card glass-panel';
+    card.tabIndex = -1;
+    this.cardEl = card;
 
     this.titleEl = document.createElement('h2');
     this.titleEl.className = 'welcome-title';
@@ -174,7 +177,8 @@ export class WelcomeCardController {
     this.dontShowInput.checked = readWelcomeDismissed();
     this.refreshText();
     this.root.hidden = false;
-    this.startBtn.focus();
+    // Focus dialog container (not the button directly) so mouse/initial launch never shows a caret or double focus ring.
+    this.cardEl.focus({ preventScroll: true });
   }
 
   hide(): void {

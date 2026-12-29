@@ -40,9 +40,9 @@ export class CanopyAir {
           'gl_FragColor = vec4( color, opacity * ( 1.0 - getShadowMask() ) );',
           `
         float across=vBeam.x;
-        float profile=sin(across*PI);
-        float stripes=.64+.20*sin(20.*across)+.16*cos(41.*across);
-        float falloff=smoothstep(0.,.28,vBeam.y)*(1.-smoothstep(.63,1.,vBeam.y));
+        float profile=smoothstep(0.,.42,across)*(1.-smoothstep(.58,1.,across));
+        float stripes=.78+.12*sin(18.*across)+.10*cos(37.*across);
+        float falloff=smoothstep(0.,.38,vBeam.y)*(1.-smoothstep(.52,1.,vBeam.y));
         gl_FragColor=vec4(color,opacity*profile*profile*stripes*falloff*getShadowMask());
         `,
         );
@@ -129,7 +129,7 @@ export class CanopyAir {
     if (level === 'low' || strength < 0.07 || sun.y < 0.085) return;
     this.light.color.copy(sky.sunColor);
     this.light.opacity =
-      0.34 * strength * (0.42 + 0.72 * this.humidity) * (1 - weather.cloudCover * 0.83);
+      0.185 * strength * (0.42 + 0.72 * this.humidity) * (1 - weather.cloudCover * 0.83);
     for (const p of plants) {
       if (
         !p.active ||

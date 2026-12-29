@@ -1076,7 +1076,11 @@ export class SkySystem {
 
     const cloudUniforms = this.cloudMaterial.uniforms;
     (cloudUniforms.uCloudTint.value as THREE.Color).copy(this.tempCloudTint);
-    cloudUniforms.uOpacity.value = THREE.MathUtils.lerp(0.76, 0.94, Math.max(cover, storm));
+    // Keep 3D puffs lush in fair/partly cloudy skies, but soften opacity during heavy storms
+    // so they blend seamlessly into the procedural storm deck instead of reading like flat stickers.
+    const fairOpacity = THREE.MathUtils.lerp(0.68, 0.82, cover);
+    const stormFade = 1.0 - smoothstep(0.35, 0.92, storm) * 0.58;
+    cloudUniforms.uOpacity.value = fairOpacity * stormFade;
     (cloudUniforms.uSunDirection.value as THREE.Vector3).copy(this.sunDirection);
     (cloudUniforms.uSunColor.value as THREE.Color).copy(atmosphere.sunColor);
     cloudUniforms.uSunIntensity.value = atmosphere.sunIntensity;
@@ -2106,15 +2110,15 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
         float fineWisp = cloudNoise(pDir.xz * 4.8 + pDir.y * 3.4 + vec2(vPuffSeed * 11.3, 4.7));
         float combinedDensity = mix(density, fineWisp, 0.25);
 
-        // Deep wispy FBM silhouette carving removes any oval boundary and yields fluffy cumulus edges.
-        float fresnelCore = pow(max(localNdotV, 1e-4), 1.45);
-        float rimGuard = smoothstep(0.08, 0.56, localNdotV);
-        float edgeCarve = (combinedDensity - 0.52) * mix(1.22, 0.45, fresnelCore);
-        float edgeFeather = smoothstep(0.16, 0.84, fresnelCore + edgeCarve) * rimGuard;
+        // Deep wispy FBM silhouette carving + soft Fresnel feathering removes any hard polygonal edges.
+        float fresnelCore = pow(max(ndotv, 1e-4), 1.85);
+        float rimGuard = smoothstep(0.14, 0.66, ndotv);
+        float edgeCarve = (combinedDensity - 0.50) * mix(1.48, 0.56, fresnelCore);
+        float edgeFeather = smoothstep(0.20, 0.88, fresnelCore + edgeCarve) * rimGuard;
         edgeFeather = edgeFeather * edgeFeather * (3.0 - 2.0 * edgeFeather);
 
-        // Gently thin night clouds in clear skies so stars and moonlight remain unobstructed.
-        float nightAlphaScale = mix(1.0, 0.52 + 0.42 * uStormDarkening, uNightWeight);
+        // Gently thin night clouds in clear skies and dissolve storm puffs softly into the overcast deck.
+        float nightAlphaScale = mix(1.0, 0.52 + 0.36 * uStormDarkening, uNightWeight);
         float alpha = uOpacity * edgeFeather * nightAlphaScale;
         if (alpha <= 0.004) {
           discard;
@@ -2194,6 +2198,13 @@ function createCloudMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         vec3 litCloud = baseLit * vInstanceColor * uCloudTint * (0.84 + 0.32 * combinedDensity)
           + sunSilver + moonSilver;
+        // Blend storm puff color seamlessly into the sky-dome storm deck so clouds look volumetric, not pasted.
+        vec3 stormDeckColor = mix(uSkyHorizonColor, uSkyTopColor, 0.44);
+        litCloud = mix(
+          litCloud,
+          stormDeckColor * (0.86 + 0.24 * combinedDensity),
+          uStormDarkening * 0.72
+        );
         litCloud += vec3(0.76, 0.86, 1.0) * uLightningFlash * (0.26 + 0.40 * (1.0 - verticalHeight));
 
         // Exponential distance fog matching scene.fog (FogExp2).

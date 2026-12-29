@@ -145,33 +145,33 @@ const PAD_BUDGET: Record<QualityLevel, number> = {
 };
 
 const PEBBLE_BUDGET: Record<QualityLevel, number> = {
-  low: 110,
-  medium: 250,
-  high: 440,
+  low: 220,
+  medium: 480,
+  high: 900,
 };
 
 const KELP_BUDGET: Record<QualityLevel, number> = {
-  low: 140,
-  medium: 320,
-  high: 560,
+  low: 180,
+  medium: 420,
+  high: 850,
 };
 
 const BOULDER_BUDGET: Record<QualityLevel, number> = {
-  low: 32,
-  medium: 72,
-  high: 120,
+  low: 80,
+  medium: 180,
+  high: 320,
 };
 
 const DRIFTWOOD_BUDGET: Record<QualityLevel, number> = {
-  low: 14,
-  medium: 32,
-  high: 54,
+  low: 25,
+  medium: 55,
+  high: 95,
 };
 
 const FISH_BUDGET: Record<QualityLevel, number> = {
   low: 36,
-  medium: 76,
-  high: 128,
+  medium: 72,
+  high: 120,
 };
 
 const DRAGONFLY_BUDGET: Record<QualityLevel, number> = {
@@ -1053,17 +1053,17 @@ export class LivingWaterfront {
     const waterY = this.terrain.waterLevel;
 
     // Lakebed shallow-to-mid margin cobbles
-    const lakeAttempts = maxCount * 4;
-    for (let k = 0; k < lakeAttempts && this.pebbleRecords.length < maxCount * 0.58; k += 1) {
+    const lakeAttempts = maxCount * 5;
+    for (let k = 0; k < lakeAttempts && this.pebbleRecords.length < maxCount * 0.56; k += 1) {
       const ang = rng.range(0, Math.PI * 2);
-      const rad = lake.radius * rng.range(0.56, 1.12);
+      const rad = lake.radius * rng.range(0.50, 1.14);
       const x = lake.center.x + Math.cos(ang) * rad;
       const z = lake.center.y + Math.sin(ang) * rad;
       const h = this.terrain.getHeightAt(x, z);
       const depth = waterY - h;
-      if (depth < 0.06 || depth > 2.6) continue;
+      if (depth < 0.06 || depth > 3.6) continue;
 
-      const r = rng.range(0.14, 0.46);
+      const r = rng.range(0.14, 0.48);
       this.pebbleRecords.push({
         x,
         y: h - r * 0.14,
@@ -1079,34 +1079,36 @@ export class LivingWaterfront {
     }
 
     // Riverbed cobbles along bank shelves, clear channel margins, and gravel fords
-    for (let i = 0; i < river.length && this.pebbleRecords.length < maxCount; i += 1) {
-      const node = river[i];
-      if (node.t < 0.22) continue;
-      const perpX = -node.tz;
-      const perpZ = node.tx;
-      const perNode = rng.int(3, 6);
-      for (let j = 0; j < perNode && this.pebbleRecords.length < maxCount; j += 1) {
-        const side = rng.range(-1, 1) * node.halfWidth * 1.04;
-        const along = rng.range(-2.2, 2.2);
-        const x = node.x + perpX * side + node.tx * along;
-        const z = node.z + perpZ * side + node.tz * along;
-        const h = this.terrain.getHeightAt(x, z);
-        const depth = waterY - h;
-        if (depth < 0.05 || depth > 2.8) continue;
+    for (let pass = 0; pass < 2 && this.pebbleRecords.length < maxCount; pass += 1) {
+      for (let i = 0; i < river.length && this.pebbleRecords.length < maxCount; i += 1) {
+        const node = river[i];
+        if (node.t < 0.22) continue;
+        const perpX = -node.tz;
+        const perpZ = node.tx;
+        const perNode = rng.int(4, 8);
+        for (let j = 0; j < perNode && this.pebbleRecords.length < maxCount; j += 1) {
+          const side = rng.range(-1, 1) * node.halfWidth * 1.06;
+          const along = rng.range(-2.6, 2.6);
+          const x = node.x + perpX * side + node.tx * along;
+          const z = node.z + perpZ * side + node.tz * along;
+          const h = this.terrain.getHeightAt(x, z);
+          const depth = waterY - h;
+          if (depth < 0.05 || depth > 3.8) continue;
 
-        const r = rng.range(0.16, 0.52);
-        this.pebbleRecords.push({
-          x,
-          y: h - r * 0.16,
-          z,
-          sx: r * rng.range(0.85, 1.32),
-          sy: r * rng.range(0.3, 0.54),
-          sz: r * rng.range(0.8, 1.25),
-          rotY: rng.range(0, Math.PI * 2),
-          tiltX: rng.range(-0.16, 0.16),
-          tiltZ: rng.range(-0.16, 0.16),
-          tone: rng.next(),
-        });
+          const r = rng.range(0.16, 0.54);
+          this.pebbleRecords.push({
+            x,
+            y: h - r * 0.16,
+            z,
+            sx: r * rng.range(0.85, 1.32),
+            sy: r * rng.range(0.3, 0.54),
+            sz: r * rng.range(0.8, 1.25),
+            rotY: rng.range(0, Math.PI * 2),
+            tiltX: rng.range(-0.16, 0.16),
+            tiltZ: rng.range(-0.16, 0.16),
+            tone: rng.next(),
+          });
+        }
       }
     }
   }
@@ -1153,16 +1155,13 @@ export class LivingWaterfront {
 
       const s = this.terrain.sampleAt(x, z);
       const depth = waterY - s.height;
-      // Root on mid-to-deep river & lagoon shelves (1.5-10.0m) so kelp frames underwater canyons
-      if (depth < 1.5 || depth > 10.0 || s.slope > 0.62) return false;
+      // Root in lush clustered groves along 1.2-11.0m river & lagoon shelves
+      if (depth < 1.2 || depth > 11.0 || s.slope > 0.64) return false;
 
-      const maxSafeHeight = Math.max(0.45, depth - 0.85);
-      const targetHeight = Math.min(
-        maxSafeHeight,
-        Math.max(0.55, depth * rng.range(0.28, 0.48)),
-      );
-      const scaleY = Math.min(3.25, targetHeight);
-      const scaleX = rng.range(0.72, 1.18);
+      const maxSafeHeight = Math.max(0.55, depth - 0.65);
+      const desiredHeight = rng.range(1.2, 4.8) * (0.48 + 0.52 * clamp01((depth - 1.2) / 6.5));
+      const scaleY = Math.min(maxSafeHeight, Math.max(0.55, desiredHeight));
+      const scaleX = rng.range(0.75, 1.25);
       const rotY = rng.range(0, Math.PI * 2);
 
       this.terrain.getRiverFlowAt(x, z, this.flowScratch);
@@ -1189,39 +1188,39 @@ export class LivingWaterfront {
         rotY,
         localFlowX,
         localFlowZ,
-        depthNorm: clamp01((depth - 1.5) / 8.5),
+        depthNorm: clamp01((depth - 1.2) / 9.8),
         tone: rng.next(),
       });
       return true;
     };
 
-    // 1. Lagoon mid-depth shelf kelp beds (1.5-10.0m ring around abyssal bowl)
-    const lakeTarget = Math.floor(maxCount * 0.54);
-    for (let c = 0; c < 110 && this.kelpRecords.length < lakeTarget; c += 1) {
+    // 1. Lagoon mid-depth shelf kelp groves (1.2-11.0m ring around abyssal bowl)
+    const lakeTarget = Math.floor(maxCount * 0.52);
+    for (let c = 0; c < 150 && this.kelpRecords.length < lakeTarget; c += 1) {
       const ang = rng.range(0, Math.PI * 2);
-      const rad = lake.radius * rng.range(0.46, 0.94);
+      const rad = lake.radius * rng.range(0.42, 0.95);
       const cx = lake.center.x + Math.cos(ang) * rad;
       const cz = lake.center.y + Math.sin(ang) * rad;
       const centerDepth = waterY - this.terrain.getHeightAt(cx, cz);
-      if (centerDepth < 1.5 || centerDepth > 10.0) continue;
+      if (centerDepth < 1.2 || centerDepth > 11.0) continue;
 
-      const patchSize = rng.int(6, 13);
+      const patchSize = rng.int(8, 16);
       for (let i = 0; i < patchSize && this.kelpRecords.length < lakeTarget; i += 1) {
-        tryAddKelp(cx + rng.range(-4.5, 4.5), cz + rng.range(-4.5, 4.5));
+        tryAddKelp(cx + rng.range(-5.2, 5.2), cz + rng.range(-5.2, 5.2));
       }
     }
 
-    // 2. Riverbed kelp beds swaying along mid-depth shelves & deep channels (skipping gravel fords)
+    // 2. Riverbed kelp groves swaying along widened river shelves & deep bends
     for (let pass = 0; pass < 3 && this.kelpRecords.length < maxCount; pass += 1) {
       for (let i = 0; i < river.length && this.kelpRecords.length < maxCount; i += 1) {
         const node = river[i];
-        if (node.t < 0.22 || node.t > 0.96) continue;
+        if (node.t < 0.22 || node.t > 0.97) continue;
         const perpX = -node.tz;
         const perpZ = node.tx;
-        const tufts = rng.int(3, 6);
+        const tufts = rng.int(4, 8);
         for (let j = 0; j < tufts && this.kelpRecords.length < maxCount; j += 1) {
           const side = rng.range(-0.92, 0.92) * node.halfWidth;
-          const along = rng.range(-3.0, 3.0);
+          const along = rng.range(-3.5, 3.5);
           const x = node.x + perpX * side + node.tx * along;
           const z = node.z + perpZ * side + node.tz * along;
           tryAddKelp(x, z);
@@ -1314,17 +1313,17 @@ export class LivingWaterfront {
       return true;
     };
 
-    // 1. Deep riverbed boulders along channel floor and bends
-    const riverTarget = Math.floor(maxCount * 0.52);
-    for (let pass = 0; pass < 3 && this.boulderRecords.length < riverTarget; pass += 1) {
+    // 1. Deep riverbed boulders along channel floor, shelves, and bends
+    const riverTarget = Math.floor(maxCount * 0.54);
+    for (let pass = 0; pass < 5 && this.boulderRecords.length < riverTarget; pass += 1) {
       for (let i = 0; i < river.length && this.boulderRecords.length < riverTarget; i += 1) {
         const node = river[i];
         if (node.t < 0.22 || node.t > 0.96) continue;
-        if (!rng.chance(0.58)) continue;
+        if (!rng.chance(0.72)) continue;
         const perpX = -node.tz;
         const perpZ = node.tx;
-        const side = rng.range(-0.84, 0.84) * node.halfWidth;
-        const along = rng.range(-2.4, 2.4);
+        const side = rng.range(-0.88, 0.88) * node.halfWidth;
+        const along = rng.range(-3.2, 3.2);
         tryAddBoulder(
           node.x + perpX * side + node.tx * along,
           node.z + perpZ * side + node.tz * along,
@@ -1332,11 +1331,11 @@ export class LivingWaterfront {
       }
     }
 
-    // 2. Submerged mossy lakebed boulders
-    const lakeAttempts = maxCount * 6;
+    // 2. Submerged mossy lagoon boulders & rock outcrops
+    const lakeAttempts = maxCount * 7;
     for (let k = 0; k < lakeAttempts && this.boulderRecords.length < maxCount; k += 1) {
       const ang = rng.range(0, Math.PI * 2);
-      const rad = lake.radius * Math.sqrt(rng.range(0.03, 0.9));
+      const rad = lake.radius * Math.sqrt(rng.range(0.03, 0.92));
       const x = lake.center.x + Math.cos(ang) * rad;
       const z = lake.center.y + Math.sin(ang) * rad;
       tryAddBoulder(x, z);
@@ -1428,29 +1427,29 @@ export class LivingWaterfront {
       return true;
     };
 
-    // 1. Sunken logs swept along the river channel (roughly current-aligned)
-    const riverTarget = Math.floor(maxCount * 0.52);
-    for (let pass = 0; pass < 6 && this.driftwoodRecords.length < riverTarget; pass += 1) {
+    // 1. Sunken logs swept along river bends and deep pools (roughly current-aligned)
+    const riverTarget = Math.floor(maxCount * 0.54);
+    for (let pass = 0; pass < 8 && this.driftwoodRecords.length < riverTarget; pass += 1) {
       for (let i = 0; i < river.length && this.driftwoodRecords.length < riverTarget; i += 1) {
         const node = river[i];
-        if (node.t < 0.24 || node.t > 0.94) continue;
-        if (!rng.chance(0.45)) continue;
+        if (node.t < 0.23 || node.t > 0.95) continue;
+        if (!rng.chance(0.55)) continue;
         const perpX = -node.tz;
         const perpZ = node.tx;
-        const side = rng.range(-0.68, 0.68) * node.halfWidth;
-        const along = rng.range(-2.5, 2.5);
+        const side = rng.range(-0.75, 0.75) * node.halfWidth;
+        const along = rng.range(-3.0, 3.0);
         const x = node.x + perpX * side + node.tx * along;
         const z = node.z + perpZ * side + node.tz * along;
-        const flowYaw = Math.atan2(node.tx, node.tz) + rng.range(-0.42, 0.42);
+        const flowYaw = Math.atan2(node.tx, node.tz) + rng.range(-0.48, 0.48);
         tryAddLog(x, z, flowYaw);
       }
     }
 
-    // 2. Fallen ancient trunks settled on the lake floor
-    const lakeAttempts = maxCount * 8;
+    // 2. Fallen ancient trunks settled on the lagoon floor & shelves
+    const lakeAttempts = maxCount * 10;
     for (let k = 0; k < lakeAttempts && this.driftwoodRecords.length < maxCount; k += 1) {
       const ang = rng.range(0, Math.PI * 2);
-      const rad = lake.radius * Math.sqrt(rng.range(0.05, 0.86));
+      const rad = lake.radius * Math.sqrt(rng.range(0.04, 0.88));
       const x = lake.center.x + Math.cos(ang) * rad;
       const z = lake.center.y + Math.sin(ang) * rad;
       tryAddLog(x, z, rng.range(0, Math.PI * 2));
@@ -1505,7 +1504,7 @@ export class LivingWaterfront {
     const profile =
       eraId === 'triassic'
         ? {
-            lakeSchools: 5,
+            lakeSchools: 7,
             depthMin: 0.66,
             depthMax: 0.84,
             minBedClearance: 0.24,
@@ -1515,7 +1514,7 @@ export class LivingWaterfront {
           }
         : eraId === 'cretaceous'
           ? {
-              lakeSchools: 5,
+              lakeSchools: 7,
               depthMin: 0.46,
               depthMax: 0.68,
               minBedClearance: 0.22,
@@ -1524,7 +1523,7 @@ export class LivingWaterfront {
               scaleMax: 0.56,
             }
           : {
-              lakeSchools: 6,
+              lakeSchools: 8,
               depthMin: 0.32,
               depthMax: 0.54,
               minBedClearance: 0.20,
@@ -1560,22 +1559,24 @@ export class LivingWaterfront {
       });
     }
 
-    // 2. Deep river channel patrolling schools (placed across deep reaches between shallow fords at t ≈ 0.45 and t ≈ 0.72)
+    // 2. Deep river channel patrolling schools distributed across the entire wide continuous river
     if (river.length >= 12) {
       const riverReaches: ReadonlyArray<[number, number]> =
         eraId === 'cretaceous'
           ? [
-              [0.24, 0.39],
-              [0.28, 0.41],
-              [0.50, 0.66],
-              [0.77, 0.91],
-              [0.82, 0.95],
+              [0.23, 0.38],
+              [0.30, 0.42],
+              [0.49, 0.66],
+              [0.54, 0.69],
+              [0.76, 0.91],
+              [0.82, 0.96],
             ]
           : [
-              [0.24, 0.39],
-              [0.50, 0.66],
-              [0.77, 0.91],
-              [0.82, 0.95],
+              [0.23, 0.39],
+              [0.31, 0.43],
+              [0.49, 0.67],
+              [0.76, 0.91],
+              [0.82, 0.96],
             ];
 
       for (let rIdx = 0; rIdx < riverReaches.length; rIdx += 1) {

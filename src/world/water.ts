@@ -9,9 +9,9 @@ import type { SkyAtmosphereOutput } from './sky';
 import type { TerrainSystem } from './terrain';
 
 const SUBDIVISIONS_BY_QUALITY: Record<QualityLevel, number> = {
-  low: 72,
-  medium: 112,
-  high: 144,
+  low: 128,
+  medium: 192,
+  high: 256,
 };
 
 /**
@@ -544,8 +544,15 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
       }
 
       void main() {
+        // Perturb shoreline threshold with low-frequency organic world noise so water
+        // hugs riverbanks and coves seamlessly with zero polygonal sawtooth stair-stepping.
+        float shoreEdgeNoise =
+          valueNoise(vWorldPos.xz * 0.42 + vec2(3.7, -6.1)) * 0.65 +
+          valueNoise(vWorldPos.xz * 1.05 - vec2(8.3, 2.9)) * 0.35;
+        float organicDepth = vDepth + (shoreEdgeNoise - 0.5) * 0.16;
+
         // Discard dry land pixels cleanly to prevent z-fighting on terrain slopes.
-        if (vDepth <= -0.15) {
+        if (organicDepth <= -0.15) {
           discard;
         }
 
@@ -614,7 +621,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         vec3 Lm = normalize(uMoonDirection);
 
         // Subtle broken shoreline foam advected cleanly via dual-phase flow + breeze.
-        float shoreBand = smoothstep(-0.04, 0.04, vDepth) * (1.0 - smoothstep(0.05, 0.30, vDepth));
+        float shoreBand = smoothstep(-0.05, 0.05, organicDepth) * (1.0 - smoothstep(0.06, 0.34, organicDepth));
         float foam = 0.0;
         if (shoreBand > 0.002) {
           float fPhase0 = fract(uTime * 0.18);
@@ -662,7 +669,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         float totalFoam = clamp(foam + rapidsFoam, 0.0, 0.88);
         vec3 foamColor = mix(uSkyHorizonColor, vec3(0.88, 0.90, 0.86) * ambientScale, 0.65);
-        float shoreAlpha = smoothstep(-0.08, 0.20, vDepth);
+        float shoreAlpha = smoothstep(-0.08, 0.32, organicDepth);
 
         vec3 surfaceColor;
         float alpha;

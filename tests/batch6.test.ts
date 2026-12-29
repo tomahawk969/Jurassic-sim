@@ -25,6 +25,7 @@ import { I18n } from '../src/ui/i18n';
 import { MinimapController, type MinimapFrame } from '../src/ui/minimap';
 import { AnimalTraces } from '../src/world/animalTraces';
 import { CanopyAir } from '../src/world/canopyAir';
+import { WorldLandmarks } from '../src/world/landmarks';
 import { SkySystem, type SkyAtmosphereOutput } from '../src/world/sky';
 import { TerrainSystem, WORLD_HALF_SIZE, WORLD_SIZE } from '../src/world/terrain';
 import { WaterSystem } from '../src/world/water';
@@ -113,12 +114,14 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           const waterMat = water.mesh.material as THREE.Material;
           expect(waterMat.side).toBe(THREE.DoubleSide);
           water.update(12.5, createMockAtmosphere(), createMockWeather(), 0);
+          // High-res water mesh on low quality uses 128x128 subdivisions matching terrain grid.
+          expect(water.mesh.geometry.getAttribute('position').count).toBe(129 * 129);
 
           const wl = terrain.waterLevel;
           const riverPath = terrain.getRiverPath();
-          expect(riverPath.length).toBeGreaterThan(40);
+          expect(riverPath.length).toBeGreaterThanOrEqual(112);
 
-          // Verify widened river channel (halfWidth 22..32m, total width 45..65m) and deep thalweg (8.0..12.0m).
+          // Verify widened continuous river channel (halfWidth 26..38m, total width 52..76m) and deep thalweg (8.0..12.0m).
           let maxHalfWidth = 0;
           let maxRiverThalweg = 0;
           const perpOffsets = [-0.45, -0.22, 0, 0.22, 0.45];
@@ -126,6 +129,11 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           for (const node of riverPath) {
             if (node.t >= 0.38 && node.t <= 0.88) {
               if (node.halfWidth > maxHalfWidth) maxHalfWidth = node.halfWidth;
+            }
+            // Verify 100% continuous unbroken water connectivity from plunge pool to lagoon
+            if (node.t >= 0.25 && node.t <= 0.98) {
+              const centerDepth = wl - terrain.getHeightAt(node.x, node.z);
+              expect(centerDepth, `${eraId}/${seed} t=${node.t.toFixed(2)} pinched dry`).toBeGreaterThanOrEqual(0.45);
             }
             const nearFord =
               Math.abs(node.t - 0.45) < 0.08 || Math.abs(node.t - 0.72) < 0.08;
@@ -143,15 +151,15 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
               }
             }
           }
-          expect(maxHalfWidth).toBeGreaterThanOrEqual(21.5);
-          expect(maxHalfWidth).toBeLessThanOrEqual(34.0);
+          expect(maxHalfWidth).toBeGreaterThanOrEqual(25.0);
+          expect(maxHalfWidth).toBeLessThanOrEqual(44.0);
           expect(maxRiverThalweg).toBeGreaterThanOrEqual(8.0);
-          expect(maxRiverThalweg).toBeLessThanOrEqual(12.6);
+          expect(maxRiverThalweg).toBeLessThanOrEqual(12.8);
 
-          // Verify central lagoon expanded radius (55..72m) & abyssal swimming bowl (14.0..18.0m).
+          // Verify central lagoon expanded radius (60..76m) & abyssal swimming bowl (14.0..18.0m).
           const lake = terrain.getLakeInfo();
-          expect(lake.radius).toBeGreaterThanOrEqual(55);
-          expect(lake.radius).toBeLessThanOrEqual(72);
+          expect(lake.radius).toBeGreaterThanOrEqual(60);
+          expect(lake.radius).toBeLessThanOrEqual(76);
           let lakeMaxDepth = wl - terrain.getHeightAt(lake.center.x, lake.center.y);
           for (let a = 0; a < 12; a += 1) {
             const ang = (a / 12) * Math.PI * 2;
@@ -166,7 +174,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           expect(lakeMaxDepth).toBeGreaterThanOrEqual(14.0);
           expect(lakeMaxDepth).toBeLessThanOrEqual(18.5);
 
-          // Verify two crossable shallow gravel fords around t ≈ 0.45 and t ≈ 0.72 (~0.30m deep).
+          // Verify two continuously submerged shallow crossings around t ≈ 0.45 and t ≈ 0.72 (~0.55..0.75m deep).
           for (const fordT of [0.45, 0.72]) {
             let closest = riverPath[0];
             let bestDiff = Infinity;
@@ -178,8 +186,8 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
               }
             }
             const fordDepth = wl - terrain.getHeightAt(closest.x, closest.z);
-            expect(fordDepth).toBeGreaterThan(0.14);
-            expect(fordDepth).toBeLessThan(0.48);
+            expect(fordDepth).toBeGreaterThanOrEqual(0.48);
+            expect(fordDepth).toBeLessThanOrEqual(0.88);
           }
         } finally {
           water.dispose();
@@ -221,9 +229,14 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
         waterfront.applyQuality(QUALITY_PRESETS.high);
         const highCounts = waterfront.getCounts();
         expect(highCounts.kelp).toBeGreaterThan(lowCounts.kelp);
+        expect(highCounts.kelp).toBeGreaterThanOrEqual(600);
         expect(highCounts.boulders).toBeGreaterThan(lowCounts.boulders);
+        expect(highCounts.boulders).toBeGreaterThanOrEqual(200);
         expect(highCounts.driftwood).toBeGreaterThan(lowCounts.driftwood);
+        expect(highCounts.driftwood).toBeGreaterThanOrEqual(55);
+        expect(highCounts.pebbles).toBeGreaterThanOrEqual(500);
         expect(highCounts.fish).toBeGreaterThan(lowCounts.fish);
+        expect(highCounts.fish).toBeGreaterThanOrEqual(100);
         expect(highCounts.godRays).toBeGreaterThan(lowCounts.godRays);
 
         // Above water -> god-rays stay hidden; submerged in daytime -> visible; underwater at night -> hidden.
@@ -507,6 +520,13 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
             .getPool()
             .find((r) => r.active && r.speciesId === 'leptocleidus' && r.state !== 'die')!;
           const deepSpot = swimSpots[0];
+          // Keep predators far from deepSpot so the breathing test is not interrupted by a flee dive.
+          for (const pred of fauna.getPool()) {
+            if (pred.active && pred.speciesId === 'deinosuchus') {
+              pred.x = -210;
+              pred.z = -210;
+            }
+          }
           Object.assign(lepto, {
             x: deepSpot.x,
             z: deepSpot.z,
@@ -1104,6 +1124,45 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
       expect(tickerEl.hidden).toBe(true);
     } finally {
       (globalThis as unknown as { document: unknown }).document = origDocument;
+    }
+  });
+
+  it('grounds all WorldLandmarks outcrops cleanly and keeps volcano crater rim free of spiky basalt columns', () => {
+    const era = getEraConfig('cretaceous');
+    const terrain = new TerrainSystem('jurassic-valley-001', QUALITY_PRESETS.low, era);
+    const landmarks = new WorldLandmarks(terrain, era, 'jurassic-valley-001', QUALITY_PRESETS.high);
+
+    try {
+      const volcano = terrain.getVolcanoInfo();
+      const outcrops = (
+        landmarks as unknown as {
+          outcropRecords: Array<{ x: number; y: number; z: number; sy: number }>;
+        }
+      ).outcropRecords;
+      const basalts = (
+        landmarks as unknown as {
+          basaltRecords: Array<{ x: number; y: number; z: number; height: number }>;
+        }
+      ).basaltRecords;
+
+      expect(outcrops.length).toBeGreaterThan(20);
+      for (const o of outcrops) {
+        const sample = terrain.sampleAt(o.x, o.z);
+        expect(sample.slope).toBeLessThanOrEqual(0.52 + 1e-6);
+        expect(o.y).toBeLessThan(sample.height - o.sy * 0.45);
+      }
+
+      expect(basalts.length).toBeGreaterThan(20);
+      for (const b of basalts) {
+        const dist = Math.hypot(b.x - volcano.x, b.z - volcano.z);
+        const groundY = terrain.getHeightAt(b.x, b.z);
+        expect(dist).toBeGreaterThanOrEqual(volcano.rimRadius * 1.85 - 1e-4);
+        expect(groundY).toBeLessThanOrEqual(volcano.summitY - 18 + 1e-4);
+        expect(b.y).toBeLessThanOrEqual(groundY - b.height * 0.35 + 1e-4);
+      }
+    } finally {
+      landmarks.dispose();
+      terrain.dispose();
     }
   });
 });
