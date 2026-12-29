@@ -7,6 +7,8 @@ import type {
 const MUTE_STORAGE_KEY = 'dino-sim-muted';
 const MASTER_VOLUME = 0.72;
 const MUTE_RAMP_SECONDS = 0.08;
+const UNDERWATER_LOWPASS_HZ = 360;
+const ABOVE_WATER_LOWPASS_HZ = 20000;
 const ANIMAL_CALL_MIN_INTERVAL_SEC = 5.0;
 const ANIMAL_CALL_MAX_INTERVAL_SEC = 11.0;
 
@@ -198,6 +200,7 @@ export class SoundscapeManager {
   // Master bus and shared buffers
   private masterGain: GainNode | null = null;
   private submixBus: GainNode | null = null;
+  private underwaterFilter: BiquadFilterNode | null = null;
   private whiteNoiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
 
@@ -388,10 +391,23 @@ export class SoundscapeManager {
     const volcano = clamp01(input.volcanoIntensity);
     const wildfire = clamp01(input.wildfireIntensity);
     const meteorPhase = input.meteorPhase;
+    const cameraUnderwater = input.cameraUnderwater === true;
 
     const isMeteorAftermath = meteorPhase === 'aftermath';
     const isMeteorCataclysm =
       meteorPhase === 'impact' || meteorPhase === 'shockwave';
+
+    // 0. Master underwater lowpass muffling
+    if (this.underwaterFilter) {
+      const targetCutoff = cameraUnderwater
+        ? UNDERWATER_LOWPASS_HZ
+        : ABOVE_WATER_LOWPASS_HZ;
+      this.underwaterFilter.frequency.setTargetAtTime(
+        targetCutoff,
+        now,
+        cameraUnderwater ? 0.12 : 0.16,
+      );
+    }
 
     // 1. Wind layer modulation
     if (this.windFilter && this.windGain && this.windGustDepth) {
@@ -613,6 +629,7 @@ export class SoundscapeManager {
     this.initialized = false;
     this.masterGain = null;
     this.submixBus = null;
+    this.underwaterFilter = null;
     this.whiteNoiseBuffer = null;
     this.pinkNoiseBuffer = null;
     this.windFilter = null;
@@ -651,9 +668,14 @@ export class SoundscapeManager {
     this.whiteNoiseBuffer = createWhiteNoiseBuffer(ctx, 3.0, 0x1337beef);
     this.pinkNoiseBuffer = createPinkNoiseBuffer(ctx, 4.0, 0x517cc1b7);
 
-    // Master submix -> gentle limiter compressor -> master gain -> destination
+    // Master submix -> underwater lowpass filter -> gentle limiter compressor -> master gain -> destination
     const submixBus = ctx.createGain();
     submixBus.gain.value = 1.0;
+
+    const underwaterFilter = ctx.createBiquadFilter();
+    underwaterFilter.type = 'lowpass';
+    underwaterFilter.frequency.value = ABOVE_WATER_LOWPASS_HZ;
+    underwaterFilter.Q.value = 0.75;
 
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -10;
@@ -665,13 +687,15 @@ export class SoundscapeManager {
     const masterGain = ctx.createGain();
     masterGain.gain.value = this.muted ? 0 : MASTER_VOLUME;
 
-    submixBus.connect(compressor);
+    submixBus.connect(underwaterFilter);
+    underwaterFilter.connect(compressor);
     compressor.connect(masterGain);
     masterGain.connect(ctx.destination);
 
     this.submixBus = submixBus;
+    this.underwaterFilter = underwaterFilter;
     this.masterGain = masterGain;
-    this.continuousNodes.push(submixBus, compressor, masterGain);
+    this.continuousNodes.push(submixBus, underwaterFilter, compressor, masterGain);
 
     // --- Layer 1: Wind (pink noise + lowpass + slow gust LFO + high canopy whistle) ---
     const windSource = this.createLoopingSource(ctx, this.pinkNoiseBuffer);
@@ -1381,6 +1405,24 @@ export class SoundscapeManager {
       case 'pterosaur':
         this.playPterosaurCry(attenuation, callPan);
         break;
+      case 'phytosaur':
+        this.playPhytosaurBellow(attenuation, callPan);
+        break;
+      case 'proganochelys':
+        this.playProganochelysGrunt(attenuation, callPan);
+        break;
+      case 'goniopholis':
+        this.playGoniopholisBark(attenuation, callPan);
+        break;
+      case 'deinosuchus':
+        this.playDeinosuchusRoar(attenuation, callPan);
+        break;
+      case 'spinosaurus':
+        this.playSpinosaurusRoar(attenuation, callPan);
+        break;
+      case 'leptocleidus':
+        this.playLeptocleidusChirp(attenuation, callPan);
+        break;
     }
   }
 
@@ -1710,6 +1752,618 @@ export class SoundscapeManager {
       noiseMix.disconnect();
       env.disconnect();
       panner?.disconnect();
+    };
+  }
+
+  /**
+   * Deep throaty crocodilian bellow paired with a raspy water hiss for Phytosaurs.
+   */
+  private playPhytosaurBellow(gainScale: number, pan = 0): void {
+    const ctx = this.ctx;
+    const dest = this.submixBus;
+    const white = this.whiteNoiseBuffer;
+    if (!ctx || !dest || !white) return;
+
+    const now = ctx.currentTime;
+    const dur = 1.75 + this.nextRand() * 0.45;
+    const baseFreq = lerp(56, 72, this.nextRand());
+
+    const carrier = ctx.createOscillator();
+    carrier.type = 'sawtooth';
+    carrier.frequency.setValueAtTime(baseFreq * 1.1, now);
+    carrier.frequency.exponentialRampToValueAtTime(baseFreq * 0.72, now + dur);
+
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'triangle';
+    subOsc.frequency.setValueAtTime(baseFreq * 0.54, now);
+    subOsc.frequency.exponentialRampToValueAtTime(baseFreq * 0.38, now + dur);
+    const subMix = ctx.createGain();
+    subMix.gain.value = 0.55;
+
+    const mod = ctx.createOscillator();
+    mod.type = 'sine';
+    mod.frequency.setValueAtTime(19 + this.nextRand() * 6, now);
+    const modGain = ctx.createGain();
+    modGain.gain.setValueAtTime(16, now);
+
+    const bodyFilter = ctx.createBiquadFilter();
+    bodyFilter.type = 'lowpass';
+    bodyFilter.frequency.setValueAtTime(250, now);
+    bodyFilter.frequency.linearRampToValueAtTime(420, now + dur * 0.3);
+    bodyFilter.frequency.exponentialRampToValueAtTime(125, now + dur);
+    bodyFilter.Q.value = 2.9;
+
+    const bodyEnv = ctx.createGain();
+    const peak = 0.22 * gainScale;
+    bodyEnv.gain.setValueAtTime(0.0001, now);
+    bodyEnv.gain.linearRampToValueAtTime(peak, now + 0.18);
+    bodyEnv.gain.setValueAtTime(peak * 0.82, now + dur * 0.52);
+    bodyEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    // Raspy water exhale hiss layered across the second half of the bellow
+    const hissStart = now + dur * 0.22;
+    const hissDur = dur * 0.72;
+    const hissSrc = ctx.createBufferSource();
+    hissSrc.buffer = white;
+    const hissFilter = ctx.createBiquadFilter();
+    hissFilter.type = 'bandpass';
+    hissFilter.frequency.setValueAtTime(1420, hissStart);
+    hissFilter.frequency.exponentialRampToValueAtTime(640, hissStart + hissDur);
+    hissFilter.Q.value = 2.1;
+
+    const hissEnv = ctx.createGain();
+    const hissPeak = 0.095 * gainScale;
+    hissEnv.gain.setValueAtTime(0.0001, hissStart);
+    hissEnv.gain.linearRampToValueAtTime(hissPeak, hissStart + 0.12);
+    hissEnv.gain.exponentialRampToValueAtTime(0.0001, hissStart + hissDur);
+
+    const mixBus = ctx.createGain();
+    mixBus.gain.value = 1.0;
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(bodyFilter);
+    subOsc.connect(subMix);
+    subMix.connect(bodyFilter);
+    bodyFilter.connect(bodyEnv);
+    bodyEnv.connect(mixBus);
+
+    hissSrc.connect(hissFilter);
+    hissFilter.connect(hissEnv);
+    hissEnv.connect(mixBus);
+
+    const panner = this.connectWithPan(ctx, mixBus, dest, pan);
+
+    carrier.start(now);
+    subOsc.start(now);
+    mod.start(now);
+    hissSrc.start(hissStart, this.nextRand() * 1.4, hissDur + 0.04);
+
+    const endTime = now + dur + 0.06;
+    carrier.stop(endTime);
+    subOsc.stop(endTime);
+    mod.stop(endTime);
+
+    carrier.onended = () => {
+      carrier.disconnect();
+      subOsc.disconnect();
+      subMix.disconnect();
+      mod.disconnect();
+      modGain.disconnect();
+      bodyFilter.disconnect();
+      bodyEnv.disconnect();
+      hissSrc.disconnect();
+      hissFilter.disconnect();
+      hissEnv.disconnect();
+      mixBus.disconnect();
+      panner?.disconnect();
+    };
+  }
+
+  /**
+   * Soft low prehistoric tortoise grunt followed by a subtle water plop for Proganochelys.
+   */
+  private playProganochelysGrunt(gainScale: number, pan = 0): void {
+    const ctx = this.ctx;
+    const dest = this.submixBus;
+    const pink = this.pinkNoiseBuffer;
+    if (!ctx || !dest || !pink) return;
+
+    const now = ctx.currentTime;
+    const gruntDur = 0.56 + this.nextRand() * 0.22;
+    const baseFreq = lerp(92, 118, this.nextRand());
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.12, now + gruntDur * 0.28);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.66, now + gruntDur);
+
+    const gruntFilter = ctx.createBiquadFilter();
+    gruntFilter.type = 'lowpass';
+    gruntFilter.frequency.setValueAtTime(290, now);
+    gruntFilter.frequency.exponentialRampToValueAtTime(145, now + gruntDur);
+    gruntFilter.Q.value = 1.9;
+
+    const gruntEnv = ctx.createGain();
+    const gruntPeak = 0.14 * gainScale;
+    gruntEnv.gain.setValueAtTime(0.0001, now);
+    gruntEnv.gain.linearRampToValueAtTime(gruntPeak, now + 0.08);
+    gruntEnv.gain.exponentialRampToValueAtTime(0.0001, now + gruntDur);
+
+    osc.connect(gruntFilter);
+    gruntFilter.connect(gruntEnv);
+    const gruntPanner = this.connectWithPan(ctx, gruntEnv, dest, pan);
+
+    osc.start(now);
+    osc.stop(now + gruntDur + 0.04);
+    osc.onended = () => {
+      osc.disconnect();
+      gruntFilter.disconnect();
+      gruntEnv.disconnect();
+      gruntPanner?.disconnect();
+    };
+
+    // Subtle water plop (resonant bubble chirp + tiny splash transient)
+    const plopStart = now + gruntDur * 0.68 + this.nextRand() * 0.14;
+    const plopDur = 0.13;
+    const plopOsc = ctx.createOscillator();
+    plopOsc.type = 'sine';
+    plopOsc.frequency.setValueAtTime(lerp(175, 225, this.nextRand()), plopStart);
+    plopOsc.frequency.exponentialRampToValueAtTime(lerp(460, 580, this.nextRand()), plopStart + 0.085);
+
+    const plopEnv = ctx.createGain();
+    const plopPeak = 0.105 * gainScale;
+    plopEnv.gain.setValueAtTime(0.0001, plopStart);
+    plopEnv.gain.linearRampToValueAtTime(plopPeak, plopStart + 0.012);
+    plopEnv.gain.exponentialRampToValueAtTime(0.0001, plopStart + plopDur);
+
+    const splashSrc = ctx.createBufferSource();
+    splashSrc.buffer = pink;
+    const splashFilter = ctx.createBiquadFilter();
+    splashFilter.type = 'bandpass';
+    splashFilter.frequency.setValueAtTime(920, plopStart);
+    splashFilter.frequency.exponentialRampToValueAtTime(420, plopStart + 0.16);
+    splashFilter.Q.value = 1.6;
+
+    const splashEnv = ctx.createGain();
+    splashEnv.gain.setValueAtTime(0.0001, plopStart);
+    splashEnv.gain.linearRampToValueAtTime(0.065 * gainScale, plopStart + 0.018);
+    splashEnv.gain.exponentialRampToValueAtTime(0.0001, plopStart + 0.17);
+
+    const plopMix = ctx.createGain();
+    plopMix.gain.value = 1.0;
+
+    plopOsc.connect(plopEnv);
+    plopEnv.connect(plopMix);
+    splashSrc.connect(splashFilter);
+    splashFilter.connect(splashEnv);
+    splashEnv.connect(plopMix);
+    const plopPanner = this.connectWithPan(ctx, plopMix, dest, pan);
+
+    plopOsc.start(plopStart);
+    plopOsc.stop(plopStart + plopDur + 0.02);
+    splashSrc.start(plopStart, this.nextRand() * 2.0, 0.2);
+
+    splashSrc.onended = () => {
+      plopOsc.disconnect();
+      plopEnv.disconnect();
+      splashSrc.disconnect();
+      splashFilter.disconnect();
+      splashEnv.disconnect();
+      plopMix.disconnect();
+      plopPanner?.disconnect();
+    };
+  }
+
+  /**
+   * Resonant mid-low crocodyliform bark/growl with a water splash ripple for Goniopholis.
+   */
+  private playGoniopholisBark(gainScale: number, pan = 0): void {
+    const ctx = this.ctx;
+    const dest = this.submixBus;
+    const white = this.whiteNoiseBuffer;
+    const pink = this.pinkNoiseBuffer;
+    if (!ctx || !dest || !white || !pink) return;
+
+    const now = ctx.currentTime;
+    const barkDur = 0.72 + this.nextRand() * 0.28;
+    const baseFreq = lerp(88, 114, this.nextRand());
+
+    const carrier = ctx.createOscillator();
+    carrier.type = 'sawtooth';
+    carrier.frequency.setValueAtTime(baseFreq * 1.18, now);
+    carrier.frequency.exponentialRampToValueAtTime(baseFreq * 1.24, now + 0.08);
+    carrier.frequency.exponentialRampToValueAtTime(baseFreq * 0.64, now + barkDur);
+
+    const mod = ctx.createOscillator();
+    mod.type = 'sine';
+    mod.frequency.setValueAtTime(32 + this.nextRand() * 10, now);
+    const modGain = ctx.createGain();
+    modGain.gain.setValueAtTime(24, now);
+
+    const formant = ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(520, now);
+    formant.frequency.exponentialRampToValueAtTime(190, now + barkDur);
+    formant.Q.value = 3.1;
+
+    const barkEnv = ctx.createGain();
+    const barkPeak = 0.21 * gainScale;
+    barkEnv.gain.setValueAtTime(0.0001, now);
+    barkEnv.gain.linearRampToValueAtTime(barkPeak, now + 0.038);
+    barkEnv.gain.setValueAtTime(barkPeak * 0.72, now + barkDur * 0.35);
+    barkEnv.gain.exponentialRampToValueAtTime(0.0001, now + barkDur);
+
+    // Water splash ripple following the sharp croc bark
+    const splashStart = now + 0.14;
+    const splashDur = 0.65 + this.nextRand() * 0.2;
+    const splashSrc = ctx.createBufferSource();
+    splashSrc.buffer = white;
+    const splashFilter = ctx.createBiquadFilter();
+    splashFilter.type = 'bandpass';
+    splashFilter.frequency.setValueAtTime(1550, splashStart);
+    splashFilter.frequency.exponentialRampToValueAtTime(390, splashStart + splashDur);
+    splashFilter.Q.value = 1.5;
+
+    const rippleSrc = ctx.createBufferSource();
+    rippleSrc.buffer = pink;
+    const rippleFilter = ctx.createBiquadFilter();
+    rippleFilter.type = 'bandpass';
+    rippleFilter.frequency.setValueAtTime(640, splashStart);
+    rippleFilter.frequency.exponentialRampToValueAtTime(280, splashStart + splashDur);
+    rippleFilter.Q.value = 2.0;
+
+    const splashEnv = ctx.createGain();
+    const splashPeak = 0.11 * gainScale;
+    splashEnv.gain.setValueAtTime(0.0001, splashStart);
+    splashEnv.gain.linearRampToValueAtTime(splashPeak, splashStart + 0.055);
+    splashEnv.gain.setValueAtTime(splashPeak * 0.48, splashStart + splashDur * 0.42);
+    splashEnv.gain.linearRampToValueAtTime(splashPeak * 0.62, splashStart + splashDur * 0.58);
+    splashEnv.gain.exponentialRampToValueAtTime(0.0001, splashStart + splashDur);
+
+    const mixBus = ctx.createGain();
+    mixBus.gain.value = 1.0;
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(formant);
+    formant.connect(barkEnv);
+    barkEnv.connect(mixBus);
+
+    splashSrc.connect(splashFilter);
+    splashFilter.connect(splashEnv);
+    rippleSrc.connect(rippleFilter);
+    rippleFilter.connect(splashEnv);
+    splashEnv.connect(mixBus);
+
+    const panner = this.connectWithPan(ctx, mixBus, dest, pan);
+
+    const totalEnd = Math.max(now + barkDur, splashStart + splashDur) + 0.05;
+    carrier.start(now);
+    mod.start(now);
+    carrier.stop(totalEnd);
+    mod.stop(totalEnd);
+    splashSrc.start(splashStart, this.nextRand() * 1.4, splashDur + 0.03);
+    rippleSrc.start(splashStart, this.nextRand() * 2.0, splashDur + 0.03);
+
+    carrier.onended = () => {
+      carrier.disconnect();
+      mod.disconnect();
+      modGain.disconnect();
+      formant.disconnect();
+      barkEnv.disconnect();
+      splashSrc.disconnect();
+      splashFilter.disconnect();
+      rippleSrc.disconnect();
+      rippleFilter.disconnect();
+      splashEnv.disconnect();
+      mixBus.disconnect();
+      panner?.disconnect();
+    };
+  }
+
+  /**
+   * Booming sub-bass giant crocodilian roar and infrasonic water rumble for Deinosuchus.
+   */
+  private playDeinosuchusRoar(gainScale: number, pan = 0): void {
+    const ctx = this.ctx;
+    const dest = this.submixBus;
+    const pink = this.pinkNoiseBuffer;
+    if (!ctx || !dest || !pink) return;
+
+    const now = ctx.currentTime;
+    const dur = 2.45 + this.nextRand() * 0.7;
+    const subStart = lerp(34, 42, this.nextRand());
+    const growlStart = lerp(52, 66, this.nextRand());
+
+    // Infrasonic sub-bass core with slow crocodilian water-dance throb
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(subStart, now);
+    subOsc.frequency.exponentialRampToValueAtTime(subStart * 0.68, now + dur);
+
+    const throbLfo = ctx.createOscillator();
+    throbLfo.type = 'sine';
+    throbLfo.frequency.setValueAtTime(7.2 + this.nextRand() * 2.4, now);
+    const throbDepth = ctx.createGain();
+    throbDepth.gain.value = 0.22;
+
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.78;
+
+    // Deep guttural crocodilian roar body
+    const carrier = ctx.createOscillator();
+    carrier.type = 'sawtooth';
+    carrier.frequency.setValueAtTime(growlStart, now);
+    carrier.frequency.exponentialRampToValueAtTime(growlStart * 0.64, now + dur);
+
+    const mod = ctx.createOscillator();
+    mod.type = 'sine';
+    mod.frequency.setValueAtTime(17 + this.nextRand() * 5, now);
+    const modGain = ctx.createGain();
+    modGain.gain.setValueAtTime(18, now);
+
+    const roarFilter = ctx.createBiquadFilter();
+    roarFilter.type = 'lowpass';
+    roarFilter.frequency.setValueAtTime(210, now);
+    roarFilter.frequency.linearRampToValueAtTime(350, now + dur * 0.28);
+    roarFilter.frequency.exponentialRampToValueAtTime(92, now + dur);
+    roarFilter.Q.value = 3.0;
+
+    // Churning deep-water rumble noise
+    const waterSrc = ctx.createBufferSource();
+    waterSrc.buffer = pink;
+    const waterFilter = ctx.createBiquadFilter();
+    waterFilter.type = 'lowpass';
+    waterFilter.frequency.setValueAtTime(145, now);
+    waterFilter.frequency.exponentialRampToValueAtTime(68, now + dur);
+    waterFilter.Q.value = 1.9;
+    const waterMix = ctx.createGain();
+    waterMix.gain.value = 0.52;
+
+    const env = ctx.createGain();
+    const peak = 0.27 * gainScale;
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peak, now + 0.24);
+    env.gain.setValueAtTime(peak * 0.88, now + dur * 0.56);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    throbLfo.connect(throbDepth);
+    throbDepth.connect(subGain.gain);
+    subOsc.connect(subGain);
+    subGain.connect(env);
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(roarFilter);
+    roarFilter.connect(env);
+
+    waterSrc.connect(waterFilter);
+    waterFilter.connect(waterMix);
+    waterMix.connect(env);
+
+    const panner = this.connectWithPan(ctx, env, dest, pan);
+
+    const stopAt = now + dur + 0.06;
+    subOsc.start(now);
+    throbLfo.start(now);
+    carrier.start(now);
+    mod.start(now);
+    waterSrc.start(now, this.nextRand() * 1.5, dur + 0.05);
+
+    subOsc.stop(stopAt);
+    throbLfo.stop(stopAt);
+    carrier.stop(stopAt);
+    mod.stop(stopAt);
+
+    carrier.onended = () => {
+      subOsc.disconnect();
+      throbLfo.disconnect();
+      throbDepth.disconnect();
+      subGain.disconnect();
+      carrier.disconnect();
+      mod.disconnect();
+      modGain.disconnect();
+      roarFilter.disconnect();
+      waterSrc.disconnect();
+      waterFilter.disconnect();
+      waterMix.disconnect();
+      env.disconnect();
+      panner?.disconnect();
+    };
+  }
+
+  /**
+   * Deep cavernous booming piscivore roar with hollow nasal resonance for Spinosaurus.
+   */
+  private playSpinosaurusRoar(gainScale: number, pan = 0): void {
+    const ctx = this.ctx;
+    const dest = this.submixBus;
+    const pink = this.pinkNoiseBuffer;
+    if (!ctx || !dest || !pink) return;
+
+    const now = ctx.currentTime;
+    const dur = 2.15 + this.nextRand() * 0.6;
+    const baseFreq = lerp(64, 80, this.nextRand());
+
+    const oscA = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscA.frequency.setValueAtTime(baseFreq, now);
+    oscA.frequency.exponentialRampToValueAtTime(baseFreq * 1.09, now + dur * 0.2);
+    oscA.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, now + dur);
+
+    const oscB = ctx.createOscillator();
+    oscB.type = 'triangle';
+    oscB.frequency.setValueAtTime(baseFreq * 0.99, now);
+    oscB.frequency.exponentialRampToValueAtTime(baseFreq * 1.08, now + dur * 0.2);
+    oscB.frequency.exponentialRampToValueAtTime(baseFreq * 0.63, now + dur);
+
+    const mod = ctx.createOscillator();
+    mod.type = 'sine';
+    mod.frequency.setValueAtTime(24 + this.nextRand() * 7, now);
+    const modGain = ctx.createGain();
+    modGain.gain.setValueAtTime(19, now);
+
+    // Deep cavernous chest body
+    const bodyFilter = ctx.createBiquadFilter();
+    bodyFilter.type = 'lowpass';
+    bodyFilter.frequency.setValueAtTime(260, now);
+    bodyFilter.frequency.linearRampToValueAtTime(340, now + dur * 0.26);
+    bodyFilter.frequency.exponentialRampToValueAtTime(135, now + dur);
+    bodyFilter.Q.value = 2.4;
+    const bodyMix = ctx.createGain();
+    bodyMix.gain.value = 0.72;
+
+    // Hollow elongated snout / nasal crest resonance formant
+    const nasalFormant = ctx.createBiquadFilter();
+    nasalFormant.type = 'bandpass';
+    nasalFormant.frequency.setValueAtTime(310, now);
+    nasalFormant.frequency.linearRampToValueAtTime(530, now + dur * 0.32);
+    nasalFormant.frequency.exponentialRampToValueAtTime(225, now + dur);
+    nasalFormant.Q.value = 5.8;
+    const nasalMix = ctx.createGain();
+    nasalMix.gain.value = 0.85;
+
+    // Cavernous rushing breath air
+    const breathSrc = ctx.createBufferSource();
+    breathSrc.buffer = pink;
+    const breathFilter = ctx.createBiquadFilter();
+    breathFilter.type = 'bandpass';
+    breathFilter.frequency.setValueAtTime(480, now);
+    breathFilter.frequency.exponentialRampToValueAtTime(240, now + dur);
+    breathFilter.Q.value = 2.1;
+    const breathMix = ctx.createGain();
+    breathMix.gain.value = 0.38;
+
+    const env = ctx.createGain();
+    const peak = 0.25 * gainScale;
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peak, now + 0.16);
+    env.gain.setValueAtTime(peak * 0.86, now + dur * 0.5);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    mod.connect(modGain);
+    modGain.connect(oscA.frequency);
+    oscA.connect(bodyFilter);
+    oscB.connect(bodyFilter);
+    bodyFilter.connect(bodyMix);
+    bodyMix.connect(env);
+
+    oscA.connect(nasalFormant);
+    oscB.connect(nasalFormant);
+    nasalFormant.connect(nasalMix);
+    nasalMix.connect(env);
+
+    breathSrc.connect(breathFilter);
+    breathFilter.connect(breathMix);
+    breathMix.connect(env);
+
+    const panner = this.connectWithPan(ctx, env, dest, pan);
+
+    const stopAt = now + dur + 0.06;
+    oscA.start(now);
+    oscB.start(now);
+    mod.start(now);
+    breathSrc.start(now, this.nextRand() * 1.5, dur + 0.05);
+    oscA.stop(stopAt);
+    oscB.stop(stopAt);
+    mod.stop(stopAt);
+
+    oscA.onended = () => {
+      oscA.disconnect();
+      oscB.disconnect();
+      mod.disconnect();
+      modGain.disconnect();
+      bodyFilter.disconnect();
+      bodyMix.disconnect();
+      nasalFormant.disconnect();
+      nasalMix.disconnect();
+      breathSrc.disconnect();
+      breathFilter.disconnect();
+      breathMix.disconnect();
+      env.disconnect();
+      panner?.disconnect();
+    };
+  }
+
+  /**
+   * Resonant aquatic chirps/clicks followed by a surface breath and splash whoosh for Leptocleidus.
+   */
+  private playLeptocleidusChirp(gainScale: number, pan = 0): void {
+    const ctx = this.ctx;
+    const dest = this.submixBus;
+    const white = this.whiteNoiseBuffer;
+    if (!ctx || !dest || !white) return;
+
+    const now = ctx.currentTime;
+    const chirps = 2 + Math.floor(this.nextRand() * 2);
+
+    for (let i = 0; i < chirps; i++) {
+      const start = now + i * 0.17;
+      const dur = 0.12 + this.nextRand() * 0.045;
+      const baseFreq = lerp(640, 1020, this.nextRand());
+
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq * 0.86, start);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.38, start + dur * 0.34);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.78, start + dur);
+
+      const chirpFilter = ctx.createBiquadFilter();
+      chirpFilter.type = 'bandpass';
+      chirpFilter.frequency.setValueAtTime(baseFreq * 1.1, start);
+      chirpFilter.Q.value = 4.2;
+
+      const env = ctx.createGain();
+      const peak = 0.13 * gainScale;
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(peak, start + 0.014);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+      osc.connect(chirpFilter);
+      chirpFilter.connect(env);
+      const panner = this.connectWithPan(ctx, env, dest, pan);
+
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+      osc.onended = () => {
+        osc.disconnect();
+        chirpFilter.disconnect();
+        env.disconnect();
+        panner?.disconnect();
+      };
+    }
+
+    // Surface breath exhale & splash whoosh
+    const whooshStart = now + chirps * 0.14 + 0.06;
+    const whooshDur = 0.48 + this.nextRand() * 0.18;
+    const whooshSrc = ctx.createBufferSource();
+    whooshSrc.buffer = white;
+
+    const whooshFilter = ctx.createBiquadFilter();
+    whooshFilter.type = 'bandpass';
+    whooshFilter.frequency.setValueAtTime(440, whooshStart);
+    whooshFilter.frequency.exponentialRampToValueAtTime(1480, whooshStart + whooshDur * 0.35);
+    whooshFilter.frequency.exponentialRampToValueAtTime(520, whooshStart + whooshDur);
+    whooshFilter.Q.value = 1.8;
+
+    const whooshEnv = ctx.createGain();
+    const whooshPeak = 0.115 * gainScale;
+    whooshEnv.gain.setValueAtTime(0.0001, whooshStart);
+    whooshEnv.gain.linearRampToValueAtTime(whooshPeak, whooshStart + whooshDur * 0.25);
+    whooshEnv.gain.exponentialRampToValueAtTime(0.0001, whooshStart + whooshDur);
+
+    whooshSrc.connect(whooshFilter);
+    whooshFilter.connect(whooshEnv);
+    const whooshPanner = this.connectWithPan(ctx, whooshEnv, dest, pan);
+
+    whooshSrc.start(whooshStart, this.nextRand() * 1.4, whooshDur + 0.04);
+    whooshSrc.onended = () => {
+      whooshSrc.disconnect();
+      whooshFilter.disconnect();
+      whooshEnv.disconnect();
+      whooshPanner?.disconnect();
     };
   }
 }

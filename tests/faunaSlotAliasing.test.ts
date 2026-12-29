@@ -250,8 +250,8 @@ describe('FaunaSimulation slot generation anti-aliasing and P0 fixes', () => {
   });
 });
 
-describe('DroneCameraController dynamic water level & RendererManager screenshot guard', () => {
-  it('enforces drone clearance above seasonal getEffectiveWaterLevel()', () => {
+describe('DroneCameraController riverbed clearance & RendererManager screenshot guard', () => {
+  it('allows underwater drone diving while enforcing riverbed clearance above terrain.getHeightAt()', () => {
     const era = getEraConfig('jurassic');
     const terrain = new TerrainSystem('drone-water', QUALITY_PRESETS.low, era);
     try {
@@ -260,14 +260,16 @@ describe('DroneCameraController dynamic water level & RendererManager screenshot
       terrain.setWaterLevelOffset(4.5);
 
       const effectiveWater = terrain.getEffectiveWaterLevel();
-      const pos = new THREE.Vector3(lake.center.x, effectiveWater - 5, lake.center.y);
+      const bedY = terrain.getHeightAt(lake.center.x, lake.center.y);
+      const pos = new THREE.Vector3(lake.center.x, bedY - 5, lake.center.y);
       const quat = new THREE.Quaternion();
       drone.syncFromPose(pos, quat);
 
       const outPos = new THREE.Vector3();
       const outQuat = new THREE.Quaternion();
       drone.getPose(outPos, outQuat);
-      expect(outPos.y).toBeGreaterThanOrEqual(effectiveWater + 1.8 - 1e-4);
+      expect(outPos.y).toBeCloseTo(bedY + 1.2, 4);
+      expect(outPos.y).toBeLessThan(effectiveWater);
     } finally {
       terrain.dispose();
     }

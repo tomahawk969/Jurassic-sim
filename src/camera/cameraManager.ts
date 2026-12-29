@@ -162,13 +162,15 @@ export class CameraManager {
     const modeChanged = this.mode !== 'drone';
     this.mode = 'drone';
 
-    const surfaceY = Math.max(
-      this.terrain.getHeightAt(position.x, position.z),
-      this.terrain.getEffectiveWaterLevel(),
-    );
+    const groundY = this.terrain.getHeightAt(position.x, position.z);
+    const waterLevel = this.terrain.getEffectiveWaterLevel();
+    const minY =
+      position.y < waterLevel
+        ? groundY + 1.2
+        : Math.max(groundY, waterLevel) + 1.8;
     this.transitionToPos.set(
       position.x,
-      Math.max(position.y, surfaceY + 1.8),
+      Math.max(position.y, minY),
       position.z,
     );
     this.orbitLookMat.lookAt(this.transitionToPos, lookAt, this.orbitUp);
@@ -356,6 +358,9 @@ export class CameraManager {
    */
   public update(realDeltaSeconds: number): void {
     const safeDt = Math.min(Math.max(realDeltaSeconds, 0), 0.1);
+    const waterLevel = this.terrain.getEffectiveWaterLevel();
+    let activeFollowTarget: FollowTargetPose | null = null;
+    let wasTransitioningUnderwater = false;
 
     if (this.transitioning) {
       // Drain accumulated look and zoom deltas so camera orientation does not jump when blend ends.
@@ -364,8 +369,8 @@ export class CameraManager {
 
       // Keep tracking moving fauna smoothly during transitions into follow mode.
       if (this.mode === 'follow') {
-        const targetPose = this.followTargetProvider ? this.followTargetProvider() : null;
-        this.follow.setTargetPose(targetPose);
+        activeFollowTarget = this.followTargetProvider ? this.followTargetProvider() : null;
+        this.follow.setTargetPose(activeFollowTarget);
         this.follow.update(safeDt, this.input);
         this.follow.getPose(this.transitionToPos, this.transitionToQuat);
       }
@@ -380,13 +385,19 @@ export class CameraManager {
         eased
       );
 
-      // Keep the camera safely above terrain and water surfaces throughout the blend arc.
-      const surfaceY = Math.max(
-        this.terrain.getHeightAt(this.camera.position.x, this.camera.position.z),
-        this.terrain.getEffectiveWaterLevel()
-      );
-      if (this.camera.position.y < surfaceY + 0.6) {
-        this.camera.position.y = surfaceY + 0.6;
+      // Keep the camera safely above terrain (and above water unless diving in drone/follow mode).
+      const groundY = this.terrain.getHeightAt(this.camera.position.x, this.camera.position.z);
+      const allowUnderwaterTransition =
+        !this.autoOrbiting &&
+        (this.mode === 'drone' ||
+          (this.mode === 'follow' &&
+            ((activeFollowTarget !== null && activeFollowTarget.y < waterLevel) ||
+              this.transitionFromPos.y < waterLevel ||
+              this.transitionToPos.y < waterLevel)));
+      wasTransitioningUnderwater = allowUnderwaterTransition;
+      const floorY = allowUnderwaterTransition ? groundY : Math.max(groundY, waterLevel);
+      if (this.camera.position.y < floorY + 0.6) {
+        this.camera.position.y = floorY + 0.6;
       }
 
       this.camera.quaternion.slerpQuaternions(
@@ -425,8 +436,8 @@ export class CameraManager {
       this.firstPerson.update(safeDt, this.input);
       this.firstPerson.getPose(this.camera.position, this.camera.quaternion);
     } else {
-      const targetPose = this.followTargetProvider ? this.followTargetProvider() : null;
-      this.follow.setTargetPose(targetPose);
+      activeFollowTarget = this.followTargetProvider ? this.followTargetProvider() : null;
+      this.follow.setTargetPose(activeFollowTarget);
       this.follow.update(safeDt, this.input);
       this.follow.getPose(this.camera.position, this.camera.quaternion);
     }
@@ -444,11 +455,14 @@ export class CameraManager {
       this.camera.position.y += oy;
       this.camera.position.z += oz;
 
-      const minSafeY =
-        Math.max(
-          this.terrain.getHeightAt(this.camera.position.x, this.camera.position.z),
-          this.terrain.getEffectiveWaterLevel()
-        ) + 0.5;
+      const groundY = this.terrain.getHeightAt(this.camera.position.x, this.camera.position.z);
+      const allowUnderwaterShake =
+        !this.autoOrbiting &&
+        (this.mode === 'drone' ||
+          (this.mode === 'follow' &&
+            ((activeFollowTarget !== null && activeFollowTarget.y < waterLevel) ||
+              wasTransitioningUnderwater)));
+      const minSafeY = (allowUnderwaterShake ? groundY : Math.max(groundY, waterLevel)) + 0.5;
       if (this.camera.position.y < minSafeY) {
         this.camera.position.y = minSafeY;
       }

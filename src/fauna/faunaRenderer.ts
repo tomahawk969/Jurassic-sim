@@ -1,6 +1,6 @@
 import { Closeups } from '../v6/closeups';
 import { makeHide, dress } from './hide';
-import { prepareLegs, poseLegs } from './limbMotion';
+import { prepareLegs, poseLegs, prepareFlippers, poseFlippers } from './limbMotion';
 import { FaunaFrames } from './frames';
 import { damp, GaitBlend, strideMetres } from './gait';
 import * as THREE from 'three';
@@ -46,6 +46,8 @@ interface SpeciesRenderBucket {
   isQuadruped: boolean;
   isBiped: boolean;
   isFlying: boolean;
+  isAquatic: boolean;
+  isSemiaquatic: boolean;
   // Optional GLTF replacement state (stays null while manifest `enabled: false`).
   gltfModel: LoadedSpeciesModel | null;
   gltfInstances: (GltfAnimalInstance | null)[];
@@ -111,6 +113,7 @@ export class FaunaRenderer {
   private readonly prevY: Float32Array;
   private readonly smoothedClimbRate: Float32Array;
   private readonly smoothedGlide: Float32Array;
+  private readonly smoothedSwimBlend: Float32Array;
 
   private readonly details = new Closeups(this.group);
   private readonly inDetail: Uint8Array;
@@ -145,6 +148,7 @@ export class FaunaRenderer {
     this.prevY = new Float32Array(this.capacity);
     this.smoothedClimbRate = new Float32Array(this.capacity);
     this.smoothedGlide = new Float32Array(this.capacity);
+    this.smoothedSwimBlend = new Float32Array(this.capacity);
     this.group.name = 'fauna-layer';
 
     const speciesList = getFaunaSpeciesForEra(era);
@@ -212,20 +216,29 @@ export class FaunaRenderer {
 
   private createSpeciesBucket(species: FaunaSpeciesConfig): SpeciesRenderBucket {
     const parts = createProceduralDinoParts(species);
+    const isFlying = species.locomotion === 'flying';
+    const isAquatic = species.locomotion === 'aquatic';
+    const isSemiaquatic = species.locomotion === 'semiaquatic';
+    const isBiped =
+      species.locomotion === 'biped' ||
+      (isSemiaquatic && species.archetype === 'spinosaurus');
+    const isQuadruped =
+      species.locomotion === 'quadruped' ||
+      (isSemiaquatic && !isBiped);
+
     const material = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: species.locomotion === 'flying' ? 0.72 : 0.84,
+      roughness: isAquatic ? 0.44 : isSemiaquatic ? 0.62 : isFlying ? 0.72 : 0.84,
       metalness: 0.04,
       flatShading: false,
       side: THREE.FrontSide,
     });
 
-    const isQuadruped = species.locomotion === 'quadruped';
-    const isBiped = species.locomotion === 'biped';
-    const isFlying = species.locomotion === 'flying';
-
-    dress(material, this.hide, species.bodyLengthM, isFlying);
-    if (!isFlying) {
+    dress(material, this.hide, species.bodyLengthM, isFlying || isAquatic);
+    if (isAquatic) {
+      prepareFlippers(parts.limbsA);
+      prepareFlippers(parts.limbsB);
+    } else if (!isFlying) {
       prepareLegs(parts.limbsA, parts.pivots.limbsA[1], isQuadruped, isQuadruped);
       prepareLegs(parts.limbsB, parts.pivots.limbsB[1], isQuadruped, false);
     }
@@ -249,6 +262,8 @@ export class FaunaRenderer {
       isQuadruped,
       isBiped,
       isFlying,
+      isAquatic,
+      isSemiaquatic,
       gltfModel: null,
       gltfInstances: new Array<GltfAnimalInstance | null>(this.capacity).fill(null),
       gltfActiveCount: 0,
@@ -324,6 +339,7 @@ export class FaunaRenderer {
     realDeltaSeconds: number,
     camera: THREE.PerspectiveCamera,
     selectedAnimalId: number | null,
+    waterLevel?: number,
   ): void {
     if (this.disposed) {
       return;
@@ -371,7 +387,7 @@ export class FaunaRenderer {
         continue;
       }
 
-      this.updateSlotMotionHistory(i, record, safeDelta);
+      this.updateSlotMotionHistory(i, record, safeDelta, waterLevel);
 
       const bucket = this.bucketBySpeciesId.get(record.speciesId);
       if (!bucket) {
@@ -431,6 +447,8 @@ export class FaunaRenderer {
       const detailed =
         !bucket.gltfModel &&
         bucket.species.isDinosaur &&
+        !bucket.isSemiaquatic &&
+        !bucket.isAquatic &&
         (isSelected || this.studio || distSq < radius * radius);
       this.inDetail[i] = 0;
       if (detailed) {
@@ -502,7 +520,12 @@ export class FaunaRenderer {
     this.totalVisibleCount = visibleTotal;
   }
 
-  private updateSlotMotionHistory(slotIndex: number, record: FaunaRecord, safeDelta: number): void {
+  private updateSlotMotionHistory(
+    slotIndex: number,
+    record: FaunaRecord,
+    safeDelta: number,
+    waterLevel?: number,
+  ): void {
     if (slotIndex < 0 || slotIndex >= this.capacity) {
       return;
     }
@@ -510,12 +533,37 @@ export class FaunaRenderer {
     const reset =
       this.slotInitialized[slotIndex] === 0 || this.slotSerial[slotIndex] !== record.mind.serial;
     if (reset) this.inDetail[slotIndex] = 0;
+
+    const bucket = this.bucketBySpeciesId.get(record.speciesId);
+    let swimTarget = 0;
+    if (bucket?.isAquatic) {
+      swimTarget = 1;
+    } else if (bucket?.isSemiaquatic && waterLevel !== undefined) {
+      const submergence = waterLevel - record.y;
+      if (bucket.species.archetype === 'spinosaurus') {
+        swimTarget = THREE.MathUtils.smoothstep(submergence, 1.55, 2.25);
+      } else {
+        const thresh = Math.max(0.32, bucket.species.bodyHeightM * 0.45);
+        swimTarget = THREE.MathUtils.smoothstep(submergence, thresh * 0.7, thresh * 1.35);
+      }
+    }
+    const swimBlend = reset
+      ? swimTarget
+      : damp(this.smoothedSwimBlend[slotIndex], swimTarget, safeDelta, 5.5);
+    this.smoothedSwimBlend[slotIndex] = swimBlend;
+
     const speed = Math.hypot(record.vx, record.vz);
     const pose = groundPose(record, speed);
     const running = pose === 'hunt' || pose === 'flee';
+    const landMoveSpeed =
+      bucket?.isAquatic || bucket?.isFlying
+        ? 0
+        : (running || pose === 'wander')
+          ? speed * (1 - swimBlend)
+          : 0;
     this.gaits[slotIndex].update(
-      running || pose === 'wander' ? speed : 0,
-      this.bucketBySpeciesId.get(record.speciesId)?.species.walkSpeedMps ?? 1,
+      landMoveSpeed,
+      bucket?.species.walkSpeedMps ?? 1,
       running,
       safeDelta,
       reset,
@@ -591,6 +639,9 @@ export class FaunaRenderer {
     let limbsBPitch = 0;
     let wingLeftRoll = 0;
     let wingRightRoll = 0;
+    let flipperAStroke = 0;
+    let flipperBStroke = 0;
+    const swimBlend = hasHistory ? this.smoothedSwimBlend[poolIndex] : bucket.isAquatic ? 1 : 0;
 
     if (bucket.isFlying) {
       switch (record.state) {
@@ -687,6 +738,42 @@ export class FaunaRenderer {
           break;
         }
       }
+    } else if (bucket.isAquatic) {
+      // Smooth tandem 4-flipper underwater flight with neck/tail grace.
+      if (record.state === 'die') {
+        const sideSign = record.id % 2 === 0 ? 1 : -1;
+        bodyRoll = sideSign * 1.15;
+        bodyLiftY = 0.08;
+        neckPitch = 0.22;
+        tailYaw = sideSign * -0.16;
+        flipperAStroke = 0;
+        flipperBStroke = 0;
+      } else {
+        const isBurst = record.state === 'flee' || record.state === 'hunt';
+        const isResting = record.state === 'sleep';
+        const strokeFreq = isBurst ? 2.45 : isResting ? 0.85 : 1.65;
+        const strokeAmp = isBurst ? 1.0 : isResting ? 0.32 : 0.62 + 0.32 * moveFactor;
+        const frontPhase = phase * strokeFreq;
+        const rearPhase = frontPhase - 1.55;
+
+        flipperAStroke = Math.sin(frontPhase) * strokeAmp;
+        flipperBStroke = Math.sin(rearPhase) * strokeAmp * 0.92;
+        // Hydrofoil feathering in quadrature with up/down stroke.
+        limbsAPitch = Math.cos(frontPhase) * 0.34 * strokeAmp;
+        limbsBPitch = Math.cos(rearPhase) * 0.30 * strokeAmp;
+
+        bodyLiftY = Math.sin(frontPhase - 0.55) * 0.06 * strokeAmp;
+        bodyPitch += Math.cos(frontPhase) * 0.045 * strokeAmp;
+        neckPitch =
+          -record.pitch * 0.32 +
+          (record.state === 'graze'
+            ? 0.26 + Math.sin(phase * 2.6) * 0.1
+            : Math.sin(frontPhase) * 0.065);
+        neckYaw = lookYaw * 1.15 + Math.sin(phase * 0.9 + record.id) * 0.12;
+        tailYaw = Math.sin(phase * 1.15 - 0.8) * 0.16 - lookYaw * 0.52;
+        tailPitch = Math.sin(rearPhase) * 0.08 * strokeAmp;
+        breathY = 1.0 + Math.sin(simTimeSeconds * 1.6 + record.id) * 0.014;
+      }
     } else {
       const isArmoredOrGiantHerbivore =
         bucket.species.diet === 'herbivore' &&
@@ -737,7 +824,11 @@ export class FaunaRenderer {
           const isLowHeaded =
             bucket.species.archetype === 'ankylosaurus' ||
             bucket.species.archetype === 'triceratops' ||
-            bucket.species.archetype === 'postosuchus';
+            bucket.species.archetype === 'postosuchus' ||
+            bucket.species.archetype === 'phytosaur' ||
+            bucket.species.archetype === 'proganochelys' ||
+            bucket.species.archetype === 'goniopholis' ||
+            bucket.species.archetype === 'deinosuchus';
           const dipTarget =
             record.state === 'drink'
               ? isTallSauropod
@@ -764,11 +855,15 @@ export class FaunaRenderer {
           break;
         }
         case 'sleep': {
-          const heightDrop = bucket.species.bodyHeightM * (bucket.isQuadruped ? 0.26 : 0.36);
+          const heightDrop = bucket.isSemiaquatic
+            ? bucket.isBiped
+              ? Math.min(bucket.species.bodyHeightM * 0.24, 1.2)
+              : bucket.species.bodyHeightM * 0.14
+            : bucket.species.bodyHeightM * (bucket.isQuadruped ? 0.26 : 0.36);
           bodyLiftY = -Math.min(heightDrop, 1.45);
-          limbsAPitch = -0.85;
-          limbsBPitch = 0.85;
-          neckPitch = 0.32;
+          limbsAPitch = bucket.isSemiaquatic && !bucket.isBiped ? -0.25 : -0.85;
+          limbsBPitch = bucket.isSemiaquatic && !bucket.isBiped ? 0.28 : 0.85;
+          neckPitch = bucket.isSemiaquatic && !bucket.isBiped ? 0.08 : 0.32;
           neckYaw = 0.18;
           tailPitch = -0.08;
           tailYaw = 0.16;
@@ -793,6 +888,46 @@ export class FaunaRenderer {
           tailYaw = sideSign * -0.18;
           break;
         }
+      }
+
+      // Blend smoothly into sinusoidal lateral tail sculling and tucked/swept limbs while swimming.
+      if (bucket.isSemiaquatic && swimBlend > 0.005 && record.state !== 'die') {
+        const isBurst = record.state === 'flee' || record.state === 'hunt';
+        const scullFreq = isBurst ? 2.45 : 1.7;
+        const effort = 0.42 + 0.58 * moveFactor;
+        const isTurtle = bucket.species.archetype === 'proganochelys';
+        const scullAmp = isTurtle ? 0.24 : bucket.isBiped ? 0.42 : 0.48;
+        const swimTailYaw =
+          Math.sin(phase * scullFreq) * scullAmp * effort - lookYaw * 0.42;
+        const swimNeckYaw =
+          -Math.sin(phase * scullFreq - 0.45) * (isTurtle ? 0.08 : 0.12) * effort + lookYaw;
+        const swimNeckPitch =
+          record.state === 'graze'
+            ? 0.28 + Math.sin(phase * 2.8) * 0.09
+            : -record.pitch * 0.25 + Math.sin(phase * scullFreq * 0.5) * 0.03;
+
+        let swimLimbsAPitch: number;
+        let swimLimbsBPitch: number;
+        if (isTurtle) {
+          swimLimbsAPitch = 0.36 + Math.sin(phase * 2.2) * 0.42 * effort;
+          swimLimbsBPitch = 0.46 - Math.sin(phase * 2.2) * 0.36 * effort;
+        } else if (bucket.isBiped) {
+          // Spinosaurus sweeps hind legs back with alternating paddle kicks while tail sculls.
+          swimLimbsAPitch = 0.48 + Math.sin(phase * scullFreq) * 0.24 * effort;
+          swimLimbsBPitch = 0.48 - Math.sin(phase * scullFreq) * 0.24 * effort;
+        } else {
+          // Crocodilians & phytosaurs tuck legs sleekly backward alongside their flanks.
+          swimLimbsAPitch = 0.78 + Math.sin(phase * scullFreq) * 0.07 * effort;
+          swimLimbsBPitch = 0.88 - Math.sin(phase * scullFreq) * 0.07 * effort;
+        }
+
+        tailYaw = tailYaw + (swimTailYaw - tailYaw) * swimBlend;
+        tailPitch = tailPitch + (Math.sin(phase * scullFreq * 0.5) * 0.04 - tailPitch) * swimBlend;
+        neckYaw = neckYaw + (swimNeckYaw - neckYaw) * swimBlend;
+        neckPitch = neckPitch + (swimNeckPitch - neckPitch) * swimBlend;
+        limbsAPitch = limbsAPitch + (swimLimbsAPitch - limbsAPitch) * swimBlend;
+        limbsBPitch = limbsBPitch + (swimLimbsBPitch - limbsBPitch) * swimBlend;
+        bodyLiftY = bodyLiftY + (Math.sin(phase * scullFreq * 0.5) * 0.03 - bodyLiftY) * swimBlend;
       }
     }
 
@@ -823,16 +958,20 @@ export class FaunaRenderer {
     this.tempPartMatrix.multiplyMatrices(this.tempRootMatrix, this.tempLocalMatrix);
     bucket.tailMesh.setMatrixAt(slot, this.tempPartMatrix);
 
-    if (!bucket.isFlying) {
+    if (bucket.isAquatic) {
+      poseFlippers(bucket.limbsAMesh, slot, flipperAStroke);
+      poseFlippers(bucket.limbsBMesh, slot, flipperBStroke);
+    } else if (!bucket.isFlying) {
       const gait = this.gaits[poolIndex];
       const stride = strideMetres(record.speciesId, bucket.species.bodyHeightM, bucket.isBiped);
       poseLegs(bucket.limbsAMesh, slot, record.stridePhase, stride, bucket.isBiped, true, gait);
       poseLegs(bucket.limbsBMesh, slot, record.stridePhase, stride, bucket.isBiped, false, gait);
     }
-    // LimbsA (front pair / left leg / left wing)
+    const liftCompensation = bucket.isFlying || bucket.isAquatic ? 0 : 1 - swimBlend;
+    // LimbsA (front pair / left leg / left wing / front flipper pair)
     this.tempPos.set(
       pivots.limbsA[0],
-      pivots.limbsA[1] - Math.max(0, bodyLiftY) * (bucket.isFlying ? 0 : 1),
+      pivots.limbsA[1] - Math.max(0, bodyLiftY) * liftCompensation,
       pivots.limbsA[2],
     );
     this.tempEuler.set(limbsAPitch, 0, wingLeftRoll, 'YXZ');
@@ -841,10 +980,10 @@ export class FaunaRenderer {
     this.tempPartMatrix.multiplyMatrices(this.tempRootMatrix, this.tempLocalMatrix);
     bucket.limbsAMesh.setMatrixAt(slot, this.tempPartMatrix);
 
-    // LimbsB (rear pair / right leg / right wing)
+    // LimbsB (rear pair / right leg / right wing / rear flipper pair)
     this.tempPos.set(
       pivots.limbsB[0],
-      pivots.limbsB[1] - Math.max(0, bodyLiftY) * (bucket.isFlying ? 0 : 1),
+      pivots.limbsB[1] - Math.max(0, bodyLiftY) * liftCompensation,
       pivots.limbsB[2],
     );
     this.tempEuler.set(limbsBPitch, 0, wingRightRoll, 'YXZ');
@@ -1176,6 +1315,7 @@ export class FaunaRenderer {
     this.prevY.fill(0);
     this.smoothedClimbRate.fill(0);
     this.smoothedGlide.fill(0);
+    this.smoothedSwimBlend.fill(0);
     this.buckets.length = 0;
     this.bucketBySpeciesId.clear();
     this.totalVisibleCount = 0;

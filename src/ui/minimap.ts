@@ -4,7 +4,7 @@ import type { I18n } from './i18n';
 /**
  * Minimap dot category used to color active fauna positions.
  */
-export type MinimapDotKind = 'herbivore' | 'carnivore' | 'flyer';
+export type MinimapDotKind = 'herbivore' | 'carnivore' | 'flyer' | 'aquatic';
 
 /**
  * Read-only world snapshot drawn by the minimap on throttled updates.
@@ -14,6 +14,7 @@ export type MinimapDotKind = 'herbivore' | 'carnivore' | 'flyer';
 export interface MinimapFrame {
   halfSize: number;
   lake: { x: number; z: number; radius: number };
+  riverPath?: readonly { x: number; z: number; halfWidth: number }[];
   volcano: { x: number; z: number };
   hazards: readonly DisasterHazard[];
   fauna: readonly FaunaRecord[];
@@ -33,6 +34,8 @@ const BOUNDS_COLOR = 'rgba(173, 214, 189, 0.38)';
 const GRID_COLOR = 'rgba(173, 214, 189, 0.1)';
 const LAKE_FILL = 'rgba(72, 149, 194, 0.45)';
 const LAKE_STROKE = 'rgba(132, 202, 238, 0.72)';
+const RIVER_FILL = 'rgba(72, 149, 194, 0.45)';
+const RIVER_STROKE = 'rgba(132, 202, 238, 0.62)';
 const VOLCANO_FILL = '#a83c32';
 const VOLCANO_STROKE = '#ff9c7a';
 const WILDFIRE_FILL = 'rgba(255, 146, 48, 0.34)';
@@ -44,15 +47,17 @@ const METEOR_STROKE = '#b072f5';
 const HERBIVORE_COLOR = '#74c69d';
 const CARNIVORE_COLOR = '#ff6b57';
 const FLYER_COLOR = '#7cc6fe';
+const AQUATIC_COLOR = '#38bdf8';
 const CONE_FILL = 'rgba(242, 247, 243, 0.22)';
 const CONE_STROKE = 'rgba(242, 247, 243, 0.45)';
 const CAMERA_FILL = '#f2f7f3';
 const CAMERA_STROKE = '#101a17';
 
 /**
- * Compact 140x140 glassmorphic world minimap displaying terrain bounds, lake,
- * volcano marker, active disaster hazard zones, non-dying fauna dots by kind,
- * and the camera position with its forward look cone.
+ * Compact 140x140 glassmorphic world minimap displaying terrain bounds, river
+ * channel, lake, volcano marker, active disaster hazard zones, non-dying fauna
+ * dots by kind (including aquatic fauna), and the camera position with its
+ * forward look cone.
  */
 export class MinimapController {
   private readonly i18n: I18n;
@@ -219,6 +224,12 @@ export class MinimapController {
     ctx.lineTo(originX + mapSize, midY);
     ctx.stroke();
 
+    // Meandering river channel ribbon (drawn before lake, volcano, and fauna)
+    const riverPath = frame.riverPath;
+    if (riverPath && riverPath.length >= 2) {
+      drawRiverRibbon(ctx, riverPath, originX, originY, mapSize, halfSize, scale);
+    }
+
     // Lake circle
     const lakeX = originX + (frame.lake.x + halfSize) * scale;
     const lakeY = originY + (frame.lake.z + halfSize) * scale;
@@ -288,10 +299,11 @@ export class MinimapController {
     ctx.fill();
     ctx.stroke();
 
-    // Active non-dying fauna dots batched by kind (3 zero-alloc passes)
+    // Active non-dying fauna dots batched by kind (4 zero-alloc passes)
     const fauna = frame.fauna;
     const classify = frame.classify;
     drawFaunaLayer(ctx, fauna, classify, 'herbivore', HERBIVORE_COLOR, 2.0, originX, originY, mapSize, halfSize, scale);
+    drawFaunaLayer(ctx, fauna, classify, 'aquatic', AQUATIC_COLOR, 2.25, originX, originY, mapSize, halfSize, scale);
     drawFaunaLayer(ctx, fauna, classify, 'carnivore', CARNIVORE_COLOR, 2.35, originX, originY, mapSize, halfSize, scale);
     drawFaunaLayer(ctx, fauna, classify, 'flyer', FLYER_COLOR, 2.0, originX, originY, mapSize, halfSize, scale);
 
@@ -325,6 +337,115 @@ export class MinimapController {
     ctx.lineWidth = 1.2;
     ctx.strokeRect(originX, originY, mapSize, mapSize);
   }
+}
+
+function drawRiverRibbon(
+  ctx: CanvasRenderingContext2D,
+  riverPath: readonly { x: number; z: number; halfWidth: number }[],
+  originX: number,
+  originY: number,
+  mapSize: number,
+  halfSize: number,
+  scale: number,
+): void {
+  const count = riverPath.length;
+  if (count < 2) {
+    return;
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(originX, originY, mapSize, mapSize);
+  ctx.clip();
+
+  ctx.beginPath();
+
+  // Forward pass along left bank using quadratic midpoint smoothing (zero allocations)
+  let fallbackNx = 0;
+  let fallbackNz = 1;
+  let prevX = 0;
+  let prevY = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    const node = riverPath[i];
+    const prevNode = riverPath[i > 0 ? i - 1 : 0];
+    const nextNode = riverPath[i < count - 1 ? i + 1 : count - 1];
+    const tx = nextNode.x - prevNode.x;
+    const tz = nextNode.z - prevNode.z;
+    const len = Math.hypot(tx, tz);
+    if (len > 1e-6) {
+      fallbackNx = -tz / len;
+      fallbackNz = tx / len;
+    }
+
+    const cx = originX + (node.x + halfSize) * scale;
+    const cy = originY + (node.z + halfSize) * scale;
+    const hw = Math.max(1.25, (Number.isFinite(node.halfWidth) ? node.halfWidth : 0) * scale);
+    const lx = cx + fallbackNx * hw;
+    const ly = cy + fallbackNz * hw;
+
+    if (i === 0) {
+      ctx.moveTo(lx, ly);
+      prevX = lx;
+      prevY = ly;
+    } else if (count === 2) {
+      ctx.lineTo(lx, ly);
+    } else if (i < count - 1) {
+      const midX = (prevX + lx) * 0.5;
+      const midY = (prevY + ly) * 0.5;
+      ctx.quadraticCurveTo(prevX, prevY, midX, midY);
+      prevX = lx;
+      prevY = ly;
+    } else {
+      ctx.quadraticCurveTo(prevX, prevY, lx, ly);
+    }
+  }
+
+  // Return pass along right bank (keep end normal from forward pass as fallback)
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const node = riverPath[i];
+    const prevNode = riverPath[i > 0 ? i - 1 : 0];
+    const nextNode = riverPath[i < count - 1 ? i + 1 : count - 1];
+    const tx = nextNode.x - prevNode.x;
+    const tz = nextNode.z - prevNode.z;
+    const len = Math.hypot(tx, tz);
+    if (len > 1e-6) {
+      fallbackNx = -tz / len;
+      fallbackNz = tx / len;
+    }
+
+    const cx = originX + (node.x + halfSize) * scale;
+    const cy = originY + (node.z + halfSize) * scale;
+    const hw = Math.max(1.25, (Number.isFinite(node.halfWidth) ? node.halfWidth : 0) * scale);
+    const rx = cx - fallbackNx * hw;
+    const ry = cy - fallbackNz * hw;
+
+    if (i === count - 1) {
+      ctx.lineTo(rx, ry);
+      prevX = rx;
+      prevY = ry;
+    } else if (count === 2) {
+      ctx.lineTo(rx, ry);
+    } else if (i > 0) {
+      const midX = (prevX + rx) * 0.5;
+      const midY = (prevY + ry) * 0.5;
+      ctx.quadraticCurveTo(prevX, prevY, midX, midY);
+      prevX = rx;
+      prevY = ry;
+    } else {
+      ctx.quadraticCurveTo(prevX, prevY, rx, ry);
+    }
+  }
+
+  ctx.closePath();
+  ctx.fillStyle = RIVER_FILL;
+  ctx.fill();
+  ctx.strokeStyle = RIVER_STROKE;
+  ctx.lineWidth = 0.9;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  ctx.restore();
 }
 
 function drawFaunaLayer(

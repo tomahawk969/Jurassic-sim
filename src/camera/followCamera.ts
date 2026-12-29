@@ -201,10 +201,10 @@ export class FollowCameraController {
       XZ_BOUND
     );
     const rawY = this.smoothedPivot.y + sinPitch * this.currentDistance;
-    const surfaceFloorY = Math.max(
-      this.terrain.getHeightAt(camX, camZ),
-      this.terrain.getEffectiveWaterLevel()
-    );
+    const groundY = this.terrain.getHeightAt(camX, camZ);
+    const waterLevel = this.terrain.getEffectiveWaterLevel();
+    const targetUnderwater = this.targetPose !== null && this.targetPose.y < waterLevel;
+    const surfaceFloorY = targetUnderwater ? groundY : Math.max(groundY, waterLevel);
     const camY = clamp(rawY, surfaceFloorY + SURFACE_CLEARANCE_M, MAX_ALTITUDE_M);
 
     this.cameraPos.set(camX, camY, camZ);

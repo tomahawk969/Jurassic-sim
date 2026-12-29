@@ -253,5 +253,107 @@
       "sleep": "Sleep",
       "die": "Die"
     }
+  },
+  "phytosaur": {
+    "enabled": false,
+    "path": "./assets/models/phytosaur.glb",
+    "realWorldHeightM": 1.1,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "proganochelys": {
+    "enabled": false,
+    "path": "./assets/models/proganochelys.glb",
+    "realWorldHeightM": 0.45,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "goniopholis": {
+    "enabled": false,
+    "path": "./assets/models/goniopholis.glb",
+    "realWorldHeightM": 0.85,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "deinosuchus": {
+    "enabled": false,
+    "path": "./assets/models/deinosuchus.glb",
+    "realWorldHeightM": 1.45,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "spinosaurus": {
+    "enabled": false,
+    "path": "./assets/models/spinosaurus.glb",
+    "realWorldHeightM": 4.8,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
+  },
+  "leptocleidus": {
+    "enabled": false,
+    "path": "./assets/models/leptocleidus.glb",
+    "realWorldHeightM": 0.9,
+    "yOffset": 0,
+    "rotationYOffset": 0,
+    "animations": {
+      "idle": "Idle",
+      "walk": "Walk",
+      "run": "Run",
+      "eat": "Eat",
+      "drink": "Drink",
+      "attack": "Attack",
+      "sleep": "Sleep",
+      "die": "Die"
+    }
   }
 }

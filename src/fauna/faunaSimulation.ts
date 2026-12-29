@@ -27,7 +27,7 @@ import { getFloraSpecies } from '../flora/speciesRegistry';
 import type { TerrainSystem } from '../world/terrain';
 import { getFaunaSpeciesForEra } from './faunaRegistry';
 
-const POOL_CAPACITY = 96;
+const POOL_CAPACITY = 112;
 const EDGE_LIMIT = 236;
 const VOLCANO_EXCLUDE_RADIUS = 30;
 const VOLCANO_MAX_HEIGHT = 36;
@@ -59,12 +59,29 @@ interface FlightSpot {
   groundY: number;
 }
 
+interface SwimSpot {
+  x: number;
+  z: number;
+  groundY: number;
+  depth: number;
+  basinId: number;
+}
+
+interface BaskSpot {
+  x: number;
+  z: number;
+  groundY: number;
+  waterX: number;
+  waterZ: number;
+}
+
 /**
  * Autonomous Mesozoic fauna ecosystem simulator backed by a pre-allocated
- * 96-slot record pool. Drives an 8-state behavioral machine with herd/flock
+ * 112-slot record pool. Drives an 8-state behavioral machine with herd/flock
  * dynamics, predator-prey ecology, non-fatal herbivore browsing, flying
- * pterosaur foraging, terrain/water/trunk avoidance, distant AI LOD throttling,
- * and anti-extinction edge migrations.
+ * pterosaur foraging, aquatic & semiaquatic freshwater navigation,
+ * terrain/water/trunk avoidance, distant AI LOD throttling, and
+ * anti-extinction edge migrations.
  *
  * Heading convention: `0` faces `+Z`; forward vector is `(sin(heading), cos(heading))`.
  */
@@ -103,6 +120,12 @@ export class FaunaSimulation {
   private readonly slotThermalPhase = new Float32Array(POOL_CAPACITY);
   private readonly slotThermalDir = new Int8Array(POOL_CAPACITY);
   private readonly slotThermalIndex = new Int8Array(POOL_CAPACITY);
+  private readonly slotSwimBasin = new Int16Array(POOL_CAPACITY);
+  private readonly slotBreathTimer = new Float32Array(POOL_CAPACITY);
+  private readonly slotBreathWindow = new Float32Array(POOL_CAPACITY);
+  private readonly slotBaskCooldown = new Float32Array(POOL_CAPACITY);
+  private readonly slotBaskWaterX = new Float32Array(POOL_CAPACITY);
+  private readonly slotBaskWaterZ = new Float32Array(POOL_CAPACITY);
   private readonly speciesLivingCounts: Int32Array;
   private readonly speciesActiveCounts: Int32Array;
   private readonly speciesMigrationCooldown: Float32Array;
@@ -111,8 +134,12 @@ export class FaunaSimulation {
   private readonly herdDirectives = new Map<number, HerdDirective>();
   private readonly packAimScratch = { x: 0, z: 0 };
 
-  // Precomputed shoreline drinking spots, lake air spots, dry roosting ridges, and thermal updrafts.
+  // Precomputed shoreline drinking spots, deep swim waypoints, basking sandbars,
+  // lake air spots, dry roosting ridges, and thermal updrafts.
   private readonly waterSpots: WaterSpot[] = [];
+  private readonly swimSpots: SwimSpot[] = [];
+  private readonly lakeBasinSwimSpots: SwimSpot[] = [];
+  private readonly baskSpots: BaskSpot[] = [];
   private readonly flightWaterSpots: FlightSpot[] = [];
   private readonly roostSpots: FlightSpot[] = [];
   private readonly edgePassSpots: FlightSpot[] = [];
@@ -217,6 +244,12 @@ export class FaunaSimulation {
       this.slotDeterredTargetId[i] = -1;
       this.slotTargetScale[i] = 1;
       this.slotThermalDir[i] = 1;
+      this.slotSwimBasin[i] = 0;
+      this.slotBreathTimer[i] = 24;
+      this.slotBreathWindow[i] = 0;
+      this.slotBaskCooldown[i] = 0;
+      this.slotBaskWaterX[i] = 0;
+      this.slotBaskWaterZ[i] = 0;
     }
 
     this.precomputeNavigationSpots();
@@ -242,14 +275,14 @@ export class FaunaSimulation {
   }
 
   /**
-   * Returns the pre-allocated pool of 96 fauna records (active and inactive slots).
+   * Returns the pre-allocated pool of 112 fauna records (active and inactive slots).
    */
   getPool(): readonly FaunaRecord[] {
     return this.pool;
   }
 
   /**
-   * Returns the fixed capacity of the fauna record pool (96).
+   * Returns the fixed capacity of the fauna record pool (112).
    */
   getPoolCapacity(): number {
     return POOL_CAPACITY;
@@ -520,6 +553,12 @@ export class FaunaSimulation {
       this.slotThermalPhase[i] = 0;
       this.slotThermalDir[i] = 1;
       this.slotThermalIndex[i] = 0;
+      this.slotSwimBasin[i] = 0;
+      this.slotBreathTimer[i] = 0;
+      this.slotBreathWindow[i] = 0;
+      this.slotBaskCooldown[i] = 0;
+      this.slotBaskWaterX[i] = 0;
+      this.slotBaskWaterZ[i] = 0;
       this.freeStack[i] = POOL_CAPACITY - 1 - i;
     }
     this.freeCount = POOL_CAPACITY;
@@ -534,7 +573,7 @@ export class FaunaSimulation {
   private stepFixed(dt: number, env: FaunaEnvironmentInput): void {
     this.tickCount += 1;
     this.elapsed += dt;
-    this.fish = Math.min(12, this.fish + dt * 0.045 * (1 + env.rainIntensity));
+    this.fish = Math.min(18, this.fish + dt * 0.08 * (1 + env.rainIntensity));
 
     // Decay per-species migration cooldowns.
     for (let s = 0; s < this.speciesList.length; s += 1) {
@@ -577,6 +616,14 @@ export class FaunaSimulation {
           const groundY = this.terrain.getHeightAt(record.x, record.z);
           record.y = Math.max(groundY + 0.05, record.y - dt * 6.5);
           record.pitch = lerp(record.pitch, 0, Math.min(1, dt * 3));
+        } else if (species.locomotion === 'aquatic') {
+          const groundY = this.terrain.getHeightAt(record.x, record.z);
+          record.y = lerp(record.y, groundY + 0.12, Math.min(1, dt * 1.4));
+          record.pitch = lerp(record.pitch, 0, Math.min(1, dt * 3));
+        } else if (species.locomotion === 'semiaquatic') {
+          const groundY = this.terrain.getHeightAt(record.x, record.z);
+          record.y = lerp(record.y, groundY, Math.min(1, dt * 2.2));
+          record.pitch = lerp(record.pitch, 0, Math.min(1, dt * 4));
         } else {
           record.y = this.terrain.getHeightAt(record.x, record.z);
           record.pitch = lerp(record.pitch, 0, Math.min(1, dt * 4));
@@ -611,6 +658,9 @@ export class FaunaSimulation {
       if (this.slotDefenseCooldown[slotId] > 0) {
         this.slotDefenseCooldown[slotId] = Math.max(0, this.slotDefenseCooldown[slotId] - dt);
       }
+      if (this.slotBaskCooldown[slotId] > 0) {
+        this.slotBaskCooldown[slotId] = Math.max(0, this.slotBaskCooldown[slotId] - dt);
+      }
       if (this.slotDeterredTimer[slotId] > 0) {
         this.slotDeterredTimer[slotId] = Math.max(0, this.slotDeterredTimer[slotId] - dt);
         if (this.slotDeterredTimer[slotId] === 0) {
@@ -641,9 +691,18 @@ export class FaunaSimulation {
             : 1.0;
       const thirstMult = Math.max(0.65, env.thirstRateMultiplier);
       record.hunger = clamp01(record.hunger + species.hungerRatePerSec * sleepMult * runMult * dt);
-      record.thirst = clamp01(
-        record.thirst + species.thirstRatePerSec * sleepMult * thirstMult * dt,
-      );
+      if (species.locomotion === 'aquatic') {
+        record.thirst = 0;
+      } else if (
+        species.locomotion === 'semiaquatic' &&
+        env.waterLevel - this.terrain.getHeightAt(record.x, record.z) > 0.18
+      ) {
+        record.thirst = Math.max(0, record.thirst - dt * 0.1);
+      } else {
+        record.thirst = clamp01(
+          record.thirst + species.thirstRatePerSec * sleepMult * thirstMult * dt,
+        );
+      }
 
       if (record.state === 'sleep') {
         record.energy = clamp01(record.energy + 0.045 * dt);
@@ -772,6 +831,29 @@ export class FaunaSimulation {
           isNight,
           allowHeavyQuery,
         );
+      } else if (species.locomotion === 'aquatic') {
+        this.updateAquaticAnimal(
+          record,
+          species,
+          speciesIdx,
+          dt,
+          env,
+          sightScale,
+          isNight,
+          allowHeavyQuery,
+        );
+      } else if (species.locomotion === 'semiaquatic') {
+        this.updateSemiaquaticAnimal(
+          record,
+          species,
+          speciesIdx,
+          dt,
+          env,
+          sightScale,
+          rainSlow,
+          isNight,
+          allowHeavyQuery,
+        );
       } else {
         this.updateTerrestrialAnimal(
           record,
@@ -786,26 +868,28 @@ export class FaunaSimulation {
         );
       }
 
-      if (species.locomotion !== 'flying') {
-        const stride = strideMetres(
-          species.id,
-          species.bodyHeightM,
-          species.locomotion === 'biped',
-        );
+      if (species.locomotion !== 'flying' && species.locomotion !== 'aquatic') {
+        const isBipedStride =
+          species.locomotion === 'biped' || species.archetype === 'spinosaurus';
+        const stride = strideMetres(species.id, species.bodyHeightM, isBipedStride);
         const distance = Math.hypot(record.x - lastX, record.z - lastZ);
         record.stridePhase =
           (record.stridePhase + distance / Math.max(0.01, stride * record.scale)) % 1;
       }
-      // Advance animation stride/wing cycle phase proportional to ground speed.
+      // Advance animation stride/wing/flipper cycle phase proportional to ground speed.
       const speed = Math.hypot(record.vx, record.vz);
       const strideRate =
         species.locomotion === 'flying'
           ? record.state === 'sleep' && speed < 0.5
             ? 0.4
             : 4.2 + speed * 0.12
-          : record.state === 'sleep'
-            ? 0.35
-            : 1.0 + speed * (1.15 / Math.max(0.7, species.bodyLengthM * 0.25));
+          : species.locomotion === 'aquatic'
+            ? record.state === 'sleep'
+              ? 0.9
+              : 1.6 + speed * 0.62
+            : record.state === 'sleep' && speed < 0.25
+              ? 0.35
+              : 1.0 + speed * (1.15 / Math.max(0.7, species.bodyLengthM * 0.25));
       record.animPhase = (record.animPhase + dt * strideRate) % (Math.PI * 200);
 
       i += 1;
@@ -1125,7 +1209,8 @@ export class FaunaSimulation {
       if (
         target === undefined ||
         targetSpecies === undefined ||
-        (species.locomotion !== 'flying' && targetSpecies.locomotion === 'flying') ||
+        (species.locomotion !== 'flying' &&
+          (targetSpecies.locomotion === 'flying' || targetSpecies.locomotion === 'aquatic')) ||
         record.stateTimer <= 0
       ) {
         if (isPackCarnivore && allowHeavyQuery) {
@@ -1832,6 +1917,1434 @@ export class FaunaSimulation {
     );
   }
 
+  private updateAquaticAnimal(
+    record: FaunaRecord,
+    species: FaunaSpeciesConfig,
+    speciesIdx: number,
+    dt: number,
+    env: FaunaEnvironmentInput,
+    _sightScale: number,
+    isNight: boolean,
+    allowHeavyQuery: boolean,
+  ): void {
+    const basinId = this.slotSwimBasin[record.id];
+    const waterLevel = env.waterLevel;
+
+    // Flee state: dive deeper and swim swiftly away from predators/hazards inside deep water.
+    if (record.state === 'flee') {
+      this.slotBreathWindow[record.id] = 0;
+      const threat = this.getTargetAnimal(record);
+      if (record.targetAnimalId >= 0 && threat === undefined) {
+        this.clearTargetAnimal(record);
+      }
+      let fleeX = record.targetX;
+      let fleeZ = record.targetZ;
+      let safe = record.stateTimer <= 0;
+
+      if (threat !== undefined && threat.state !== 'die') {
+        const dist = Math.hypot(record.x - threat.x, record.z - threat.z);
+        if (dist > species.sightRangeM * 1.1 && record.stateTimer < 3.5) {
+          safe = true;
+        } else {
+          const escapeSpot = this.pickEscapeSwimSpot(record, threat.x, threat.z, waterLevel, basinId);
+          if (escapeSpot !== null) {
+            fleeX = escapeSpot.x;
+            fleeZ = escapeSpot.z;
+            record.targetX = fleeX;
+            record.targetZ = fleeZ;
+          }
+        }
+      }
+
+      if (safe) {
+        this.enterWander(record, species);
+        return;
+      }
+
+      const groundAtTarget = this.terrain.getHeightAt(fleeX, fleeZ);
+      const diveY = clamp(
+        groundAtTarget + 0.85,
+        groundAtTarget + 0.6,
+        Math.max(groundAtTarget + 0.6, waterLevel - 0.9),
+      );
+      record.targetY = diveY;
+      this.moveAquaticToward(
+        record,
+        species,
+        fleeX,
+        diveY,
+        fleeZ,
+        species.runSpeedMps * (record.energy < 0.14 ? 0.78 : 1.0),
+        dt,
+        waterLevel,
+        false,
+      );
+      return;
+    }
+
+    // Sleep state: slow, buoyant mid-water drift in deep basin.
+    if (record.state === 'sleep') {
+      this.slotBreathWindow[record.id] = 0;
+      const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+      if (dist < 6 || !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 1.8)) {
+        const spot = this.pickCruiseSwimSpot(record, waterLevel, basinId);
+        if (spot !== null) {
+          record.targetX = spot.x;
+          record.targetZ = spot.z;
+        }
+      }
+      const gHere = this.terrain.getHeightAt(record.x, record.z);
+      const restY = clamp(
+        waterLevel - Math.max(1.1, (waterLevel - gHere) * 0.45),
+        gHere + 0.65,
+        Math.max(gHere + 0.65, waterLevel - 0.75),
+      );
+      record.targetY = restY;
+      this.moveAquaticToward(
+        record,
+        species,
+        record.targetX,
+        restY,
+        record.targetZ,
+        species.walkSpeedMps * 0.25,
+        dt,
+        waterLevel,
+        false,
+      );
+      if (record.stateTimer <= 0 || record.energy >= 0.9 || record.hunger > 0.82) {
+        this.enterWander(record, species);
+      }
+      return;
+    }
+
+    // Graze state: dive to hunt schooling fish in deep river/lake channels.
+    if (record.state === 'graze') {
+      this.slotBreathWindow[record.id] = 0;
+      if (
+        record.stateTimer <= 0 ||
+        !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 1.6)
+      ) {
+        this.enterWander(record, species);
+        return;
+      }
+
+      const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+      const groundTarget = this.terrain.getHeightAt(record.targetX, record.targetZ);
+      const huntY = clamp(
+        groundTarget + 0.78,
+        groundTarget + 0.6,
+        Math.max(groundTarget + 0.6, waterLevel - 0.75),
+      );
+      record.targetY = huntY;
+
+      if (dist > 5.2) {
+        record.mind.feeding = 0;
+        this.moveAquaticToward(
+          record,
+          species,
+          record.targetX,
+          huntY,
+          record.targetZ,
+          species.walkSpeedMps * 1.28,
+          dt,
+          waterLevel,
+          false,
+        );
+        return;
+      }
+
+      // Circle smoothly while snatching fish underwater.
+      record.mind.feeding += dt;
+      this.moveAquaticToward(
+        record,
+        species,
+        record.targetX,
+        huntY,
+        record.targetZ,
+        species.walkSpeedMps * 0.52,
+        dt,
+        waterLevel,
+        false,
+      );
+      if (record.mind.feeding >= 1.5) {
+        this.fish = Math.max(0, this.fish - 0.45);
+        record.hunger = Math.max(0, record.hunger - 0.62);
+        record.energy = clamp01(record.energy + 0.08);
+        record.mind.food = { x: record.x, z: record.z, ttl: 260 };
+        this.grazesCompleted += 1;
+        this.note(record, 'fish');
+        this.enterWander(record, species);
+      }
+      return;
+    }
+
+    // Reproduce state: meet an adult mate in deep water.
+    if (record.state === 'reproduce') {
+      const mate = this.getTargetAnimal(record);
+      if (
+        mate === undefined ||
+        mate.speciesId !== species.id ||
+        mate.reproCooldown > 0 ||
+        record.reproCooldown > 0 ||
+        mate.ageStage !== 'adult' ||
+        mate.state === 'flee' ||
+        mate.state === 'die' ||
+        this.speciesLivingCounts[speciesIdx] >= this.getSpeciesCap(speciesIdx) ||
+        record.stateTimer <= 0
+      ) {
+        this.enterWander(record, species);
+        return;
+      }
+      const dist = Math.hypot(mate.x - record.x, mate.z - record.z);
+      if (dist <= 6.0) {
+        this.completeReproduction(record, mate, species, speciesIdx, waterLevel);
+        this.enterWander(record, species);
+      } else {
+        this.moveAquaticToward(
+          record,
+          species,
+          mate.x,
+          mate.y,
+          mate.z,
+          species.walkSpeedMps * 1.05,
+          dt,
+          waterLevel,
+          false,
+        );
+      }
+      return;
+    }
+
+    // Wander state: cruise deep 3D paths with periodic brief surface breaths.
+    record.mind.intent = 'patrol';
+    if (this.slotBreathWindow[record.id] > 0) {
+      this.slotBreathWindow[record.id] = Math.max(0, this.slotBreathWindow[record.id] - dt);
+    } else {
+      this.slotBreathTimer[record.id] -= dt;
+      if (this.slotBreathTimer[record.id] <= 0) {
+        this.slotBreathWindow[record.id] = 2.6;
+        this.slotBreathTimer[record.id] = this.rng.range(20, 36);
+      }
+    }
+    const isBreathing = this.slotBreathWindow[record.id] > 0;
+
+    const distToTarget = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+    if (
+      (allowHeavyQuery && record.stateTimer <= 0) ||
+      distToTarget < 6.5 ||
+      !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 1.7)
+    ) {
+      if (allowHeavyQuery && record.hunger > 0.34) {
+        const huntSpot = this.pickCruiseSwimSpot(record, waterLevel, basinId);
+        if (huntSpot !== null) {
+          record.state = 'graze';
+          record.mind.intent = 'forage';
+          record.mind.feeding = 0;
+          record.targetX = huntSpot.x;
+          record.targetZ = huntSpot.z;
+          record.targetY = clamp(
+            huntSpot.groundY + 0.78,
+            huntSpot.groundY + 0.6,
+            Math.max(huntSpot.groundY + 0.6, waterLevel - 0.75),
+          );
+          record.stateTimer = this.rng.range(18, 32);
+          return;
+        }
+      }
+
+      if (
+        allowHeavyQuery &&
+        (record.energy < 0.24 ||
+          (isNight && record.energy < 0.78 && record.hunger < 0.7 && this.rng.chance(0.45)))
+      ) {
+        this.enterSleep(record, isNight, 'none');
+        return;
+      }
+
+      if (
+        allowHeavyQuery &&
+        record.ageStage === 'adult' &&
+        record.reproCooldown <= 0 &&
+        record.hunger < 0.5 &&
+        record.energy > 0.45 &&
+        record.health > 0.7 &&
+        this.speciesLivingCounts[speciesIdx] < this.getSpeciesCap(speciesIdx)
+      ) {
+        const mate = this.findReproMate(record, species);
+        if (mate !== null) {
+          record.state = 'reproduce';
+          record.mind.intent = 'none';
+          this.setTargetAnimal(record, mate);
+          record.targetX = mate.x;
+          record.targetZ = mate.z;
+          record.stateTimer = 24;
+          return;
+        }
+      }
+
+      const nextSpot = this.pickCruiseSwimSpot(record, waterLevel, basinId);
+      if (nextSpot !== null) {
+        record.targetX = nextSpot.x;
+        record.targetZ = nextSpot.z;
+        const minSub = nextSpot.groundY + 0.65;
+        const maxSub = Math.max(minSub, waterLevel - 0.7);
+        record.targetY = lerp(minSub, maxSub, this.rng.range(0.25, 0.78));
+      }
+      record.stateTimer = this.rng.range(6, 14);
+    }
+
+    const gHere = this.terrain.getHeightAt(record.x, record.z);
+    const desiredY = isBreathing
+      ? Math.max(gHere + 0.6, waterLevel - 0.35)
+      : record.targetY;
+    this.moveAquaticToward(
+      record,
+      species,
+      record.targetX,
+      desiredY,
+      record.targetZ,
+      species.walkSpeedMps,
+      dt,
+      waterLevel,
+      isBreathing,
+    );
+  }
+
+  private updateSemiaquaticAnimal(
+    record: FaunaRecord,
+    species: FaunaSpeciesConfig,
+    speciesIdx: number,
+    dt: number,
+    env: FaunaEnvironmentInput,
+    sightScale: number,
+    rainSlow: number,
+    isNight: boolean,
+    allowHeavyQuery: boolean,
+  ): void {
+    const waterLevel = env.waterLevel;
+    const isCarnivore = species.diet === 'carnivore';
+    const isHerbivore = species.diet === 'herbivore';
+    const isSpinosaurus = species.archetype === 'spinosaurus';
+
+    // Flee state (escaping predators or disaster hazards).
+    if (record.state === 'flee') {
+      const threat = this.getTargetAnimal(record);
+      if (record.targetAnimalId >= 0 && threat === undefined) {
+        this.clearTargetAnimal(record);
+      }
+      let fleeX = record.targetX;
+      let fleeZ = record.targetZ;
+      let safe = record.stateTimer <= 0;
+
+      if (threat !== undefined && threat.state !== 'die') {
+        const dx = record.x - threat.x;
+        const dz = record.z - threat.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > species.sightRangeM * 1.15 && record.stateTimer < 3.5) {
+          safe = true;
+        } else if (isHerbivore && waterLevel - this.terrain.getHeightAt(record.x, record.z) > 1.2) {
+          // Safe in deep water away from terrestrial predators.
+          safe = dist > 16;
+        } else {
+          const inv = dist > 0.01 ? 1 / dist : 0;
+          fleeX = clamp(record.x + dx * inv * 34, -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+          fleeZ = clamp(record.z + dz * inv * 34, -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+          record.targetX = fleeX;
+          record.targetZ = fleeZ;
+        }
+      }
+
+      if (safe) {
+        this.enterWander(record, species);
+        return;
+      }
+
+      this.moveSemiaquaticToward(
+        record,
+        species,
+        fleeX,
+        fleeZ,
+        species.runSpeedMps * rainSlow * (record.energy < 0.14 ? 0.76 : 1.0),
+        dt,
+        waterLevel,
+        false,
+      );
+      return;
+    }
+
+    // Sleep / basking state: haul out onto a gentle sunny dry sandbar (waterDepth === 0) and rest.
+    if (record.state === 'sleep') {
+      const groundY = this.terrain.getHeightAt(record.x, record.z);
+      const currentDepth = Math.max(0, waterLevel - groundY);
+      const targetGroundY = this.terrain.getHeightAt(record.targetX, record.targetZ);
+      const distToBask = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+
+      // Abort basking if the target sandbar became flooded or timeout expired while still in water.
+      if (
+        (currentDepth > 0.02 && (targetGroundY <= waterLevel + 0.01 || record.stateTimer <= 0)) ||
+        record.hunger > 0.86 ||
+        env.rainIntensity > 0.65
+      ) {
+        this.slotBaskCooldown[record.id] = this.rng.range(30, 60);
+        this.enterWander(record, species);
+        return;
+      }
+
+      // Walk/swim out onto the dry basking sandbar before settling down.
+      if (currentDepth > 0.01 || distToBask > 3.5) {
+        this.moveSemiaquaticToward(
+          record,
+          species,
+          record.targetX,
+          record.targetZ,
+          species.walkSpeedMps * 0.9 * rainSlow,
+          dt,
+          waterLevel,
+          false,
+        );
+        return;
+      }
+
+      // Settled on dry sunlit sandbar: face toward water and rest/bask peacefully.
+      record.vx = 0;
+      record.vz = 0;
+      record.y = groundY;
+      record.bank = lerp(record.bank, 0, Math.min(1, dt * 4));
+      record.pitch = lerp(record.pitch, 0, Math.min(1, dt * 4));
+      const wx = this.slotBaskWaterX[record.id] - record.x;
+      const wz = this.slotBaskWaterZ[record.id] - record.z;
+      if (wx * wx + wz * wz > 0.25) {
+        const faceH = Math.atan2(wx, wz);
+        const turn = species.turnSpeedRadps * 0.8 * dt;
+        record.heading = wrapAngle(
+          record.heading + clamp(wrapAngle(faceH - record.heading), -turn, turn),
+        );
+      }
+
+      if (record.stateTimer <= 0 || record.energy >= 0.95 || record.thirst > 0.82) {
+        this.slotBaskCooldown[record.id] = this.rng.range(50, 95);
+        this.enterWander(record, species);
+      }
+      return;
+    }
+
+    // Hunt state (Deinosuchus ambushing drinking/shoreline herbivores or scavenging).
+    if (record.state === 'hunt') {
+      const target = this.getTargetAnimal(record);
+      const targetSpeciesIdx = target !== undefined ? this.slotSpeciesIdx[target.id] : -1;
+      const targetSpecies =
+        targetSpeciesIdx >= 0 ? this.speciesList[targetSpeciesIdx] : undefined;
+      if (
+        target === undefined ||
+        targetSpecies === undefined ||
+        targetSpecies.locomotion === 'flying' ||
+        targetSpecies.locomotion === 'aquatic' ||
+        record.stateTimer <= 0
+      ) {
+        this.enterWander(record, species);
+        return;
+      }
+
+      const dist = Math.hypot(target.x - record.x, target.z - record.z);
+      if (target.state === 'die') {
+        if (target.mind.meat < 0.01 || target.decayProgress >= 0.72) {
+          this.enterWander(record, species);
+          return;
+        }
+        if (dist <= species.bodyRadiusM + targetSpecies.bodyRadiusM + 1.8) {
+          record.hunger -= consumeMeat(target.mind, record.hunger);
+          record.energy = clamp01(record.energy + 0.14);
+          record.satiatedCooldown = record.hunger > 0.3 ? 10 : this.rng.range(55, 90);
+          this.note(record, 'scavenge');
+          this.enterWander(record, species);
+        } else {
+          this.moveSemiaquaticToward(
+            record,
+            species,
+            target.x,
+            target.z,
+            species.walkSpeedMps * 1.15 * rainSlow,
+            dt,
+            waterLevel,
+            false,
+          );
+        }
+        return;
+      }
+
+      if (dist <= species.bodyRadiusM + targetSpecies.bodyRadiusM + 1.65) {
+        this.transitionToDie(target, targetSpeciesIdx, 'predation');
+        record.hunger -= consumeMeat(target.mind, record.hunger);
+        record.energy = clamp01(record.energy - 0.1);
+        record.satiatedCooldown = record.hunger > 0.3 ? 10 : this.rng.range(55, 95);
+        this.huntsCompleted += 1;
+        this.note(record, 'hunt');
+        this.enterWander(record, species);
+        return;
+      }
+
+      // Abort if prey escaped far inland away from waterways.
+      const nearestWater = this.findNearestSwimSpot(target.x, target.z, waterLevel, -1, 1.4);
+      const targetFarFromWater =
+        nearestWater !== null && Math.hypot(target.x - nearestWater.x, target.z - nearestWater.z) > 52;
+      if (dist > species.sightRangeM * 1.25 || (targetFarFromWater && dist > 22)) {
+        this.enterWander(record, species);
+        return;
+      }
+
+      // Stealth cruise in water until striking range, then explosive ambush lunge.
+      const stalking = dist > 16;
+      this.slotStalking[record.id] = stalking ? 1 : 0;
+      const chaseSpeed =
+        (stalking ? species.walkSpeedMps * 1.2 : species.runSpeedMps) *
+        rainSlow *
+        (record.energy < 0.16 ? 0.75 : 1.0);
+      this.moveSemiaquaticToward(
+        record,
+        species,
+        target.x,
+        target.z,
+        chaseSpeed,
+        dt,
+        waterLevel,
+        false,
+      );
+      return;
+    }
+
+    // Drink state (slip back into river/lake if dehydrated after basking).
+    if (record.state === 'drink') {
+      const depthHere = Math.max(0, waterLevel - this.terrain.getHeightAt(record.x, record.z));
+      if (depthHere > 0.22) {
+        record.thirst = 0;
+        this.drinksCompleted += 1;
+        this.drinksBySource.river += 1;
+        this.note(record, 'drink');
+        this.enterWander(record, species);
+        return;
+      }
+      if (record.stateTimer <= 0) {
+        this.enterWander(record, species);
+        return;
+      }
+      this.moveSemiaquaticToward(
+        record,
+        species,
+        record.targetX,
+        record.targetZ,
+        species.walkSpeedMps * rainSlow,
+        dt,
+        waterLevel,
+        false,
+      );
+      return;
+    }
+
+    // Graze state: fishing in river/lake channels, or shoreline/aquatic herbivory for Proganochelys.
+    if (record.state === 'graze') {
+      if (record.stateTimer <= 0) {
+        this.enterWander(record, species);
+        return;
+      }
+
+      // Proganochelys browsing a real terrestrial shoreline plant.
+      if (isHerbivore && record.targetPlantId >= 0) {
+        const plant = this.flora.getPlantById(record.targetPlantId);
+        if (!plant || !plant.active || plant.stage === 'dead') {
+          this.enterWander(record, species);
+          return;
+        }
+        const dist = Math.hypot(plant.x - record.x, plant.z - record.z);
+        const reach = Math.max(2.4, species.bodyRadiusM * 1.9);
+        if (dist > reach) {
+          record.mind.feeding = 0;
+          this.moveSemiaquaticToward(
+            record,
+            species,
+            plant.x,
+            plant.z,
+            species.walkSpeedMps * rainSlow,
+            dt,
+            waterLevel,
+            false,
+          );
+          return;
+        }
+        record.vx = 0;
+        record.vz = 0;
+        record.y = this.terrain.getHeightAt(record.x, record.z);
+        record.mind.feeding += dt;
+        if (record.mind.feeding >= 2.6) {
+          const meal = this.flora.browse(record.targetPlantId);
+          if (meal > 0.01) {
+            record.hunger = Math.max(0, record.hunger - meal);
+            record.energy = clamp01(record.energy + 0.06);
+            record.mind.food = { x: plant.x, z: plant.z, ttl: 300 };
+            this.grazesCompleted += 1;
+            this.note(record, 'graze');
+          }
+          this.enterWander(record, species);
+        }
+        return;
+      }
+
+      // Diving/dipping in river channel or lake bay to hunt fish (or aquatic vegetation for Proganochelys).
+      const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+      const diving = dist < 9.5;
+      if (dist > 5.0) {
+        record.mind.feeding = 0;
+        this.moveSemiaquaticToward(
+          record,
+          species,
+          record.targetX,
+          record.targetZ,
+          species.walkSpeedMps * (isSpinosaurus ? 1.18 : 1.22) * rainSlow,
+          dt,
+          waterLevel,
+          diving,
+        );
+        return;
+      }
+
+      record.mind.feeding += dt;
+      this.moveSemiaquaticToward(
+        record,
+        species,
+        record.targetX,
+        record.targetZ,
+        species.walkSpeedMps * 0.42 * rainSlow,
+        dt,
+        waterLevel,
+        true,
+      );
+      if (record.mind.feeding >= 1.8) {
+        if (!isHerbivore) {
+          this.fish = Math.max(0, this.fish - 0.45);
+          this.note(record, 'fish');
+        } else {
+          this.note(record, 'graze');
+        }
+        record.hunger = Math.max(0, record.hunger - 0.58);
+        record.energy = clamp01(record.energy + 0.08);
+        record.mind.food = { x: record.x, z: record.z, ttl: 280 };
+        this.grazesCompleted += 1;
+        this.enterWander(record, species);
+      }
+      return;
+    }
+
+    // Reproduce state.
+    if (record.state === 'reproduce') {
+      const mate = this.getTargetAnimal(record);
+      if (
+        mate === undefined ||
+        mate.speciesId !== species.id ||
+        mate.reproCooldown > 0 ||
+        record.reproCooldown > 0 ||
+        mate.ageStage !== 'adult' ||
+        mate.state === 'flee' ||
+        mate.state === 'die' ||
+        this.speciesLivingCounts[speciesIdx] >= this.getSpeciesCap(speciesIdx) ||
+        record.stateTimer <= 0
+      ) {
+        this.enterWander(record, species);
+        return;
+      }
+      const dist = Math.hypot(mate.x - record.x, mate.z - record.z);
+      if (dist <= Math.max(5.0, species.bodyRadiusM * 3.0)) {
+        this.completeReproduction(record, mate, species, speciesIdx, waterLevel);
+        this.enterWander(record, species);
+      } else {
+        this.moveSemiaquaticToward(
+          record,
+          species,
+          mate.x,
+          mate.z,
+          species.walkSpeedMps * rainSlow,
+          dt,
+          waterLevel,
+          false,
+        );
+      }
+      return;
+    }
+
+    // Wander state: cruise deep river channels & lake bays, patrol banks, hunt, or haul out to bask.
+    record.mind.intent = 'patrol';
+    const distToTarget = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
+    if ((allowHeavyQuery && record.stateTimer <= 0) || distToTarget < 5.5) {
+      // 1. Deinosuchus shoreline ambush predation + carcass scavenging + fallback fishing.
+      if (allowHeavyQuery && isCarnivore && record.hunger > 0.32 && record.satiatedCooldown <= 0) {
+        if (species.preySpeciesIds.length > 0) {
+          const prey = this.findShorelinePrey(record, species, speciesIdx, sightScale, waterLevel);
+          if (prey !== null) {
+            record.state = 'hunt';
+            record.mind.intent = 'none';
+            this.setTargetAnimal(record, prey);
+            record.targetX = prey.x;
+            record.targetZ = prey.z;
+            record.stateTimer = this.rng.range(20, 32);
+            return;
+          }
+        }
+        const carcass = this.findNearestCarcass(record, species, species.sightRangeM);
+        if (carcass !== null) {
+          record.state = 'hunt';
+          record.mind.intent = 'none';
+          this.setTargetAnimal(record, carcass);
+          record.targetX = carcass.x;
+          record.targetZ = carcass.z;
+          record.stateTimer = this.rng.range(18, 28);
+          return;
+        }
+        if (record.hunger > 0.68) {
+          const swimSpot = this.pickCruiseSwimSpot(record, waterLevel, -1);
+          if (swimSpot !== null) {
+            record.state = 'graze';
+            record.mind.intent = 'forage';
+            record.mind.feeding = 0;
+            record.targetPlantId = -1;
+            record.targetX = swimSpot.x;
+            record.targetZ = swimSpot.z;
+            record.stateTimer = this.rng.range(20, 34);
+            return;
+          }
+        }
+      }
+
+      // 2. Piscivores (Phytosaur, Goniopholis, Spinosaurus) fish in deep channels & lake bays.
+      if (allowHeavyQuery && species.diet === 'piscivore' && record.hunger > 0.34) {
+        const swimSpot = this.pickCruiseSwimSpot(record, waterLevel, -1);
+        if (swimSpot !== null) {
+          record.state = 'graze';
+          record.mind.intent = 'forage';
+          record.mind.feeding = 0;
+          record.targetPlantId = -1;
+          record.targetX = swimSpot.x;
+          record.targetZ = swimSpot.z;
+          record.stateTimer = this.rng.range(20, 36);
+          return;
+        }
+      }
+
+      // 3. Proganochelys grazes shoreline plants or aquatic vegetation in coves.
+      if (allowHeavyQuery && isHerbivore && record.hunger > 0.34) {
+        const plant = this.rng.chance(0.55) ? this.findPreferredPlant(record, species) : null;
+        if (plant !== null && Math.hypot(plant.x - record.x, plant.z - record.z) < 42) {
+          record.state = 'graze';
+          record.mind.intent = 'forage';
+          record.mind.feeding = 0;
+          record.targetPlantId = plant.id;
+          record.targetX = plant.x;
+          record.targetZ = plant.z;
+          record.stateTimer = this.travelBudget(record, species);
+          return;
+        }
+        const swimSpot = this.pickCruiseSwimSpot(record, waterLevel, -1);
+        if (swimSpot !== null) {
+          record.state = 'graze';
+          record.mind.intent = 'forage';
+          record.mind.feeding = 0;
+          record.targetPlantId = -1;
+          record.targetX = swimSpot.x;
+          record.targetZ = swimSpot.z;
+          record.stateTimer = this.rng.range(18, 30);
+          return;
+        }
+      }
+
+      // 4. Hydrate in water if thirsty after spending time on shore.
+      if (allowHeavyQuery && record.thirst > 0.55) {
+        const waterSpot = this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 1.4);
+        if (waterSpot !== null) {
+          record.state = 'drink';
+          record.mind.intent = 'riverDrink';
+          record.targetX = waterSpot.x;
+          record.targetZ = waterSpot.z;
+          record.stateTimer = this.travelBudget(record, species);
+          return;
+        }
+      }
+
+      // 5. Haul out onto sunny dry sandbars to bask/rest periodically or sleep at night.
+      const sunnyBask =
+        env.dayPhase === 'day' &&
+        env.rainIntensity < 0.25 &&
+        this.slotBaskCooldown[record.id] <= 0 &&
+        record.hunger < 0.65 &&
+        this.rng.chance(0.36);
+      const nightOrTired =
+        record.energy < 0.28 ||
+        (isNight && record.energy < 0.85 && record.hunger < 0.72 && this.rng.chance(0.68));
+      if (allowHeavyQuery && (sunnyBask || nightOrTired)) {
+        const bask = this.pickBaskSpot(record, waterLevel);
+        if (bask !== null) {
+          this.enterSleep(record, isNight, 'none');
+          record.targetX = bask.x;
+          record.targetZ = bask.z;
+          this.slotBaskWaterX[record.id] = bask.waterX;
+          this.slotBaskWaterZ[record.id] = bask.waterZ;
+          record.stateTimer = isNight ? this.rng.range(26, 44) : this.rng.range(16, 28);
+          return;
+        }
+      }
+
+      // 6. Reproduce when mature, fed, and below population ceiling.
+      if (
+        allowHeavyQuery &&
+        record.ageStage === 'adult' &&
+        record.reproCooldown <= 0 &&
+        record.hunger < 0.5 &&
+        record.thirst < 0.55 &&
+        record.energy > 0.45 &&
+        record.health > 0.7 &&
+        this.speciesLivingCounts[speciesIdx] < this.getSpeciesCap(speciesIdx)
+      ) {
+        const mate = this.findReproMate(record, species);
+        if (mate !== null) {
+          record.state = 'reproduce';
+          record.mind.intent = 'none';
+          this.setTargetAnimal(record, mate);
+          record.targetX = mate.x;
+          record.targetZ = mate.z;
+          record.stateTimer = 26;
+          return;
+        }
+      }
+
+      // 7. Patrol deep river channels & lake bays (plus occasional riverbank patrol for Spinosaurus / shore patrol).
+      const patrolBank =
+        this.baskSpots.length > 0 &&
+        env.rainIntensity < 0.4 &&
+        this.rng.chance(isSpinosaurus ? 0.28 : 0.16);
+      if (patrolBank) {
+        const bank = this.pickBaskSpot(record, waterLevel);
+        if (bank !== null) {
+          record.targetX = bank.x;
+          record.targetZ = bank.z;
+          record.stateTimer = this.rng.range(8, 16);
+          return;
+        }
+      }
+      const nextSwim = this.pickCruiseSwimSpot(record, waterLevel, -1);
+      if (nextSwim !== null) {
+        record.targetX = nextSwim.x;
+        record.targetZ = nextSwim.z;
+      }
+      record.stateTimer = this.rng.range(8, 16);
+    }
+
+    this.moveSemiaquaticToward(
+      record,
+      species,
+      record.targetX,
+      record.targetZ,
+      species.walkSpeedMps * rainSlow,
+      dt,
+      waterLevel,
+      false,
+    );
+  }
+
+  private moveAquaticToward(
+    record: FaunaRecord,
+    species: FaunaSpeciesConfig,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    speed: number,
+    dt: number,
+    waterLevel: number,
+    isBreathing: boolean,
+  ): void {
+    let dx = targetX - record.x;
+    let dz = targetZ - record.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 0.01) {
+      dx /= dist;
+      dz /= dist;
+    } else {
+      dx = Math.sin(record.heading);
+      dz = Math.cos(record.heading);
+    }
+
+    // Gentle pod cohesion & separation with nearby aquatic conspecifics (zero allocations).
+    let sepX = 0;
+    let sepZ = 0;
+    let alignX = 0;
+    let alignZ = 0;
+    let cohX = 0;
+    let cohZ = 0;
+    let mates = 0;
+    const sepR = Math.max(2.6, species.bodyRadiusM * 3.0);
+    const sepRSq = sepR * sepR;
+
+    for (let i = 0; i < this.activeCount; i += 1) {
+      const otherId = this.activeIndices[i];
+      if (otherId === record.id) continue;
+      const other = this.pool[otherId];
+      if (!other.active || other.state === 'die') continue;
+      const otherSIdx = this.slotSpeciesIdx[otherId];
+      if (otherSIdx < 0) continue;
+      const otherLoco = this.speciesList[otherSIdx].locomotion;
+      if (otherLoco !== 'aquatic' && otherLoco !== 'semiaquatic') continue;
+
+      const ox = record.x - other.x;
+      const oz = record.z - other.z;
+      const dSq = ox * ox + oz * oz;
+      if (dSq > 0.001 && dSq < sepRSq) {
+        const d = Math.sqrt(dSq);
+        const w = (sepR - d) / sepR;
+        sepX += (ox / d) * w;
+        sepZ += (oz / d) * w;
+      }
+      if (
+        other.speciesId === record.speciesId &&
+        record.state === 'wander' &&
+        dSq < 34 * 34
+      ) {
+        alignX += Math.sin(other.heading);
+        alignZ += Math.cos(other.heading);
+        cohX += other.x;
+        cohZ += other.z;
+        mates += 1;
+      }
+    }
+
+    if (mates > 0) {
+      const aLen = Math.hypot(alignX, alignZ);
+      if (aLen > 0.01) {
+        dx += (alignX / aLen) * 0.35;
+        dz += (alignZ / aLen) * 0.35;
+      }
+      const cx = cohX / mates - record.x;
+      const cz = cohZ / mates - record.z;
+      const cDist = Math.hypot(cx, cz);
+      if (cDist > 8) {
+        dx += (cx / cDist) * 0.28;
+        dz += (cz / cDist) * 0.28;
+      }
+    }
+    dx += sepX * 1.1;
+    dz += sepZ * 1.1;
+
+    const desiredHeading = Math.atan2(dx, dz);
+    const stepDist = speed * dt;
+    const lookAhead = Math.max(stepDist * 1.5, 4.5);
+    const midStep = stepDist * 0.5;
+    let chosenHeading = desiredHeading;
+    let foundDeepDir = false;
+
+    for (let k = 0; k < STEER_OFFSETS.length; k += 1) {
+      const testH = desiredHeading + STEER_OFFSETS[k];
+      const sinH = Math.sin(testH);
+      const cosH = Math.cos(testH);
+      if (
+        this.isDeepWaterNavigable(record.x + sinH * midStep, record.z + cosH * midStep, waterLevel, 1.6) &&
+        this.isDeepWaterNavigable(record.x + sinH * stepDist, record.z + cosH * stepDist, waterLevel, 1.6) &&
+        (k >= 6 || this.isDeepWaterNavigable(record.x + sinH * lookAhead, record.z + cosH * lookAhead, waterLevel, 1.6))
+      ) {
+        chosenHeading = testH;
+        foundDeepDir = true;
+        break;
+      }
+    }
+
+    if (!foundDeepDir) {
+      // Steer straight back toward the nearest deep swim waypoint so it never beaches.
+      const deepFallback =
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, this.slotSwimBasin[record.id], 1.8) ??
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 1.8);
+      if (deepFallback !== null) {
+        chosenHeading = Math.atan2(deepFallback.x - record.x, deepFallback.z - record.z);
+      }
+    }
+
+    const angleDiff = wrapAngle(chosenHeading - record.heading);
+    const maxTurn = species.turnSpeedRadps * dt;
+    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
+    record.heading = wrapAngle(record.heading + appliedTurn);
+    const turnRate = appliedTurn / Math.max(0.001, dt);
+    record.bank = lerp(record.bank, clamp(-turnRate * 0.3, -0.42, 0.42), Math.min(1, dt * 5));
+
+    const moveSin = Math.sin(record.heading);
+    const moveCos = Math.cos(record.heading);
+    const turnScale = Math.max(0.35, Math.cos(angleDiff));
+    const fwdStep = stepDist * turnScale;
+    const oldX = record.x;
+    const oldZ = record.z;
+    const candX = clamp(oldX + moveSin * fwdStep, -EDGE_LIMIT + 4, EDGE_LIMIT - 4);
+    const candZ = clamp(oldZ + moveCos * fwdStep, -EDGE_LIMIT + 4, EDGE_LIMIT - 4);
+
+    const curDepth = waterLevel - this.terrain.getHeightAt(oldX, oldZ);
+    const candDepth = waterLevel - this.terrain.getHeightAt(candX, candZ);
+    if (candDepth >= 1.6 || (curDepth < 1.6 && candDepth > curDepth)) {
+      record.x = candX;
+      record.z = candZ;
+    } else {
+      // Gently pull toward the nearest deep basin spot if seasonal water receded or bank approached.
+      const deepSpot =
+        this.findNearestSwimSpot(oldX, oldZ, waterLevel, this.slotSwimBasin[record.id], 1.8) ??
+        this.findNearestSwimSpot(oldX, oldZ, waterLevel, -1, 1.8);
+      if (deepSpot !== null) {
+        const toDeepX = deepSpot.x - oldX;
+        const toDeepZ = deepSpot.z - oldZ;
+        const toDeepLen = Math.hypot(toDeepX, toDeepZ);
+        if (toDeepLen > 0.05) {
+          const pull = Math.min(toDeepLen, Math.max(0.6, stepDist * 0.85));
+          const nx = oldX + (toDeepX / toDeepLen) * pull;
+          const nz = oldZ + (toDeepZ / toDeepLen) * pull;
+          if (waterLevel - this.terrain.getHeightAt(nx, nz) >= Math.min(1.6, curDepth)) {
+            record.x = nx;
+            record.z = nz;
+            record.heading = Math.atan2(toDeepX, toDeepZ);
+          }
+        }
+      }
+    }
+
+    // Final deep-water safety invariant: if still shallower than 1.6m (e.g. abrupt water drop), nudge deeper.
+    let groundY = this.terrain.getHeightAt(record.x, record.z);
+    if (waterLevel - groundY < 1.6) {
+      const deepSpot =
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, this.slotSwimBasin[record.id], 1.8) ??
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 1.8);
+      if (deepSpot !== null) {
+        record.x = deepSpot.x;
+        record.z = deepSpot.z;
+        groundY = this.terrain.getHeightAt(record.x, record.z);
+      }
+    }
+
+    record.vx = (record.x - oldX) / Math.max(0.001, dt);
+    record.vz = (record.z - oldZ) / Math.max(0.001, dt);
+
+    // Smooth 3D vertical cruising strictly between groundY + 0.6m and surface margin.
+    const minY = groundY + 0.6;
+    const maxY = isBreathing
+      ? Math.max(minY, waterLevel - 0.35)
+      : Math.max(minY, waterLevel - 0.65);
+    const clampedTargetY = clamp(targetY, minY, maxY);
+    const prevY = record.y;
+    record.y = lerp(record.y, clampedTargetY, Math.min(1, dt * 2.2));
+    record.y = clamp(record.y, minY, Math.max(minY, waterLevel - 0.32));
+
+    const vy = (record.y - prevY) / Math.max(0.001, dt);
+    const horizSpeed = Math.hypot(record.vx, record.vz);
+    const desiredPitch = clamp(-Math.atan2(vy, Math.max(0.8, horizSpeed)), -0.42, 0.42);
+    record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 4.5));
+  }
+
+  private moveSemiaquaticToward(
+    record: FaunaRecord,
+    species: FaunaSpeciesConfig,
+    targetX: number,
+    targetZ: number,
+    baseSpeed: number,
+    dt: number,
+    waterLevel: number,
+    diving: boolean,
+  ): void {
+    const curGroundY = this.terrain.getHeightAt(record.x, record.z);
+    const curDepth = Math.max(0, waterLevel - curGroundY);
+    const swimThreshold = this.getSemiSwimDepthThreshold(species);
+    const inSwimWater = curDepth > swimThreshold;
+
+    // Faster, sleeker propulsion in deep water; deliberate stride on land.
+    const mediumScale = inSwimWater
+      ? 1.15
+      : species.archetype === 'spinosaurus'
+        ? 1.0
+        : 0.86;
+    const speed = baseSpeed * mediumScale * (0.72 + 0.28 * Math.min(1, record.energy / 0.28));
+
+    let dx = targetX - record.x;
+    let dz = targetZ - record.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 0.01) {
+      dx /= dist;
+      dz /= dist;
+    } else {
+      dx = Math.sin(record.heading);
+      dz = Math.cos(record.heading);
+    }
+
+    // Separation from nearby non-flying animals (zero allocations).
+    let sepX = 0;
+    let sepZ = 0;
+    const sepR = Math.max(2.6, species.bodyRadiusM * 2.4);
+    const sepRSq = sepR * sepR;
+    for (let i = 0; i < this.activeCount; i += 1) {
+      const otherId = this.activeIndices[i];
+      if (otherId === record.id) continue;
+      const other = this.pool[otherId];
+      if (!other.active || other.state === 'die') continue;
+      const otherSIdx = this.slotSpeciesIdx[otherId];
+      if (otherSIdx < 0 || this.speciesList[otherSIdx].locomotion === 'flying') continue;
+      const ox = record.x - other.x;
+      const oz = record.z - other.z;
+      const dSq = ox * ox + oz * oz;
+      if (dSq > 0.001 && dSq < sepRSq) {
+        const d = Math.sqrt(dSq);
+        const w = (sepR - d) / sepR;
+        sepX += (ox / d) * w;
+        sepZ += (oz / d) * w;
+      }
+    }
+
+    if (Math.abs(record.x) > EDGE_LIMIT - 16 || Math.abs(record.z) > EDGE_LIMIT - 16) {
+      const toCenterLen = Math.hypot(record.x, record.z) || 1;
+      dx += (-record.x / toCenterLen) * 1.4;
+      dz += (-record.z / toCenterLen) * 1.4;
+    }
+    dx += sepX * 0.85;
+    dz += sepZ * 0.85;
+
+    const desiredHeading = Math.atan2(dx, dz);
+    const stepDist = speed * dt;
+    const lookAhead = Math.max(stepDist, Math.min(3.8, species.bodyRadiusM * 1.3));
+    let chosenHeading = desiredHeading;
+    let hasDirection = false;
+
+    for (let k = 0; k < STEER_OFFSETS.length; k += 1) {
+      const testH = desiredHeading + STEER_OFFSETS[k];
+      const sinH = Math.sin(testH);
+      const cosH = Math.cos(testH);
+      const candX = record.x + sinH * stepDist;
+      const candZ = record.z + cosH * stepDist;
+      const probeX = record.x + sinH * lookAhead;
+      const probeZ = record.z + cosH * lookAhead;
+      if (
+        this.isSemiaquaticNavigable(candX, candZ, species, waterLevel) &&
+        (k >= 6 || this.isSemiaquaticNavigable(probeX, probeZ, species, waterLevel))
+      ) {
+        chosenHeading = testH;
+        hasDirection = true;
+        break;
+      }
+    }
+
+    const angleDiff = wrapAngle(chosenHeading - record.heading);
+    const maxTurn = species.turnSpeedRadps * (inSwimWater ? 1.15 : 1.0) * dt;
+    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
+    record.heading = wrapAngle(record.heading + appliedTurn);
+    record.bank = lerp(
+      record.bank,
+      clamp((-appliedTurn / Math.max(0.01, dt)) * (inSwimWater ? 0.16 : 0.08), -0.24, 0.24),
+      Math.min(1, dt * 6),
+    );
+
+    const oldX = record.x;
+    const oldZ = record.z;
+    if (hasDirection) {
+      const turnScale = Math.max(0.3, Math.cos(angleDiff));
+      const fwdStep = stepDist * turnScale;
+      const moveSin = Math.sin(record.heading);
+      const moveCos = Math.cos(record.heading);
+      const actualX = oldX + moveSin * fwdStep;
+      const actualZ = oldZ + moveCos * fwdStep;
+
+      if (this.isSemiaquaticNavigable(actualX, actualZ, species, waterLevel)) {
+        record.x = actualX;
+        record.z = actualZ;
+      } else {
+        const shortX = oldX + moveSin * (fwdStep * 0.4);
+        const shortZ = oldZ + moveCos * (fwdStep * 0.4);
+        if (this.isSemiaquaticNavigable(shortX, shortZ, species, waterLevel)) {
+          record.x = shortX;
+          record.z = shortZ;
+        }
+      }
+    } else {
+      // Nudge gently toward nearest river/lake swim spot if boxed in on shore.
+      const rescue = this.findNearestSwimSpot(oldX, oldZ, waterLevel, -1, 1.4);
+      if (rescue !== null) {
+        const rx = rescue.x - oldX;
+        const rz = rescue.z - oldZ;
+        const rLen = Math.hypot(rx, rz);
+        if (rLen > 0.05) {
+          record.x = clamp(oldX + (rx / rLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
+          record.z = clamp(oldZ + (rz / rLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
+        }
+      }
+    }
+
+    record.vx = (record.x - oldX) / Math.max(0.001, dt);
+    record.vz = (record.z - oldZ) / Math.max(0.001, dt);
+
+    // Smoothly blend between grounded wading/walking and buoyant swimming (never below groundY!).
+    const groundY = this.terrain.getHeightAt(record.x, record.z);
+    const depth = Math.max(0, waterLevel - groundY);
+    const prevY = record.y;
+
+    if (depth <= swimThreshold) {
+      record.y = Math.max(groundY, lerp(record.y, groundY, Math.min(1, dt * 6.5)));
+      if (Math.abs(record.y - groundY) < 0.04) {
+        record.y = groundY;
+      }
+      const sampleStep = Math.max(1.2, species.bodyLengthM * 0.25);
+      const aheadY = this.terrain.getHeightAt(
+        record.x + Math.sin(record.heading) * sampleStep,
+        record.z + Math.cos(record.heading) * sampleStep,
+      );
+      const desiredPitch = clamp(-Math.atan2(aheadY - groundY, sampleStep), -0.32, 0.32);
+      record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 5));
+    } else {
+      const targetWaterY = this.getSemiTargetWaterY(species, groundY, waterLevel, depth, diving);
+      record.y = Math.max(groundY, lerp(record.y, targetWaterY, Math.min(1, dt * 2.8)));
+      const vy = (record.y - prevY) / Math.max(0.001, dt);
+      const horizSpeed = Math.hypot(record.vx, record.vz);
+      const desiredPitch = clamp(-Math.atan2(vy, Math.max(0.9, horizSpeed)), -0.34, 0.34);
+      record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 4.5));
+    }
+  }
+
+  private getSemiSwimDepthThreshold(species: FaunaSpeciesConfig): number {
+    if (species.archetype === 'spinosaurus') {
+      return 1.9;
+    }
+    return Math.max(0.35, species.bodyHeightM * 0.55);
+  }
+
+  private getSemiTargetWaterY(
+    species: FaunaSpeciesConfig,
+    groundY: number,
+    waterLevel: number,
+    depth: number,
+    diving: boolean,
+  ): number {
+    if (species.archetype === 'spinosaurus') {
+      const target = diving
+        ? waterLevel - Math.min(depth * 0.65, 2.75)
+        : waterLevel - 2.35;
+      return Math.max(groundY + 0.08, Math.min(target, waterLevel - 0.6));
+    }
+    if (species.archetype === 'proganochelys') {
+      const target = diving
+        ? waterLevel - Math.min(depth * 0.65, 1.35)
+        : waterLevel - 0.52;
+      return Math.max(groundY + 0.1, Math.min(target, waterLevel - 0.32));
+    }
+    const surfaceFloat = waterLevel - species.bodyHeightM * 0.72;
+    const diveTarget = waterLevel - Math.min(depth * 0.58, species.bodyHeightM * 1.45);
+    const chosen = diving ? diveTarget : surfaceFloat;
+    return Math.max(groundY + 0.08, Math.min(chosen, waterLevel - 0.18));
+  }
+
+  private isDeepWaterNavigable(
+    x: number,
+    z: number,
+    waterLevel: number,
+    minDepth = 1.6,
+  ): boolean {
+    if (Math.abs(x) > EDGE_LIMIT - 4 || Math.abs(z) > EDGE_LIMIT - 4) {
+      return false;
+    }
+    const groundY = this.terrain.getHeightAt(x, z);
+    return waterLevel - groundY >= minDepth;
+  }
+
+  private isSemiaquaticNavigable(
+    x: number,
+    z: number,
+    species: FaunaSpeciesConfig,
+    waterLevel: number,
+  ): boolean {
+    if (Math.abs(x) > EDGE_LIMIT || Math.abs(z) > EDGE_LIMIT) {
+      return false;
+    }
+    const summitDist = Math.hypot(x - this.volcanoX, z - this.volcanoZ);
+    if (summitDist < VOLCANO_EXCLUDE_RADIUS) {
+      return false;
+    }
+    const groundY = this.terrain.getHeightAt(x, z);
+    if (groundY > VOLCANO_MAX_HEIGHT && summitDist < 95) {
+      return false;
+    }
+    const depth = Math.max(0, waterLevel - groundY);
+    const { nx, nz } = this.terrain.sampleSurface(x, z);
+    const slope = Math.hypot(nx, nz);
+    if (depth > 0.25) {
+      return slope <= 0.75;
+    }
+    if (slope > Math.max(species.maxSlope, 0.46)) {
+      return false;
+    }
+    if (this.flora.isBlockedByTree(x, z, species.bodyRadiusM * 0.65)) {
+      return false;
+    }
+    return true;
+  }
+
+  private findNearestSwimSpot(
+    x: number,
+    z: number,
+    waterLevel: number,
+    basinId = -1,
+    minDepth = 1.8,
+  ): SwimSpot | null {
+    const list = basinId === 0 && this.lakeBasinSwimSpots.length > 0
+      ? this.lakeBasinSwimSpots
+      : this.swimSpots;
+    let best: SwimSpot | null = null;
+    let bestDistSq = Infinity;
+
+    for (let i = 0; i < list.length; i += 1) {
+      const spot = list[i];
+      if (basinId >= 0 && spot.basinId !== basinId) continue;
+      if (waterLevel - spot.groundY < minDepth) continue;
+      const dx = spot.x - x;
+      const dz = spot.z - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = spot;
+      }
+    }
+    return best;
+  }
+
+  private pickCruiseSwimSpot(
+    record: FaunaRecord,
+    waterLevel: number,
+    basinId = -1,
+  ): SwimSpot | null {
+    const list = basinId === 0 && this.lakeBasinSwimSpots.length > 0
+      ? this.lakeBasinSwimSpots
+      : this.swimSpots;
+    const len = list.length;
+    if (len === 0) return null;
+
+    let best: SwimSpot | null = null;
+    let bestScore = -Infinity;
+    const startIdx = Math.floor(this.rng.next() * len);
+    const maxSamples = Math.min(len, 18);
+
+    for (let k = 0; k < maxSamples; k += 1) {
+      const spot = list[(startIdx + k * 3) % len];
+      if (basinId >= 0 && spot.basinId !== basinId) continue;
+      const depth = waterLevel - spot.groundY;
+      if (depth < 1.8) continue;
+      const dist = Math.hypot(spot.x - record.x, spot.z - record.z);
+      if (dist < 10) continue;
+      // Favor smooth 16-85m cruising legs with low perceived risk.
+      const distPref = dist <= 85 ? 1 - Math.abs(dist - 42) / 52 : Math.max(0.1, 1 - (dist - 85) / 140);
+      const score = distPref * 25 + Math.min(3.5, depth) * 2 - risk(record.mind, spot.x, spot.z);
+      if (score > bestScore) {
+        bestScore = score;
+        best = spot;
+      }
+    }
+    if (best !== null) {
+      return best;
+    }
+    return this.findNearestSwimSpot(record.x, record.z, waterLevel, basinId, 1.6);
+  }
+
+  private pickEscapeSwimSpot(
+    record: FaunaRecord,
+    threatX: number,
+    threatZ: number,
+    waterLevel: number,
+    basinId = -1,
+  ): SwimSpot | null {
+    const list = basinId === 0 && this.lakeBasinSwimSpots.length > 0
+      ? this.lakeBasinSwimSpots
+      : this.swimSpots;
+    let best: SwimSpot | null = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < list.length; i += 1) {
+      const spot = list[i];
+      if (basinId >= 0 && spot.basinId !== basinId) continue;
+      if (waterLevel - spot.groundY < 1.8) continue;
+      const distFromThreat = Math.hypot(spot.x - threatX, spot.z - threatZ);
+      const distFromMe = Math.hypot(spot.x - record.x, spot.z - record.z);
+      const score = distFromThreat - distFromMe * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        best = spot;
+      }
+    }
+    return best;
+  }
+
+  private pickBaskSpot(record: FaunaRecord, waterLevel: number): BaskSpot | null {
+    const len = this.baskSpots.length;
+    if (len === 0) return null;
+
+    let best: BaskSpot | null = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < len; i += 1) {
+      const spot = this.baskSpots[i];
+      // Must be strictly dry (waterDepth === 0) at the current seasonal waterLevel.
+      if (spot.groundY <= waterLevel + 0.02) continue;
+      const dist = Math.hypot(spot.x - record.x, spot.z - record.z);
+      if (dist > 110) continue;
+      const score = dist + risk(record.mind, spot.x, spot.z) * 1.4;
+      if (score < bestScore) {
+        bestScore = score;
+        best = spot;
+      }
+    }
+    if (best !== null) {
+      return best;
+    }
+    // Fallback: pick closest dry basking spot anywhere along river/lake.
+    for (let i = 0; i < len; i += 1) {
+      const spot = this.baskSpots[i];
+      if (spot.groundY <= waterLevel + 0.02) continue;
+      const dist = Math.hypot(spot.x - record.x, spot.z - record.z);
+      if (dist < bestScore) {
+        bestScore = dist;
+        best = spot;
+      }
+    }
+    return best;
+  }
+
+  private findShorelinePrey(
+    record: FaunaRecord,
+    species: FaunaSpeciesConfig,
+    speciesIdx: number,
+    sightScale: number,
+    waterLevel: number,
+  ): FaunaRecord | null {
+    const preySet = this.preySets[speciesIdx];
+    const range = Math.max(species.sightRangeM * sightScale, species.hearingRangeM);
+    let best: FaunaRecord | null = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < this.activeCount; i += 1) {
+      const otherId = this.activeIndices[i];
+      if (otherId === record.id) continue;
+      const other = this.pool[otherId];
+      if (!other.active || other.state === 'die') continue;
+      if (!preySet.has(other.speciesId)) continue;
+
+      const dist = Math.hypot(other.x - record.x, other.z - record.z);
+      if (dist > range) continue;
+
+      // Prefer drinking or shoreline herbivores near water rather than upland herds.
+      const nearWaterSpot = this.findNearestSwimSpot(other.x, other.z, waterLevel, -1, 1.4);
+      const waterDist =
+        nearWaterSpot !== null
+          ? Math.hypot(other.x - nearWaterSpot.x, other.z - nearWaterSpot.z)
+          : 999;
+      if (other.state !== 'drink' && waterDist > 38 && dist > 28) {
+        continue;
+      }
+
+      const drinkBonus = other.state === 'drink' ? 0.65 : 1.0;
+      const score = dist * drinkBonus + waterDist * 0.35;
+      if (score < bestScore) {
+        bestScore = score;
+        best = other;
+      }
+    }
+
+    return best;
+  }
+
   private moveTerrestrialToward(
     record: FaunaRecord,
     species: FaunaSpeciesConfig,
@@ -1890,7 +3403,11 @@ export class FaunaSimulation {
         continue;
       }
       const otherSIdx = this.slotSpeciesIdx[otherId];
-      if (otherSIdx < 0 || this.speciesList[otherSIdx].locomotion === 'flying') {
+      if (
+        otherSIdx < 0 ||
+        this.speciesList[otherSIdx].locomotion === 'flying' ||
+        this.speciesList[otherSIdx].locomotion === 'aquatic'
+      ) {
         continue;
       }
       const ox = record.x - other.x;
@@ -2355,7 +3872,8 @@ export class FaunaSimulation {
       if (
         species.locomotion !== 'flying' &&
         otherSpeciesIdx >= 0 &&
-        this.speciesList[otherSpeciesIdx].locomotion === 'flying'
+        (this.speciesList[otherSpeciesIdx].locomotion === 'flying' ||
+          this.speciesList[otherSpeciesIdx].locomotion === 'aquatic')
       ) {
         continue;
       }
@@ -2411,7 +3929,8 @@ export class FaunaSimulation {
       if (
         species.locomotion !== 'flying' &&
         otherSpeciesIdx >= 0 &&
-        this.speciesList[otherSpeciesIdx].locomotion === 'flying'
+        (this.speciesList[otherSpeciesIdx].locomotion === 'flying' ||
+          this.speciesList[otherSpeciesIdx].locomotion === 'aquatic')
       ) {
         continue;
       }
@@ -2738,7 +4257,12 @@ export class FaunaSimulation {
       const speciesIdx = this.speciesById.get(dir.speciesId);
       if (speciesIdx === undefined) continue;
       const species = this.speciesList[speciesIdx];
-      if (species.socialMode !== 'herd' || species.locomotion === 'flying') {
+      if (
+        species.socialMode !== 'herd' ||
+        species.locomotion === 'flying' ||
+        species.locomotion === 'aquatic' ||
+        species.locomotion === 'semiaquatic'
+      ) {
         dir.lastDayPhase = env.dayPhase;
         dir.replanTimer = 120;
         continue;
@@ -2962,6 +4486,31 @@ export class FaunaSimulation {
     this.setTargetAnimal(record, threat);
     record.targetX = clamp(record.x + (dx / dist) * 42, -EDGE_LIMIT, EDGE_LIMIT);
     record.targetZ = clamp(record.z + (dz / dist) * 42, -EDGE_LIMIT, EDGE_LIMIT);
+    if (species.locomotion === 'aquatic') {
+      const escape = this.pickEscapeSwimSpot(
+        record,
+        threat.x,
+        threat.z,
+        this.terrain.getEffectiveWaterLevel(),
+        this.slotSwimBasin[record.id],
+      );
+      if (escape !== null) {
+        record.targetX = escape.x;
+        record.targetZ = escape.z;
+      }
+    } else if (species.locomotion === 'semiaquatic' && species.diet === 'herbivore') {
+      const refuge = this.findNearestSwimSpot(
+        record.x,
+        record.z,
+        this.terrain.getEffectiveWaterLevel(),
+        -1,
+        1.6,
+      );
+      if (refuge !== null) {
+        record.targetX = refuge.x;
+        record.targetZ = refuge.z;
+      }
+    }
     record.stateTimer = this.rng.range(6.5, 11.5);
     record.targetPlantId = -1;
     this.slotAlertTimer[record.id] = 6.0;
@@ -3013,6 +4562,18 @@ export class FaunaSimulation {
     record.targetZ = clamp(record.z + dirZ * 56, -EDGE_LIMIT, EDGE_LIMIT);
     if (species.locomotion === 'flying') {
       record.targetY = Math.max(record.y, this.terrain.getEffectiveWaterLevel() + 24);
+    } else if (species.locomotion === 'aquatic') {
+      const escape = this.pickEscapeSwimSpot(
+        record,
+        hazardX,
+        hazardZ,
+        this.terrain.getEffectiveWaterLevel(),
+        this.slotSwimBasin[record.id],
+      );
+      if (escape !== null) {
+        record.targetX = escape.x;
+        record.targetZ = escape.z;
+      }
     }
     record.mind.roost = null;
     record.stateTimer = this.rng.range(6.0, 9.5);
@@ -3061,7 +4622,12 @@ export class FaunaSimulation {
     this.routes.delete(record.id);
     record.mind.feeding = 0;
     record.mind.roost = null;
-    record.mind.intent = species.locomotion === 'flying' ? 'soar' : 'none';
+    record.mind.intent =
+      species.locomotion === 'flying'
+        ? 'soar'
+        : species.locomotion === 'aquatic' || species.locomotion === 'semiaquatic'
+          ? 'patrol'
+          : 'none';
     record.state = 'wander';
     this.clearTargetAnimal(record);
     record.targetPlantId = -1;
@@ -3073,6 +4639,26 @@ export class FaunaSimulation {
     this.slotPackRole[record.id] = 0;
     if (species.locomotion === 'flying') {
       this.pickFlightWanderTarget(record, this.terrain.getEffectiveWaterLevel());
+    } else if (species.locomotion === 'aquatic') {
+      const spot = this.pickCruiseSwimSpot(
+        record,
+        this.terrain.getEffectiveWaterLevel(),
+        this.slotSwimBasin[record.id],
+      );
+      if (spot !== null) {
+        record.targetX = spot.x;
+        record.targetZ = spot.z;
+        const wl = this.terrain.getEffectiveWaterLevel();
+        const minSub = spot.groundY + 0.65;
+        const maxSub = Math.max(minSub, wl - 0.7);
+        record.targetY = lerp(minSub, maxSub, 0.5);
+      }
+    } else if (species.locomotion === 'semiaquatic') {
+      const spot = this.pickCruiseSwimSpot(record, this.terrain.getEffectiveWaterLevel(), -1);
+      if (spot !== null) {
+        record.targetX = spot.x;
+        record.targetZ = spot.z;
+      }
     }
   }
 
@@ -3342,7 +4928,12 @@ export class FaunaSimulation {
     spawnX = clamp(spawnX, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
     spawnZ = clamp(spawnZ, -EDGE_LIMIT + 8, EDGE_LIMIT - 8);
 
-    if (species.locomotion !== 'flying') {
+    if (species.locomotion === 'aquatic') {
+      if (waterLevel - this.terrain.getHeightAt(spawnX, spawnZ) < 1.8) {
+        spawnX = parentA.x;
+        spawnZ = parentA.z;
+      }
+    } else if (species.locomotion !== 'flying') {
       const groundY = this.terrain.getHeightAt(spawnX, spawnZ);
       if (Math.max(0, waterLevel - groundY) > species.maxWaterDepthM) {
         spawnX = parentA.x;
@@ -3363,6 +4954,9 @@ export class FaunaSimulation {
     );
 
     if (offspring !== null) {
+      if (species.locomotion === 'aquatic') {
+        this.slotSwimBasin[offspring.id] = this.slotSwimBasin[parentA.id];
+      }
       offspring.mind.guardian = parentA.mind.serial;
       this.note(offspring, 'birth');
       this.births += 1;
@@ -3449,6 +5043,26 @@ export class FaunaSimulation {
         x = Math.cos(angle) * (EDGE_LIMIT - 16);
         z = Math.sin(angle) * (EDGE_LIMIT - 16);
         found = true;
+      } else if (species.locomotion === 'aquatic') {
+        const pool = this.lakeBasinSwimSpots.length > 0 ? this.lakeBasinSwimSpots : this.swimSpots;
+        if (pool.length > 0) {
+          const spot = this.rng.pick(pool);
+          x = spot.x;
+          z = spot.z;
+          found = true;
+        }
+      } else if (species.locomotion === 'semiaquatic') {
+        if (this.swimSpots.length > 0) {
+          const spot = this.rng.pick(this.swimSpots);
+          x = spot.x;
+          z = spot.z;
+          found = true;
+        } else if (this.baskSpots.length > 0) {
+          const spot = this.rng.pick(this.baskSpots);
+          x = spot.x;
+          z = spot.z;
+          found = true;
+        }
       } else if (this.edgePassSpots.length > 0) {
         const pass = this.rng.pick(this.edgePassSpots);
         x = clamp(pass.x + this.rng.range(-8, 8), -EDGE_LIMIT + 4, EDGE_LIMIT - 4);
@@ -3738,6 +5352,179 @@ export class FaunaSimulation {
         groundY: Math.max(waterLevel, this.terrain.getHeightAt(this.lakeX, this.lakeZ)),
       });
     }
+
+    // 6. Precompute deep-water navigation waypoints (`swimSpots`, waterDepth >= 1.8m)
+    // across central lake & deep river thalweg reaches (automatically skipping ~0.28m gravel fords).
+    const minSwimSpacingSq = 7.0 * 7.0;
+    const addSwimSpot = (x: number, z: number, groundY: number, basinId: number): boolean => {
+      const depth = waterLevel - groundY;
+      if (depth < 1.8 || Math.abs(x) > EDGE_LIMIT - 8 || Math.abs(z) > EDGE_LIMIT - 8) {
+        return false;
+      }
+      for (let i = 0; i < this.swimSpots.length; i += 1) {
+        const ex = this.swimSpots[i];
+        const dx = ex.x - x;
+        const dz = ex.z - z;
+        if (dx * dx + dz * dz < minSwimSpacingSq) {
+          return false;
+        }
+      }
+      this.swimSpots.push({ x, z, groundY, depth, basinId });
+      return true;
+    };
+
+    // 6a. Deep central lake swimming bowl (basinId = 0).
+    addSwimSpot(this.lakeX, this.lakeZ, this.terrain.getHeightAt(this.lakeX, this.lakeZ), 0);
+    const lakeRingFracs = [0.26, 0.5, 0.72];
+    for (let rIdx = 0; rIdx < lakeRingFracs.length; rIdx += 1) {
+      const rad = this.lakeRadius * lakeRingFracs[rIdx];
+      const angCount = rIdx === 0 ? 8 : 16;
+      for (let a = 0; a < angCount; a += 1) {
+        const ang = (a / angCount) * Math.PI * 2 + rIdx * 0.2;
+        const sx = this.lakeX + Math.cos(ang) * rad;
+        const sz = this.lakeZ + Math.sin(ang) * rad;
+        addSwimSpot(sx, sz, this.terrain.getHeightAt(sx, sz), 0);
+      }
+    }
+
+    // 6b. Deep river thalweg reaches (following cut-bank depth offsets, skipping shallow gravel fords).
+    const riverOffsets = [-0.38, -0.2, 0, 0.2, 0.38];
+    let currentRiverSeg = 1;
+    let inDeepReach = false;
+    const lakeConnectedSegments = new Set<number>();
+    for (let i = 0; i < riverPath.length; i += 1) {
+      const node = riverPath[i];
+      if (node.t < 0.22 || node.t > 0.96) continue;
+      const perpX = -node.tz;
+      const perpZ = node.tx;
+      let bestX = node.x;
+      let bestZ = node.z;
+      let bestGroundY = this.terrain.getHeightAt(node.x, node.z);
+      let bestDepth = waterLevel - bestGroundY;
+
+      for (let o = 0; o < riverOffsets.length; o += 1) {
+        const ox = node.x + perpX * node.halfWidth * riverOffsets[o];
+        const oz = node.z + perpZ * node.halfWidth * riverOffsets[o];
+        const gy = this.terrain.getHeightAt(ox, oz);
+        const depth = waterLevel - gy;
+        if (depth > bestDepth) {
+          bestDepth = depth;
+          bestGroundY = gy;
+          bestX = ox;
+          bestZ = oz;
+        }
+      }
+
+      if (bestDepth < 1.6) {
+        inDeepReach = false;
+        continue;
+      }
+      if (!inDeepReach) {
+        currentRiverSeg += 1;
+        inDeepReach = true;
+      }
+      const nearLake = Math.hypot(bestX - this.lakeX, bestZ - this.lakeZ) <= this.lakeRadius * 1.28;
+      if (nearLake) {
+        lakeConnectedSegments.add(currentRiverSeg);
+      }
+      addSwimSpot(bestX, bestZ, bestGroundY, nearLake ? 0 : currentRiverSeg);
+    }
+
+    // Merge river reaches contiguous with the lake into basinId = 0 so aquatic species
+    // smoothly cruise between the lake bowl and lower river without hitting any ford.
+    for (let i = 0; i < this.swimSpots.length; i += 1) {
+      const spot = this.swimSpots[i];
+      if (lakeConnectedSegments.has(spot.basinId)) {
+        spot.basinId = 0;
+      }
+      if (spot.basinId === 0) {
+        this.lakeBasinSwimSpots.push(spot);
+      }
+    }
+    if (this.swimSpots.length === 0) {
+      const fallbackGy = this.terrain.getHeightAt(this.lakeX, this.lakeZ);
+      const fallback: SwimSpot = {
+        x: this.lakeX,
+        z: this.lakeZ,
+        groundY: fallbackGy,
+        depth: Math.max(2.0, waterLevel - fallbackGy),
+        basinId: 0,
+      };
+      this.swimSpots.push(fallback);
+      this.lakeBasinSwimSpots.push(fallback);
+    } else if (this.lakeBasinSwimSpots.length === 0) {
+      for (let i = 0; i < this.swimSpots.length; i += 1) {
+        this.lakeBasinSwimSpots.push(this.swimSpots[i]);
+      }
+    }
+
+    // 7. Precompute gentle sunlit dry basking sandbars (`baskSpots`, waterDepth === 0)
+    // along riverbanks and lake margins for semiaquatic hauling out.
+    const minBaskSpacingSq = 7.5 * 7.5;
+    const addBaskSpot = (
+      x: number,
+      z: number,
+      waterX: number,
+      waterZ: number,
+    ): boolean => {
+      if (Math.abs(x) > EDGE_LIMIT - 12 || Math.abs(z) > EDGE_LIMIT - 12) return false;
+      if (Math.hypot(x - this.volcanoX, z - this.volcanoZ) < VOLCANO_EXCLUDE_RADIUS + 10) {
+        return false;
+      }
+      const sample = this.terrain.sampleAt(x, z);
+      if (
+        sample.waterDepth !== 0 ||
+        sample.height <= waterLevel + 0.06 ||
+        sample.height > waterLevel + 2.2 ||
+        sample.slope > 0.28 ||
+        this.flora.isBlockedByTree(x, z, 1.8)
+      ) {
+        return false;
+      }
+      for (let i = 0; i < this.baskSpots.length; i += 1) {
+        const ex = this.baskSpots[i];
+        const dx = ex.x - x;
+        const dz = ex.z - z;
+        if (dx * dx + dz * dz < minBaskSpacingSq) {
+          return false;
+        }
+      }
+      this.baskSpots.push({ x, z, groundY: sample.height, waterX, waterZ });
+      return true;
+    };
+
+    // 7a. River sandbars & point bars.
+    for (let i = 0; i < riverPath.length; i += 2) {
+      const node = riverPath[i];
+      if (node.t < 0.24 || node.t > 0.94) continue;
+      const perpX = -node.tz;
+      const perpZ = node.tx;
+      for (const side of [-1, 1]) {
+        for (let wMul = 0.95; wMul <= 1.85; wMul += 0.1) {
+          const bx = node.x + perpX * side * node.halfWidth * wMul;
+          const bz = node.z + perpZ * side * node.halfWidth * wMul;
+          if (addBaskSpot(bx, bz, node.x, node.z)) {
+            break;
+          }
+        }
+      }
+    }
+
+    // 7b. Lake shore sandbars & sunlit beaches.
+    for (let i = 0; i < 36; i += 1) {
+      const ang = (i / 36) * Math.PI * 2;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const waterX = this.lakeX + cosA * (this.lakeRadius * 0.65);
+      const waterZ = this.lakeZ + sinA * (this.lakeRadius * 0.65);
+      for (let r = this.lakeRadius * 0.85; r <= this.lakeRadius * 1.48; r += 2.2) {
+        const bx = this.lakeX + cosA * r;
+        const bz = this.lakeZ + sinA * r;
+        if (addBaskSpot(bx, bz, waterX, waterZ)) {
+          break;
+        }
+      }
+    }
   }
 
   private updateQualityTargets(quality: QualityPresetConfig): void {
@@ -3808,9 +5595,38 @@ export class FaunaSimulation {
 
         let x = home.x;
         let z = home.z;
+        let spawnBasinId = 0;
         if (species.locomotion === 'flying') {
           x = clamp(home.x + this.rng.range(-28, 28), -EDGE_LIMIT + 20, EDGE_LIMIT - 20);
           z = clamp(home.z + this.rng.range(-28, 28), -EDGE_LIMIT + 20, EDGE_LIMIT - 20);
+        } else if (species.locomotion === 'aquatic') {
+          const deepPool =
+            this.lakeBasinSwimSpots.length > 0 ? this.lakeBasinSwimSpots : this.swimSpots;
+          const spot = deepPool[(i * 3 + sIdx) % deepPool.length];
+          spawnBasinId = spot.basinId;
+          x = spot.x;
+          z = spot.z;
+          for (let attempt = 0; attempt < 12; attempt += 1) {
+            const cx = clamp(spot.x + this.rng.range(-8, 8), -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+            const cz = clamp(spot.z + this.rng.range(-8, 8), -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+            if (waterLevel - this.terrain.getHeightAt(cx, cz) >= 1.8) {
+              x = cx;
+              z = cz;
+              break;
+            }
+          }
+        } else if (species.locomotion === 'semiaquatic') {
+          // Spawn ~70% directly in river/lake water and ~30% on adjacent gentle banks so waterways immediately come alive.
+          const useBank = this.baskSpots.length > 0 && i % 3 === 2;
+          if (useBank) {
+            const bank = this.baskSpots[(i * 5 + sIdx * 3) % this.baskSpots.length];
+            x = bank.x;
+            z = bank.z;
+          } else if (this.swimSpots.length > 0) {
+            const spot = this.swimSpots[(i * 4 + sIdx * 3) % this.swimSpots.length];
+            x = spot.x;
+            z = spot.z;
+          }
         } else {
           for (let attempt = 0; attempt < 24; attempt += 1) {
             const spread = species.socialMode === 'territorial' ? 18 : 16;
@@ -3852,8 +5668,11 @@ export class FaunaSimulation {
           waterLevel,
         );
         if (record !== null) {
+          if (species.locomotion === 'aquatic') {
+            this.slotSwimBasin[record.id] = spawnBasinId;
+          }
           record.hunger = this.rng.range(0.05, 0.38);
-          record.thirst = this.rng.range(0.05, 0.34);
+          record.thirst = species.locomotion === 'aquatic' ? 0 : this.rng.range(0.05, 0.34);
           record.energy = this.rng.range(0.55, 0.96);
           record.reproCooldown = this.rng.range(45, species.reproCooldownSeconds * 0.85);
           record.stateTimer = this.rng.range(2.0, 9.0);
@@ -3875,6 +5694,31 @@ export class FaunaSimulation {
         x: this.lakeX + Math.cos(angle) * this.lakeRadius * 0.9,
         z: this.lakeZ + Math.sin(angle) * this.lakeRadius * 0.9,
       };
+    }
+
+    if (species.locomotion === 'aquatic') {
+      const deepPool =
+        this.lakeBasinSwimSpots.length > 0 ? this.lakeBasinSwimSpots : this.swimSpots;
+      if (deepPool.length > 0) {
+        const idx = Math.floor((groupIndex / Math.max(1, groupCount)) * deepPool.length);
+        const spot = deepPool[idx % deepPool.length];
+        return { x: spot.x, z: spot.z };
+      }
+      return { x: this.lakeX, z: this.lakeZ };
+    }
+
+    if (species.locomotion === 'semiaquatic') {
+      if (this.swimSpots.length > 0) {
+        const idx = Math.floor((groupIndex / Math.max(1, groupCount)) * this.swimSpots.length);
+        const spot = this.swimSpots[idx % this.swimSpots.length];
+        return { x: spot.x, z: spot.z };
+      }
+      if (this.baskSpots.length > 0) {
+        const idx = Math.floor((groupIndex / Math.max(1, groupCount)) * this.baskSpots.length);
+        const spot = this.baskSpots[idx % this.baskSpots.length];
+        return { x: spot.x, z: spot.z };
+      }
+      return { x: this.lakeX, z: this.lakeZ };
     }
 
     const baseAngle =
@@ -3930,10 +5774,23 @@ export class FaunaSimulation {
     const record = this.pool[slotId];
 
     const groundY = this.terrain.getHeightAt(x, z);
-    const y =
-      species.locomotion === 'flying'
-        ? Math.max(groundY, waterLevel) + this.rng.range(15, 30)
-        : groundY;
+    let y: number;
+    if (species.locomotion === 'flying') {
+      y = Math.max(groundY, waterLevel) + this.rng.range(15, 30);
+    } else if (species.locomotion === 'aquatic') {
+      const minSub = groundY + 0.6;
+      const maxSub = Math.max(minSub, waterLevel - 0.65);
+      y = clamp(lerp(minSub, maxSub, this.rng.range(0.3, 0.78)), minSub, maxSub);
+    } else if (species.locomotion === 'semiaquatic') {
+      const depth = Math.max(0, waterLevel - groundY);
+      const swimThreshold = this.getSemiSwimDepthThreshold(species);
+      y =
+        depth > swimThreshold
+          ? this.getSemiTargetWaterY(species, groundY, waterLevel, depth, false)
+          : groundY;
+    } else {
+      y = groundY;
+    }
 
     const adultScale = this.rng.range(0.92, 1.08);
     let ageSeconds = 0;
@@ -3977,7 +5834,7 @@ export class FaunaSimulation {
     record.ageStage = ageStage;
     record.ageSeconds = ageSeconds;
     record.hunger = 0.12;
-    record.thirst = 0.12;
+    record.thirst = species.locomotion === 'aquatic' ? 0 : 0.12;
     record.energy = 0.9;
     record.health = 1.0;
     record.decayProgress = 0;
@@ -3991,6 +5848,19 @@ export class FaunaSimulation {
     record.targetAnimalId = -1;
     record.targetAnimalGen = 0;
     record.targetPlantId = -1;
+
+    if (species.locomotion === 'aquatic' || species.locomotion === 'semiaquatic') {
+      record.mind.intent = 'patrol';
+      const initialSwim = this.pickCruiseSwimSpot(
+        record,
+        waterLevel,
+        species.locomotion === 'aquatic' ? 0 : -1,
+      );
+      if (initialSwim !== null) {
+        record.targetX = initialSwim.x;
+        record.targetZ = initialSwim.z;
+      }
+    }
 
     this.slotSpeciesIdx[slotId] = speciesIdx;
     this.slotAlertTimer[slotId] = 0;
@@ -4006,6 +5876,12 @@ export class FaunaSimulation {
     this.slotThermalDir[slotId] = this.rng.chance(0.5) ? 1 : -1;
     this.slotThermalIndex[slotId] =
       this.thermalSpots.length > 0 ? Math.floor(this.rng.range(0, this.thermalSpots.length)) : 0;
+    this.slotSwimBasin[slotId] = 0;
+    this.slotBreathTimer[slotId] = this.rng.range(14, 34);
+    this.slotBreathWindow[slotId] = 0;
+    this.slotBaskCooldown[slotId] = this.rng.range(12, 42);
+    this.slotBaskWaterX[slotId] = this.lakeX;
+    this.slotBaskWaterZ[slotId] = this.lakeZ;
 
     const pos = this.activeCount;
     this.activeIndices[pos] = slotId;
@@ -4073,6 +5949,12 @@ export class FaunaSimulation {
     this.slotThermalPhase[slotId] = 0;
     this.slotThermalDir[slotId] = 1;
     this.slotThermalIndex[slotId] = 0;
+    this.slotSwimBasin[slotId] = 0;
+    this.slotBreathTimer[slotId] = 0;
+    this.slotBreathWindow[slotId] = 0;
+    this.slotBaskCooldown[slotId] = 0;
+    this.slotBaskWaterX[slotId] = 0;
+    this.slotBaskWaterZ[slotId] = 0;
 
     this.freeStack[this.freeCount] = slotId;
     this.freeCount += 1;

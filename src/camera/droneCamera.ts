@@ -6,7 +6,8 @@ const BASE_SPEED = 28;
 const SPRINT_SPEED = 62;
 const VERTICAL_SPEED = 20;
 const VELOCITY_DAMPING = 8.5;
-const MIN_CLEARANCE_M = 1.8;
+const MIN_CLEARANCE_M = 1.2;
+const OVERVIEW_MIN_CLEARANCE_M = 1.8;
 const MAX_ALTITUDE_M = 165;
 const XZ_BOUND = 244;
 const MAX_PITCH_RAD = THREE.MathUtils.degToRad(82);
@@ -47,7 +48,7 @@ export class DroneCameraController {
     const z = clamp(spawn.z, -XZ_BOUND, XZ_BOUND);
     const waterLevel = this.terrain.getEffectiveWaterLevel();
     const floorY = Math.max(this.terrain.getHeightAt(x, z), waterLevel);
-    const y = clamp(Math.max(spawn.y + 28, floorY + 28), floorY + MIN_CLEARANCE_M, MAX_ALTITUDE_M);
+    const y = clamp(Math.max(spawn.y + 28, floorY + 28), floorY + OVERVIEW_MIN_CLEARANCE_M, MAX_ALTITUDE_M);
 
     this.position.set(x, y, z);
     this.velocity.set(0, 0, 0);
@@ -152,11 +153,7 @@ export class DroneCameraController {
       this.velocity.z = 0;
     }
 
-    const minY =
-      Math.max(
-        this.terrain.getHeightAt(this.position.x, this.position.z),
-        this.terrain.getEffectiveWaterLevel()
-      ) + MIN_CLEARANCE_M;
+    const minY = this.terrain.getHeightAt(this.position.x, this.position.z) + MIN_CLEARANCE_M;
 
     if (this.position.y < minY) {
       this.position.y = minY;

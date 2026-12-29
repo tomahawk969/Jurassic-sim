@@ -10,7 +10,13 @@ import { profiles } from '../src/v6/profiles';
 
 describe('Dinosaur close-ups', () => {
   it('binds each new profile to the correct gait', () => {
-    const animals = getAllFaunaSpecies().filter((s) => s.isDinosaur && s.id !== 'allosaurus');
+    const animals = getAllFaunaSpecies().filter(
+      (s) =>
+        s.isDinosaur &&
+        s.locomotion !== 'semiaquatic' &&
+        s.locomotion !== 'aquatic' &&
+        s.id !== 'allosaurus',
+    );
     expect(Object.keys(profiles).sort()).toEqual(animals.map((s) => s.id).sort());
     for (const s of animals) expect(!!profiles[s.id].arm).toBe(s.locomotion === 'biped');
   });

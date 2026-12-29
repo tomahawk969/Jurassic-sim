@@ -3,16 +3,21 @@ import type { FaunaSpeciesConfig } from '../data/types';
 
 /**
  * Five-part articulated geometry rig and pivot offsets (in local meters)
- * for a single fauna species. Feet rest at local `y = 0` and head faces `+Z`.
+ * for a single fauna species. Feet (or lowest hydrofoil/ventral contact for
+ * aquatic rigs) rest at local `y = 0` and head faces `+Z`.
  *
  * Joint conventions:
  * - Quadrupeds (`brachiosaurus`, `diplodocus`, `stegosaurus`,
- *   `postosuchus`, `triceratops`, `edmontosaurus`, `ankylosaurus`, `parasaurolophus`):
+ *   `postosuchus`, `triceratops`, `edmontosaurus`, `ankylosaurus`, `parasaurolophus`,
+ *   `phytosaur`, `proganochelys`, `goniopholis`, `deinosuchus`):
  *   `limbsA` = front leg pair, `limbsB` = rear leg pair.
- * - Bipeds (`plateosaurus`, `allosaurus`, `compsognathus`, `coelophysis`, `herrerasaurus`, `tyrannosaurus`):
+ * - Bipeds (`plateosaurus`, `allosaurus`, `compsognathus`, `coelophysis`,
+ *   `herrerasaurus`, `tyrannosaurus`, `spinosaurus`):
  *   `limbsA` = left leg, `limbsB` = right leg.
  * - Flyers (`pterosaur`):
  *   `limbsA` = left wing, `limbsB` = right wing.
+ * - Aquatic flipper swimmers (`leptocleidus`):
+ *   `limbsA` = front flipper pair, `limbsB` = rear flipper pair.
  */
 export interface ProceduralRigParts {
   body: THREE.BufferGeometry;
@@ -2131,9 +2136,836 @@ function buildParasaurolophus(pal: Palette): ProceduralRigParts {
   };
 }
 
+function buildPhytosaur(pal: Palette): ProceduralRigParts {
+  const body = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder(false);
+  const tail = new PartGeometryBuilder();
+  const limbsA = new PartGeometryBuilder();
+  const limbsB = new PartGeometryBuilder();
+
+  // Low-slung armored Late Triassic phytosaur torso (~5.5m long, ~1.1m tall).
+  body.addLoftTube(
+    [
+      { x: 0, y: 0.54, z: -1.04, rx: 0.34, ry: 0.26 },
+      { x: 0, y: 0.58, z: -0.32, rx: 0.45, ry: 0.3 },
+      { x: 0, y: 0.58, z: 0.42, rx: 0.43, ry: 0.29 },
+      { x: 0, y: 0.56, z: 1.04, rx: 0.3, ry: 0.24 },
+    ],
+    6,
+    pal.primary,
+    pal.secondary,
+  );
+  // Twin dorsal osteoderm rows plus flank armor scutes along the back.
+  for (let i = 0; i < 7; i += 1) {
+    const oz = -0.88 + i * 0.29;
+    const baseY = 0.79 - Math.abs(oz) * 0.04;
+    for (const side of [-1, 1] as const) {
+      body.addCone(side * 0.14, baseY, oz, side * 0.15, baseY + 0.18, oz - 0.08, 0.065, 4, pal.accent);
+      body.addCone(side * 0.31, baseY - 0.11, oz, side * 0.38, baseY - 0.02, oz - 0.07, 0.048, 4, pal.darkPrimary);
+    }
+  }
+
+  // Long slender fish-catching phytosaur snout with raised nostrils set back near the eyes.
+  const neckPivot: [number, number, number] = [0, 0.56, 0.96];
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: -0.06, rx: 0.28, ry: 0.22 },
+      { x: 0, y: 0.03, z: 0.26, rx: 0.25, ry: 0.2 },
+      { x: 0, y: 0.05, z: 0.52, rx: 0.24, ry: 0.19, colorTop: pal.primary },
+      { x: 0, y: 0.03, z: 0.84, rx: 0.11, ry: 0.11, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.02, z: 1.28, rx: 0.075, ry: 0.085, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.015, z: 1.58, rx: 0.085, ry: 0.075, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  // Slender matching lower jaw.
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: -0.06, z: 0.26, rx: 0.2, ry: 0.09 },
+      { x: 0, y: -0.055, z: 0.84, rx: 0.095, ry: 0.06 },
+      { x: 0, y: -0.045, z: 1.54, rx: 0.062, ry: 0.045 },
+    ],
+    4,
+    pal.secondary,
+    pal.secondary,
+  );
+  // Signature phytosaur raised nostril volcano boss right ahead of the orbits.
+  neckHead.addCone(0, 0.18, 0.62, 0, 0.34, 0.64, 0.11, 5, pal.accent);
+  for (const side of [-1, 1] as const) {
+    neckHead.addCone(side * 0.045, 0.28, 0.64, side * 0.055, 0.34, 0.66, 0.028, 4, TEMP_EYE);
+    // Low raised brow ridge over eye.
+    neckHead.addCone(side * 0.15, 0.19, 0.42, side * 0.17, 0.27, 0.48, 0.05, 4, pal.accent);
+    // Interlocking slender fish-catching conical teeth.
+    for (const tz of [0.88, 1.06, 1.24, 1.4, 1.54]) {
+      const tx = tz > 1.3 ? 0.065 : 0.078;
+      neckHead.addCone(side * tx, -0.01, tz, side * (tx * 0.94), -0.075, tz, 0.014, 4, TEMP_HORN);
+    }
+  }
+  neckHead.addEyePair(0.19, 0.14, 0.46, 0.036);
+
+  // Long laterally-flattened muscular swimming tail with dorsal fin-like scute crest.
+  const tailPivot: [number, number, number] = [0, 0.52, -0.96];
+  tail.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: 0.1, rx: 0.3, ry: 0.26 },
+      { x: 0, y: -0.03, z: -0.58, rx: 0.2, ry: 0.25 },
+      { x: 0, y: -0.06, z: -1.26, rx: 0.11, ry: 0.22 },
+      { x: 0, y: -0.08, z: -1.8, rx: 0.055, ry: 0.16, colorTop: pal.accent },
+      { x: 0, y: -0.08, z: -2.06, rx: 0.022, ry: 0.07, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  // Twin proximal scutes converging into a single tall vertical swimming crest.
+  for (let i = 0; i < 3; i += 1) {
+    const oz = -0.18 - i * 0.24;
+    const spread = 0.09 - i * 0.025;
+    for (const side of [-1, 1] as const) {
+      tail.addCone(side * spread, 0.21 - i * 0.01, oz, side * spread, 0.36 - i * 0.01, oz - 0.07, 0.045, 4, pal.accent);
+    }
+  }
+  for (let i = 0; i < 5; i += 1) {
+    const oz = -0.88 - i * 0.23;
+    const h = 0.22 - i * 0.026;
+    const baseY = 0.15 - i * 0.025;
+    tail.addCone(0, baseY, oz, 0, baseY + h, oz - 0.09, 0.042, 4, pal.accent);
+  }
+
+  // Splayed armored forelimbs resting cleanly at y = 0.
+  const frontPivot: [number, number, number] = [0, 0.48, 0.64];
+  for (const side of [-1, 1] as const) {
+    limbsA.addLeg(
+      [
+        { x: side * 0.36, y: 0.04, z: 0.0, rx: 0.14, ry: 0.14 },
+        { x: side * 0.56, y: -0.24, z: 0.04, rx: 0.11, ry: 0.11 },
+        { x: side * 0.58, y: -0.48, z: 0.12, rx: 0.13, ry: 0.095, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  // Splayed muscular hindlimbs resting cleanly at y = 0.
+  const rearPivot: [number, number, number] = [0, 0.52, -0.62];
+  for (const side of [-1, 1] as const) {
+    limbsB.addLeg(
+      [
+        { x: side * 0.38, y: 0.04, z: 0.0, rx: 0.17, ry: 0.17 },
+        { x: side * 0.6, y: -0.26, z: -0.04, rx: 0.12, ry: 0.13 },
+        { x: side * 0.62, y: -0.52, z: 0.1, rx: 0.15, ry: 0.1, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  return {
+    body: body.build(),
+    neckHead: neckHead.build(),
+    tail: tail.build(),
+    limbsA: limbsA.build(),
+    limbsB: limbsB.build(),
+    pivots: { neckHead: neckPivot, tail: tailPivot, limbsA: frontPivot, limbsB: rearPivot },
+  };
+}
+
+function buildProganochelys(pal: Palette): ProceduralRigParts {
+  const body = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder(true);
+  const tail = new PartGeometryBuilder();
+  const limbsA = new PartGeometryBuilder();
+  const limbsB = new PartGeometryBuilder();
+
+  // Broad domed spiky Late Triassic turtle carapace (~1.2m long, ~0.45m tall).
+  body.addLoftTube(
+    [
+      { x: 0, y: 0.21, z: -0.42, rx: 0.24, ry: 0.09 },
+      { x: 0, y: 0.25, z: -0.22, rx: 0.4, ry: 0.145 },
+      { x: 0, y: 0.26, z: 0.02, rx: 0.43, ry: 0.16 },
+      { x: 0, y: 0.245, z: 0.24, rx: 0.37, ry: 0.135 },
+      { x: 0, y: 0.21, z: 0.4, rx: 0.22, ry: 0.085 },
+    ],
+    8,
+    pal.primary,
+    pal.secondary,
+  );
+  // Flat lighter sandy plastron plate beneath the carapace (stays cleanly above y = 0).
+  body.addLoftTube(
+    [
+      { x: 0, y: 0.12, z: -0.34, rx: 0.21, ry: 0.032 },
+      { x: 0, y: 0.115, z: 0.0, rx: 0.32, ry: 0.035 },
+      { x: 0, y: 0.12, z: 0.32, rx: 0.2, ry: 0.032 },
+    ],
+    6,
+    pal.secondary,
+    pal.secondary,
+  );
+  // Central vertebral keel scutes & paired pleural dome bosses on the carapace.
+  const keelZ = [-0.26, -0.09, 0.09, 0.25];
+  for (let i = 0; i < keelZ.length; i += 1) {
+    const kz = keelZ[i];
+    const peakY = i === 1 || i === 2 ? 0.445 : 0.415;
+    body.addCone(0, 0.34, kz, 0, peakY, kz - 0.02, 0.095, 5, pal.accent);
+    for (const side of [-1, 1] as const) {
+      body.addCone(side * 0.21, 0.3, kz, side * 0.23, peakY - 0.055, kz - 0.02, 0.085, 5, pal.darkPrimary);
+    }
+  }
+  // Signature spiky marginal scute rim flaring outward around the shell perimeter.
+  const marginSpecs = [
+    { z: -0.34, rx: 0.29, sx: 0.37, sz: -0.41 },
+    { z: -0.18, rx: 0.39, sx: 0.49, sz: -0.22 },
+    { z: 0.0, rx: 0.41, sx: 0.51, sz: -0.02 },
+    { z: 0.18, rx: 0.37, sx: 0.46, sz: 0.18 },
+    { z: 0.32, rx: 0.27, sx: 0.35, sz: 0.37 },
+  ];
+  for (const m of marginSpecs) {
+    for (const side of [-1, 1] as const) {
+      body.addCone(side * m.rx, 0.2, m.z, side * m.sx, 0.21, m.sz, 0.044, 4, TEMP_HORN);
+    }
+  }
+
+  // Non-retractable armored neck with protective spikes + rounded beaked turtle head.
+  const neckPivot: [number, number, number] = [0, 0.2, 0.35];
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: -0.04, rx: 0.085, ry: 0.075 },
+      { x: 0, y: 0.02, z: 0.12, rx: 0.075, ry: 0.068 },
+      { x: 0, y: 0.035, z: 0.23, rx: 0.082, ry: 0.072, colorTop: pal.accent },
+      { x: 0, y: 0.015, z: 0.33, rx: 0.045, ry: 0.042, colorTop: TEMP_CLAW },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  // Iconic Proganochelys protective neck osteoderm spikes.
+  for (const side of [-1, 1] as const) {
+    neckHead.addCone(side * 0.055, 0.055, 0.06, side * 0.105, 0.115, 0.04, 0.026, 4, TEMP_HORN);
+    neckHead.addCone(side * 0.05, 0.065, 0.15, side * 0.095, 0.12, 0.13, 0.024, 4, TEMP_HORN);
+  }
+  neckHead.addEyePair(0.068, 0.052, 0.23, 0.018);
+
+  // Short armored Triassic turtle tail with dorsal spikes and small terminal tail club.
+  const tailPivot: [number, number, number] = [0, 0.16, -0.38];
+  tail.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: 0.04, rx: 0.075, ry: 0.062 },
+      { x: 0, y: -0.02, z: -0.11, rx: 0.052, ry: 0.046 },
+      { x: 0, y: -0.035, z: -0.22, rx: 0.056, ry: 0.042, colorTop: pal.accent },
+      { x: 0, y: -0.038, z: -0.3, rx: 0.026, ry: 0.024, colorTop: TEMP_HORN },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  for (const tz of [-0.08, -0.17]) {
+    for (const side of [-1, 1] as const) {
+      tail.addCone(side * 0.038, 0.01, tz, side * 0.078, 0.035, tz - 0.03, 0.022, 4, TEMP_HORN);
+    }
+  }
+
+  // Sturdy splayed paddle-like clawed forelimbs grounded at y = 0.
+  const frontPivot: [number, number, number] = [0, 0.17, 0.22];
+  for (const side of [-1, 1] as const) {
+    limbsA.addLeg(
+      [
+        { x: side * 0.25, y: 0.01, z: 0.0, rx: 0.075, ry: 0.062 },
+        { x: side * 0.39, y: -0.08, z: 0.04, rx: 0.072, ry: 0.052 },
+        { x: side * 0.42, y: -0.17, z: 0.09, rx: 0.088, ry: 0.048, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  // Sturdy splayed paddle-like hindlimbs grounded at y = 0.
+  const rearPivot: [number, number, number] = [0, 0.17, -0.22];
+  for (const side of [-1, 1] as const) {
+    limbsB.addLeg(
+      [
+        { x: side * 0.24, y: 0.01, z: 0.0, rx: 0.078, ry: 0.064 },
+        { x: side * 0.38, y: -0.08, z: -0.03, rx: 0.072, ry: 0.054 },
+        { x: side * 0.4, y: -0.17, z: 0.05, rx: 0.088, ry: 0.048, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  return {
+    body: body.build(),
+    neckHead: neckHead.build(),
+    tail: tail.build(),
+    limbsA: limbsA.build(),
+    limbsB: limbsB.build(),
+    pivots: { neckHead: neckPivot, tail: tailPivot, limbsA: frontPivot, limbsB: rearPivot },
+  };
+}
+
+function buildGoniopholis(pal: Palette): ProceduralRigParts {
+  const body = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder(true);
+  const tail = new PartGeometryBuilder();
+  const limbsA = new PartGeometryBuilder();
+  const limbsB = new PartGeometryBuilder();
+
+  // Sleek armored Late Jurassic freshwater crocodyliform torso (~4.0m long, ~0.85m tall).
+  body.addLoftTube(
+    [
+      { x: 0, y: 0.41, z: -0.76, rx: 0.28, ry: 0.2 },
+      { x: 0, y: 0.44, z: -0.22, rx: 0.37, ry: 0.23 },
+      { x: 0, y: 0.44, z: 0.32, rx: 0.35, ry: 0.23 },
+      { x: 0, y: 0.42, z: 0.78, rx: 0.25, ry: 0.19 },
+    ],
+    6,
+    pal.primary,
+    pal.secondary,
+  );
+  // Neat rectangular double dorsal osteoderm scute rows along the back.
+  for (let i = 0; i < 6; i += 1) {
+    const oz = -0.62 + i * 0.25;
+    const baseY = 0.61 - Math.abs(oz) * 0.04;
+    for (const side of [-1, 1] as const) {
+      body.addCone(side * 0.12, baseY, oz, side * 0.13, baseY + 0.14, oz - 0.06, 0.055, 4, pal.accent);
+      body.addCone(side * 0.25, baseY - 0.08, oz, side * 0.3, baseY - 0.01, oz - 0.05, 0.04, 4, pal.darkPrimary);
+    }
+  }
+
+  // Medium-broad crocodilian snout with elevated eyes and raised terminal nostril bosses.
+  const neckPivot: [number, number, number] = [0, 0.42, 0.72];
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: -0.05, rx: 0.23, ry: 0.17 },
+      { x: 0, y: 0.02, z: 0.22, rx: 0.22, ry: 0.16 },
+      { x: 0, y: 0.03, z: 0.42, rx: 0.21, ry: 0.15, colorTop: pal.primary },
+      { x: 0, y: 0.015, z: 0.72, rx: 0.14, ry: 0.1, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.01, z: 1.02, rx: 0.105, ry: 0.072, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  // Lower jaw silhouette.
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: -0.05, z: 0.22, rx: 0.18, ry: 0.075 },
+      { x: 0, y: -0.045, z: 0.68, rx: 0.12, ry: 0.055 },
+      { x: 0, y: -0.035, z: 0.98, rx: 0.082, ry: 0.04 },
+    ],
+    4,
+    pal.secondary,
+    pal.secondary,
+  );
+  // Periscopic brow bumps, raised terminal nostril bosses, and subtle crocodile teeth.
+  for (const side of [-1, 1] as const) {
+    neckHead.addCone(side * 0.13, 0.14, 0.36, side * 0.15, 0.22, 0.4, 0.046, 4, pal.accent);
+    neckHead.addCone(side * 0.045, 0.06, 0.96, side * 0.048, 0.11, 0.97, 0.028, 4, pal.accent);
+    for (const tz of [0.6, 0.75, 0.9]) {
+      const tx = tz > 0.8 ? 0.092 : 0.122;
+      neckHead.addCone(side * tx, -0.015, tz, side * (tx * 0.94), -0.065, tz, 0.014, 4, TEMP_HORN);
+    }
+  }
+  neckHead.addEyePair(0.16, 0.13, 0.39, 0.032);
+
+  // Laterally-flattened Jurassic crocodile swimming tail with converging twin-to-single crest.
+  const tailPivot: [number, number, number] = [0, 0.39, -0.7];
+  tail.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: 0.08, rx: 0.24, ry: 0.2 },
+      { x: 0, y: -0.02, z: -0.44, rx: 0.16, ry: 0.19 },
+      { x: 0, y: -0.045, z: -0.96, rx: 0.09, ry: 0.17 },
+      { x: 0, y: -0.06, z: -1.36, rx: 0.045, ry: 0.125, colorTop: pal.accent },
+      { x: 0, y: -0.06, z: -1.54, rx: 0.02, ry: 0.055, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  for (let i = 0; i < 2; i += 1) {
+    const oz = -0.15 - i * 0.22;
+    const spread = 0.075 - i * 0.022;
+    for (const side of [-1, 1] as const) {
+      tail.addCone(side * spread, 0.16, oz, side * spread, 0.28, oz - 0.06, 0.036, 4, pal.accent);
+    }
+  }
+  for (let i = 0; i < 4; i += 1) {
+    const oz = -0.64 - i * 0.21;
+    const baseY = 0.12 - i * 0.022;
+    tail.addCone(0, baseY, oz, 0, baseY + 0.17 - i * 0.022, oz - 0.07, 0.034, 4, pal.accent);
+  }
+
+  // Splayed forelimbs grounded at y = 0.
+  const frontPivot: [number, number, number] = [0, 0.36, 0.48];
+  for (const side of [-1, 1] as const) {
+    limbsA.addLeg(
+      [
+        { x: side * 0.29, y: 0.03, z: 0.0, rx: 0.115, ry: 0.115 },
+        { x: side * 0.45, y: -0.18, z: 0.04, rx: 0.088, ry: 0.09 },
+        { x: side * 0.47, y: -0.36, z: 0.1, rx: 0.105, ry: 0.076, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  // Splayed hindlimbs grounded at y = 0.
+  const rearPivot: [number, number, number] = [0, 0.4, -0.46];
+  for (const side of [-1, 1] as const) {
+    limbsB.addLeg(
+      [
+        { x: side * 0.31, y: 0.035, z: 0.0, rx: 0.14, ry: 0.14 },
+        { x: side * 0.48, y: -0.2, z: -0.04, rx: 0.1, ry: 0.105 },
+        { x: side * 0.5, y: -0.4, z: 0.08, rx: 0.12, ry: 0.082, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  return {
+    body: body.build(),
+    neckHead: neckHead.build(),
+    tail: tail.build(),
+    limbsA: limbsA.build(),
+    limbsB: limbsB.build(),
+    pivots: { neckHead: neckPivot, tail: tailPivot, limbsA: frontPivot, limbsB: rearPivot },
+  };
+}
+
+function buildDeinosuchus(pal: Palette): ProceduralRigParts {
+  const body = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder(true);
+  const tail = new PartGeometryBuilder();
+  const limbsA = new PartGeometryBuilder();
+  const limbsB = new PartGeometryBuilder();
+
+  // Massive broad Late Cretaceous giant alligatoroid torso (~9.5m long, ~1.45m tall).
+  body.addLoftTube(
+    [
+      { x: 0, y: 0.72, z: -1.78, rx: 0.64, ry: 0.4 },
+      { x: 0, y: 0.77, z: -0.56, rx: 0.88, ry: 0.48 },
+      { x: 0, y: 0.78, z: 0.68, rx: 0.85, ry: 0.47 },
+      { x: 0, y: 0.75, z: 1.8, rx: 0.62, ry: 0.39 },
+    ],
+    6,
+    pal.primary,
+    pal.secondary,
+  );
+  // Heavy 4-row armored osteoderm scute carapace along the broad back.
+  for (let i = 0; i < 8; i += 1) {
+    const oz = -1.48 + i * 0.43;
+    const baseY = 1.16 - Math.abs(oz) * 0.045;
+    for (const side of [-1, 1] as const) {
+      body.addCone(side * 0.24, baseY, oz, side * 0.26, baseY + 0.26, oz - 0.12, 0.12, 4, pal.accent);
+      body.addCone(side * 0.54, baseY - 0.14, oz, side * 0.62, baseY + 0.04, oz - 0.1, 0.1, 4, pal.darkPrimary);
+    }
+  }
+
+  // Enormous wide crushing alligatoroid skull, bulbous snout tip, and heavy toothed jaws.
+  const neckPivot: [number, number, number] = [0, 0.76, 1.66];
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: -0.12, rx: 0.56, ry: 0.35 },
+      { x: 0, y: 0.04, z: 0.46, rx: 0.56, ry: 0.35 },
+      { x: 0, y: 0.07, z: 0.92, rx: 0.55, ry: 0.34, colorTop: pal.primary },
+      { x: 0, y: 0.04, z: 1.56, rx: 0.43, ry: 0.24, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.03, z: 2.1, rx: 0.34, ry: 0.19, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.025, z: 2.38, rx: 0.28, ry: 0.16, colorTop: pal.accent },
+    ],
+    6,
+    pal.primary,
+    pal.secondary,
+  );
+  // Massive bone-crushing lower jaw.
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: -0.13, z: 0.5, rx: 0.46, ry: 0.17 },
+      { x: 0, y: -0.12, z: 1.52, rx: 0.36, ry: 0.13 },
+      { x: 0, y: -0.09, z: 2.3, rx: 0.22, ry: 0.1 },
+    ],
+    5,
+    pal.secondary,
+    pal.secondary,
+  );
+  // Heavy brow armor domes, bulbous terminal nostril boss, and heavy conical predator teeth.
+  for (const side of [-1, 1] as const) {
+    neckHead.addCone(side * 0.34, 0.32, 0.86, side * 0.38, 0.5, 0.94, 0.11, 4, pal.accent);
+    neckHead.addCone(side * 0.12, 0.16, 2.24, side * 0.13, 0.28, 2.26, 0.075, 4, pal.accent);
+    for (const tz of [1.26, 1.54, 1.82, 2.08, 2.28]) {
+      const tx = tz > 1.9 ? 0.27 : tz > 1.6 ? 0.35 : 0.41;
+      neckHead.addCone(side * tx, -0.03, tz, side * (tx * 0.94), -0.15, tz, 0.034, 4, TEMP_HORN);
+    }
+  }
+  neckHead.addEyePair(0.42, 0.31, 0.92, 0.068);
+
+  // Massive deep laterally-flattened swimming rudder tail with twin-to-single dorsal crests.
+  const tailPivot: [number, number, number] = [0, 0.72, -1.64];
+  tail.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: 0.18, rx: 0.56, ry: 0.39 },
+      { x: 0, y: -0.04, z: -1.05, rx: 0.38, ry: 0.38 },
+      { x: 0, y: -0.09, z: -2.28, rx: 0.22, ry: 0.34 },
+      { x: 0, y: -0.13, z: -3.25, rx: 0.11, ry: 0.25, colorTop: pal.accent },
+      { x: 0, y: -0.14, z: -3.76, rx: 0.045, ry: 0.11, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  for (let i = 0; i < 3; i += 1) {
+    const oz = -0.32 - i * 0.44;
+    const spread = 0.2 - i * 0.05;
+    for (const side of [-1, 1] as const) {
+      tail.addCone(side * spread, 0.3, oz, side * spread, 0.56 - i * 0.03, oz - 0.14, 0.088, 4, pal.accent);
+    }
+  }
+  for (let i = 0; i < 5; i += 1) {
+    const oz = -1.62 - i * 0.42;
+    const baseY = 0.22 - i * 0.042;
+    tail.addCone(0, baseY, oz, 0, baseY + 0.38 - i * 0.052, oz - 0.16, 0.075, 4, pal.accent);
+  }
+
+  // Heavy splayed armored forelimbs grounded at y = 0.
+  const frontPivot: [number, number, number] = [0, 0.66, 1.1];
+  for (const side of [-1, 1] as const) {
+    limbsA.addLeg(
+      [
+        { x: side * 0.64, y: 0.05, z: 0.0, rx: 0.24, ry: 0.24 },
+        { x: side * 1.02, y: -0.34, z: 0.08, rx: 0.19, ry: 0.19 },
+        { x: side * 1.06, y: -0.66, z: 0.2, rx: 0.23, ry: 0.16, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  // Massive splayed hindlimbs grounded at y = 0.
+  const rearPivot: [number, number, number] = [0, 0.72, -1.04];
+  for (const side of [-1, 1] as const) {
+    limbsB.addLeg(
+      [
+        { x: side * 0.68, y: 0.06, z: 0.0, rx: 0.28, ry: 0.29 },
+        { x: side * 1.1, y: -0.36, z: -0.08, rx: 0.22, ry: 0.23 },
+        { x: side * 1.14, y: -0.72, z: 0.16, rx: 0.26, ry: 0.17, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  }
+
+  return {
+    body: body.build(),
+    neckHead: neckHead.build(),
+    tail: tail.build(),
+    limbsA: limbsA.build(),
+    limbsB: limbsB.build(),
+    pivots: { neckHead: neckPivot, tail: tailPivot, limbsA: frontPivot, limbsB: rearPivot },
+  };
+}
+
+function buildSpinosaurus(pal: Palette): ProceduralRigParts {
+  const body = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder(true);
+  const tail = new PartGeometryBuilder();
+  const limbsA = new PartGeometryBuilder();
+  const limbsB = new PartGeometryBuilder();
+
+  // Long muscular semiaquatic theropod torso (~14.0m long, ~4.8m tall including dorsal sail).
+  body.addLoftTube(
+    [
+      { x: 0, y: 2.28, z: -2.25, rx: 0.68, ry: 0.74 },
+      { x: 0, y: 2.44, z: -0.82, rx: 0.88, ry: 0.96 },
+      { x: 0, y: 2.46, z: 0.72, rx: 0.84, ry: 0.94 },
+      { x: 0, y: 2.38, z: 2.1, rx: 0.6, ry: 0.68 },
+    ],
+    6,
+    pal.primary,
+    pal.secondary,
+  );
+
+  // Iconic tall neural-spine dorsal sail (saddle-notched profile peaking at 4.80m).
+  const sailStations: readonly [number, number, number, number][] = [
+    // [z, baseY, topY, halfThickness]
+    [1.72, 2.86, 3.52, 0.1],
+    [1.3, 3.04, 4.26, 0.11],
+    [0.84, 3.16, 4.66, 0.115],
+    [0.34, 3.18, 4.54, 0.115],
+    [-0.18, 3.16, 4.8, 0.12],
+    [-0.7, 3.1, 4.72, 0.115],
+    [-1.22, 2.98, 4.44, 0.105],
+    [-1.68, 2.82, 3.9, 0.095],
+    [-2.08, 2.6, 3.22, 0.08],
+  ];
+  const sailMidColor = pal.primary.clone().lerp(pal.accent, 0.58);
+  const sailRimColor = pal.accent.clone().lerp(pal.darkPrimary, 0.35);
+  for (let i = 0; i < sailStations.length - 1; i += 1) {
+    const [z0, b0, t0, w0] = sailStations[i];
+    const [z1, b1, t1, w1] = sailStations[i + 1];
+    const m0 = b0 + (t0 - b0) * 0.48;
+    const m1 = b1 + (t1 - b1) * 0.48;
+    const mw0 = w0 * 0.66;
+    const mw1 = w1 * 0.66;
+    const tw0 = w0 * 0.28;
+    const tw1 = w1 * 0.28;
+
+    // Right (+X) faces: lower band (primary->accent) and upper band (vivid terracotta accent).
+    body.addFlatTriangle(w0, b0, z0, w1, b1, z1, mw1, m1, z1, sailMidColor, 0.96);
+    body.addFlatTriangle(w0, b0, z0, mw1, m1, z1, mw0, m0, z0, sailMidColor, 0.98);
+    body.addFlatTriangle(mw0, m0, z0, mw1, m1, z1, tw1, t1, z1, pal.accent, 1.04);
+    body.addFlatTriangle(mw0, m0, z0, tw1, t1, z1, tw0, t0, z0, pal.accent, 1.06);
+
+    // Left (-X) faces (mirrored winding for outward -X normals).
+    body.addFlatTriangle(-w1, b1, z1, -w0, b0, z0, -mw0, m0, z0, sailMidColor, 0.96);
+    body.addFlatTriangle(-w1, b1, z1, -mw0, m0, z0, -mw1, m1, z1, sailMidColor, 0.98);
+    body.addFlatTriangle(-mw1, m1, z1, -mw0, m0, z0, -tw0, t0, z0, pal.accent, 1.04);
+    body.addFlatTriangle(-mw1, m1, z1, -tw0, t0, z0, -tw1, t1, z1, pal.accent, 1.06);
+
+    // Rounded dorsal crest cap along top edge.
+    body.addFlatTriangle(tw0, t0, z0, tw1, t1, z1, -tw1, t1, z1, sailRimColor, 1.02);
+    body.addFlatTriangle(tw0, t0, z0, -tw1, t1, z1, -tw0, t0, z0, sailRimColor, 1.02);
+  }
+  // Close front and rear edges of the sail prism.
+  const [zf, bf, tf, wf] = sailStations[0];
+  body.addFlatTriangle(wf, bf, zf, wf * 0.28, tf, zf, -wf * 0.28, tf, zf, pal.accent, 0.95);
+  body.addFlatTriangle(wf, bf, zf, -wf * 0.28, tf, zf, -wf, bf, zf, pal.primary, 0.92);
+  const [zr, br, tr, wr] = sailStations[sailStations.length - 1];
+  body.addFlatTriangle(-wr, br, zr, -wr * 0.28, tr, zr, wr * 0.28, tr, zr, pal.accent, 0.95);
+  body.addFlatTriangle(-wr, br, zr, wr * 0.28, tr, zr, wr, br, zr, pal.primary, 0.92);
+
+  // Sculpted vertical neural-spine relief ribs embedded along the sail.
+  for (let i = 1; i < sailStations.length - 1; i += 1) {
+    const [zs, bs, ts, ws] = sailStations[i];
+    const ribColor = i % 2 === 0 ? pal.darkPrimary : pal.secondary;
+    body.addCone(0, bs + 0.05, zs, 0, ts - 0.04, zs - 0.04, ws * 0.95, 5, ribColor);
+  }
+
+  // Strong 3-clawed fishing forelimbs attached cleanly to the chest.
+  addTheropodArms(body, pal, 0.72, 2.18, 1.56, 1.38, 3);
+
+  // Muscular S-curved neck + elongated crocodile-like piscivore snout + midline nasal crest.
+  const neckPivot: [number, number, number] = [0, 2.38, 1.98];
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: -0.04, z: -0.14, rx: 0.5, ry: 0.56 },
+      { x: 0, y: 0.34, z: 0.68, rx: 0.4, ry: 0.46 },
+      { x: 0, y: 0.68, z: 1.44, rx: 0.4, ry: 0.44, colorTop: pal.primary },
+      { x: 0, y: 0.64, z: 2.15, rx: 0.24, ry: 0.28, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.58, z: 2.86, rx: 0.16, ry: 0.2, colorTop: pal.darkPrimary },
+      { x: 0, y: 0.54, z: 3.34, rx: 0.2, ry: 0.17, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  // Slender elongated lower jaw.
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: 0.32, z: 1.36, rx: 0.3, ry: 0.14 },
+      { x: 0, y: 0.33, z: 2.28, rx: 0.16, ry: 0.095 },
+      { x: 0, y: 0.36, z: 3.24, rx: 0.13, ry: 0.075 },
+    ],
+    4,
+    pal.secondary,
+    pal.secondary,
+  );
+  // Iconic midline nasal crest in front of the orbits.
+  neckHead.addDorsalPlate(0, 0.82, 1.88, 0.52, 0.42, 0.08, 0.0, pal.accent, pal.primary);
+  // Interlocking conical piscivore fishing teeth along the long snout.
+  for (const side of [-1, 1] as const) {
+    for (const tz of [2.18, 2.52, 2.86, 3.16, 3.34]) {
+      const tx = tz > 3.0 ? 0.14 : tz > 2.6 ? 0.15 : 0.2;
+      neckHead.addCone(side * tx, 0.46, tz, side * (tx * 0.94), 0.32, tz, 0.028, 4, TEMP_HORN);
+    }
+  }
+  neckHead.addEyePair(0.34, 0.8, 1.66, 0.072);
+
+  // Vertically deep paddle-like swimming tail (modern Spinosaurus tail silhouette).
+  const tailPivot: [number, number, number] = [0, 2.28, -2.05];
+  tail.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: 0.24, rx: 0.62, ry: 0.64 },
+      { x: 0, y: -0.02, z: -1.6, rx: 0.36, ry: 0.46 },
+      { x: 0, y: -0.05, z: -3.55, rx: 0.18, ry: 0.34 },
+      { x: 0, y: -0.08, z: -5.35, rx: 0.085, ry: 0.24, colorTop: pal.accent },
+      { x: 0, y: -0.08, z: -6.5, rx: 0.035, ry: 0.1, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  // Tall dorsal and ventral vertical swimming paddle fin spanning the tail.
+  const paddleStations: readonly [number, number, number, number][] = [
+    // [z, centerY, dorsalTopY, ventralBotY]
+    [-0.5, 0.0, 0.62, -0.4],
+    [-1.6, -0.02, 0.84, -0.44],
+    [-2.8, -0.04, 0.92, -0.46],
+    [-4.1, -0.06, 0.82, -0.44],
+    [-5.3, -0.08, 0.6, -0.36],
+    [-6.25, -0.08, 0.28, -0.22],
+    [-6.62, -0.08, 0.04, -0.14],
+  ];
+  for (let i = 0; i < paddleStations.length - 1; i += 1) {
+    const [z0, c0, u0, d0] = paddleStations[i];
+    const [z1, c1, u1, d1] = paddleStations[i + 1];
+    tail.addTwoSidedQuad(0, u0, z0, 0, u1, z1, 0, c1, z1, 0, c0, z0, pal.accent, pal.accent, 0.98);
+    tail.addTwoSidedQuad(0, c0, z0, 0, c1, z1, 0, d1, z1, 0, d0, z0, pal.primary, pal.secondary, 0.94);
+  }
+
+  // Muscular bipedal hind legs grounded firmly at y = 0 (`limbsA` = left, `limbsB` = right).
+  const buildLeg = (target: PartGeometryBuilder, sideSign: number): void => {
+    target.addLeg(
+      [
+        { x: sideSign * 0.06, y: 0.16, z: 0.0, rx: 0.48, ry: 0.56 },
+        { x: sideSign * 0.09, y: -0.78, z: 0.28, rx: 0.36, ry: 0.38 },
+        { x: sideSign * 0.09, y: -1.52, z: -0.18, rx: 0.23, ry: 0.24 },
+        { x: sideSign * 0.09, y: -2.06, z: 0.12, rx: 0.2, ry: 0.19 },
+        { x: sideSign * 0.09, y: -2.15, z: 0.68, rx: 0.32, ry: 0.13, colorTop: TEMP_CLAW, colorBottom: TEMP_CLAW },
+      ],
+      5,
+      pal.primary,
+      pal.darkPrimary,
+    );
+  };
+  buildLeg(limbsA, -1);
+  buildLeg(limbsB, 1);
+
+  return {
+    body: body.build(),
+    neckHead: neckHead.build(),
+    tail: tail.build(),
+    limbsA: limbsA.build(),
+    limbsB: limbsB.build(),
+    pivots: {
+      neckHead: neckPivot,
+      tail: tailPivot,
+      limbsA: [-0.62, 2.15, -0.32],
+      limbsB: [0.62, 2.15, -0.32],
+    },
+  };
+}
+
+function buildLeptocleidus(pal: Palette): ProceduralRigParts {
+  const body = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder(true);
+  const tail = new PartGeometryBuilder();
+  const limbsA = new PartGeometryBuilder();
+  const limbsB = new PartGeometryBuilder();
+
+  // Compact streamlined teardrop freshwater plesiosaur torso (~3.2m long, ~0.9m tall).
+  body.addLoftTube(
+    [
+      { x: 0, y: 0.42, z: -0.76, rx: 0.2, ry: 0.16 },
+      { x: 0, y: 0.44, z: -0.32, rx: 0.41, ry: 0.26 },
+      { x: 0, y: 0.45, z: 0.16, rx: 0.44, ry: 0.27 },
+      { x: 0, y: 0.46, z: 0.66, rx: 0.22, ry: 0.18 },
+    ],
+    8,
+    pal.primary,
+    pal.secondary,
+  );
+
+  // Graceful slender plesiosaur neck + small sleek toothed head with eyes.
+  const neckPivot: [number, number, number] = [0, 0.46, 0.58];
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: -0.06, rx: 0.16, ry: 0.14 },
+      { x: 0, y: 0.08, z: 0.24, rx: 0.11, ry: 0.105 },
+      { x: 0, y: 0.19, z: 0.54, rx: 0.09, ry: 0.088 },
+      { x: 0, y: 0.26, z: 0.78, rx: 0.085, ry: 0.08 },
+      { x: 0, y: 0.27, z: 0.94, rx: 0.105, ry: 0.082, colorTop: pal.primary },
+      { x: 0, y: 0.24, z: 1.16, rx: 0.052, ry: 0.044, colorTop: pal.accent },
+    ],
+    6,
+    pal.primary,
+    pal.secondary,
+  );
+  // Slender lower jaw + fine interlocking aquatic fish teeth.
+  neckHead.addLoftTube(
+    [
+      { x: 0, y: 0.21, z: 0.88, rx: 0.08, ry: 0.036 },
+      { x: 0, y: 0.205, z: 1.13, rx: 0.04, ry: 0.022 },
+    ],
+    4,
+    pal.secondary,
+    pal.secondary,
+  );
+  for (const side of [-1, 1] as const) {
+    for (const tz of [0.99, 1.07, 1.14]) {
+      const tx = tz > 1.1 ? 0.04 : 0.06;
+      neckHead.addCone(side * tx, 0.23, tz, side * (tx * 0.95), 0.195, tz, 0.009, 4, TEMP_HORN);
+    }
+  }
+  neckHead.addEyePair(0.084, 0.29, 0.93, 0.024);
+
+  // Short tapered rudder tail with small vertical diamond fluke fin.
+  const tailPivot: [number, number, number] = [0, 0.42, -0.7];
+  tail.addLoftTube(
+    [
+      { x: 0, y: 0.0, z: 0.08, rx: 0.18, ry: 0.15 },
+      { x: 0, y: -0.015, z: -0.26, rx: 0.11, ry: 0.1 },
+      { x: 0, y: -0.025, z: -0.56, rx: 0.055, ry: 0.055 },
+      { x: 0, y: -0.03, z: -0.74, rx: 0.022, ry: 0.025, colorTop: pal.accent },
+    ],
+    5,
+    pal.primary,
+    pal.secondary,
+  );
+  tail.addTwoSidedQuad(0, 0.11, -0.58, 0, -0.02, -0.82, 0, -0.14, -0.58, 0, -0.02, -0.4, pal.accent, pal.primary, 0.98);
+
+  // Sculpted hydrofoil flipper pair helper (left along -X, right along +X;
+  // angled in a graceful underwater downstroke whose lowest tip rests cleanly at y = 0).
+  const buildFlipperPair = (
+    target: PartGeometryBuilder,
+    rootX: number,
+    spanX: number,
+    dropY: number,
+    chord: number,
+  ): void => {
+    for (const side of [-1, 1] as const) {
+      target.addLoftTube(
+        [
+          { x: side * rootX, y: 0.0, z: 0.04, rx: chord * 0.72, ry: 0.06 },
+          { x: side * (rootX + spanX * 0.36), y: -dropY * 0.38, z: -0.02, rx: chord, ry: 0.042 },
+          { x: side * (rootX + spanX * 0.74), y: -dropY * 0.74, z: -0.15, rx: chord * 0.64, ry: 0.026, colorTop: pal.accent },
+          { x: side * (rootX + spanX), y: -dropY, z: -0.27, rx: chord * 0.22, ry: 0.014, colorTop: pal.accent },
+        ],
+        8,
+        pal.primary,
+        pal.secondary,
+      );
+    }
+  };
+
+  // Front hydrofoil flipper pair (`limbsA`) and rear hydrofoil flipper pair (`limbsB`).
+  const frontPivot: [number, number, number] = [0, 0.36, 0.38];
+  buildFlipperPair(limbsA, 0.26, 0.7, 0.346, 0.18);
+
+  const rearPivot: [number, number, number] = [0, 0.34, -0.4];
+  buildFlipperPair(limbsB, 0.24, 0.64, 0.326, 0.17);
+
+  return {
+    body: body.build(),
+    neckHead: neckHead.build(),
+    tail: tail.build(),
+    limbsA: limbsA.build(),
+    limbsB: limbsB.build(),
+    pivots: { neckHead: neckPivot, tail: tailPivot, limbsA: frontPivot, limbsB: rearPivot },
+  };
+}
+
 /**
  * Generates recognizable, low-poly vertex-colored 5-part articulated geometries
- * for all 15 Triassic, Jurassic, and Cretaceous fauna species.
+ * for all 21 Triassic, Jurassic, and Cretaceous terrestrial and freshwater fauna species.
  */
 export function createProceduralDinoParts(
   species: FaunaSpeciesConfig,
@@ -2149,6 +2981,10 @@ export function createProceduralDinoParts(
       return buildHerrerasaurus(pal);
     case 'postosuchus':
       return buildPostosuchus(pal);
+    case 'phytosaur':
+      return buildPhytosaur(pal);
+    case 'proganochelys':
+      return buildProganochelys(pal);
     // Late Jurassic
     case 'brachiosaurus':
       return buildBrachiosaurus(pal);
@@ -2162,6 +2998,8 @@ export function createProceduralDinoParts(
       return buildCompsognathus(pal);
     case 'pterosaur':
       return buildPterosaur(pal);
+    case 'goniopholis':
+      return buildGoniopholis(pal);
     // Late Cretaceous
     case 'tyrannosaurus':
       return buildTyrannosaurus(pal);
@@ -2173,5 +3011,13 @@ export function createProceduralDinoParts(
       return buildAnkylosaurus(pal);
     case 'parasaurolophus':
       return buildParasaurolophus(pal);
+    case 'deinosuchus':
+      return buildDeinosuchus(pal);
+    case 'spinosaurus':
+      return buildSpinosaurus(pal);
+    case 'leptocleidus':
+      return buildLeptocleidus(pal);
+    default:
+      throw new Error(`Unknown fauna archetype: ${String(species.archetype)}`);
   }
 }

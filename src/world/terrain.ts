@@ -235,6 +235,16 @@ export class TerrainSystem {
 
   // Scratch structs/vectors and resolved era soil palette to avoid per-vertex allocations.
   private readonly scratchColor = new THREE.Color();
+  private readonly riverProjScratch: RiverProjection = {
+    distance: 0,
+    signedDist: 0,
+    t: 0,
+    tx: 0,
+    tz: 0,
+    halfWidth: 12,
+    bedDepth: 4.8,
+    curvature: 0,
+  };
   private readonly volcanoMetrics: VolcanoSurfaceMetrics = {
     active: false,
     q: 1,
@@ -279,7 +289,7 @@ export class TerrainSystem {
     this.lakeX = lakeRng.range(-22, 22);
     this.lakeZ = lakeRng.range(-22, 22);
     this.lakeRadius = lakeRng.range(45, 56);
-    this.lakeMaxDepth = lakeRng.range(2.15, 2.85);
+    this.lakeMaxDepth = lakeRng.range(5.35, 6.65);
     this.lakeLobePhase = lakeRng.range(0, Math.PI * 2);
     this.lakeLobePhase2 = lakeRng.range(0, Math.PI * 2);
 
@@ -578,17 +588,17 @@ export class TerrainSystem {
 
     const phase1 = rng.range(0, Math.PI * 2);
     const phase2 = rng.range(0, Math.PI * 2);
-    const amp1 = rng.range(18, 28);
-    const amp2 = rng.range(7, 13);
-    const baseHalfWidth = rng.range(6.2, 8.2);
-    const baseDepth = rng.range(1.55, 2.25);
+    const amp1 = rng.range(16, 25);
+    const amp2 = rng.range(3.5, 6.5);
+    const baseHalfWidth = rng.range(11.5, 16.5);
+    const baseDepth = rng.range(4.3, 5.65);
 
     const rawPoints: Array<{ x: number; z: number; t: number }> = [];
     for (let i = 0; i <= RIVER_SEGMENTS; i += 1) {
       const t = i / RIVER_SEGMENTS;
       const envelope = Math.sin(t * Math.PI);
       const meander =
-        (Math.sin(t * Math.PI * 2.4 + phase1) * amp1 + Math.sin(t * Math.PI * 4.7 + phase2) * amp2) *
+        (Math.sin(t * Math.PI * 2.2 + phase1) * amp1 + Math.sin(t * Math.PI * 3.8 + phase2) * amp2) *
         envelope;
 
       const px = startX + dirX * t + perpX * meander;
@@ -656,12 +666,18 @@ export class TerrainSystem {
     }
 
     this.riverNodes.length = 0;
+    let maxHalfWidth = baseHalfWidth;
     for (let i = 0; i < nodeCount; i += 1) {
       const curr = rawPoints[i];
-      const widthScale = 0.72 + 0.42 * smoothstep(0.05, 0.92, curr.t);
+      const widthScale =
+        0.64 + 0.36 * smoothstep(0.06, 0.42, curr.t) + 0.12 * smoothstep(0.68, 0.96, curr.t);
       const halfWidth = baseHalfWidth * widthScale;
-      const bedDepth = baseDepth * (0.85 + 0.25 * smoothstep(0.1, 0.9, curr.t));
+      const bedDepth = baseDepth * (0.94 + 0.08 * smoothstep(0.18, 0.86, curr.t));
       const normalizedCurvature = Math.tanh(curvA[i] * 26.0);
+
+      if (halfWidth > maxHalfWidth) {
+        maxHalfWidth = halfWidth;
+      }
 
       this.riverNodes.push({
         x: curr.x,
@@ -680,7 +696,7 @@ export class TerrainSystem {
       if (curr.z > maxZ) maxZ = curr.z;
     }
 
-    const pad = 36;
+    const pad = Math.ceil(maxHalfWidth * 2.85 + 8);
     this.riverMinX = minX - pad;
     this.riverMaxX = maxX + pad;
     this.riverMinZ = minZ - pad;
@@ -922,7 +938,7 @@ export class TerrainSystem {
     const dx = x - this.lakeX;
     const dz = z - this.lakeZ;
     const rawDist = Math.hypot(dx, dz);
-    const influenceRadius = this.lakeRadius * 1.48;
+    const influenceRadius = (this.lakeRadius + 10) * 1.46;
     if (rawDist >= influenceRadius) {
       return currentHeight;
     }
@@ -939,21 +955,33 @@ export class TerrainSystem {
       return currentHeight;
     }
 
-    const microBed = this.detailNoise.sample(x * 0.06, z * 0.06) * 0.25;
-    const bedDepth = this.lakeMaxDepth * (1 - smoothstep(0, effectiveRadius * 0.92, rawDist) * 0.62);
-    const targetBedHeight = this.waterLevel - bedDepth + microBed;
+    const u = rawDist / effectiveRadius;
+    const microBed = this.detailNoise.sample(x * 0.06, z * 0.06) * 0.15;
 
-    // Smooth blend from deep lake center through shoreline up to valley terrain.
-    const carveWeight = 1 - smoothstep(effectiveRadius * 0.62, outerRadius, rawDist);
-    const shoreRise = smoothstep(effectiveRadius * 0.72, effectiveRadius * 1.06, rawDist);
-    const shapedLakeHeight = lerp(targetBedHeight, this.waterLevel + 0.35, shoreRise);
+    // Two-stage lake basin: broad deep swimming bowl (5.2-6.8m) in the center transitioning
+    // smoothly onto a gentle shallow littoral shelf (0-1.15m) for reeds, lily pads, pebbles,
+    // wading, and shoreline drinking spots.
+    const deepDropT = smoothstep(0.32, 0.72, u);
+    const littoralDepth = 1.12;
+    const bedDepth = lerp(this.lakeMaxDepth, littoralDepth, deepDropT);
+    const targetBedHeight = this.waterLevel - bedDepth + microBed * (1 - smoothstep(0.85, 1.15, u));
 
+    const shoreRise = smoothstep(0.70, 1.12, u);
+    const shapedLakeHeight = lerp(targetBedHeight, this.waterLevel + 0.42, shoreRise);
+
+    const carveWeight = 1 - smoothstep(0.88, 1.44, u);
     if (carveWeight <= 0) {
       return currentHeight;
     }
 
     const blended = lerp(currentHeight, shapedLakeHeight, carveWeight);
     return Math.min(currentHeight, blended);
+  }
+
+  private evaluateRiverFordFactor(t: number): number {
+    const fordA = 1 - smoothstep(0.016, 0.074, Math.abs(t - 0.48));
+    const fordB = 1 - smoothstep(0.016, 0.074, Math.abs(t - 0.72));
+    return fordA > fordB ? fordA : fordB;
   }
 
   private projectOntoRiver(x: number, z: number): RiverProjection | null {
@@ -967,8 +995,8 @@ export class TerrainSystem {
     let bestT = 0;
     let bestTx = 0;
     let bestTz = 0;
-    let bestHalfWidth = 7;
-    let bestBedDepth = 1.8;
+    let bestHalfWidth = 12;
+    let bestBedDepth = 4.8;
     let bestCurvature = 0;
 
     for (let i = 0; i < this.riverNodes.length - 1; i += 1) {
@@ -1003,17 +1031,16 @@ export class TerrainSystem {
     }
 
     const signedDist = bestDx * -bestTz + bestDz * bestTx;
-
-    return {
-      distance: Math.sqrt(bestDistSq),
-      signedDist,
-      t: bestT,
-      tx: bestTx,
-      tz: bestTz,
-      halfWidth: bestHalfWidth,
-      bedDepth: bestBedDepth,
-      curvature: bestCurvature,
-    };
+    const out = this.riverProjScratch;
+    out.distance = Math.sqrt(bestDistSq);
+    out.signedDist = signedDist;
+    out.t = bestT;
+    out.tx = bestTx;
+    out.tz = bestTz;
+    out.halfWidth = bestHalfWidth;
+    out.bedDepth = bestBedDepth;
+    out.curvature = bestCurvature;
+    return out;
   }
 
   private evaluateRiverHeight(x: number, z: number, currentHeight: number): number {
@@ -1024,40 +1051,64 @@ export class TerrainSystem {
 
     // Subtle organic edge wobble on river banks.
     const bankNoise = this.detailNoise.sample(x * 0.075, z * 0.075) * 1.35;
-    const channelHalfWidth = Math.max(4.5, proj.halfWidth + bankNoise);
+    const channelHalfWidth = Math.max(6.0, proj.halfWidth + bankNoise);
+
+    // Smoothly blended shallow gravel fords around t ≈ 0.48 and t ≈ 0.72 so terrestrial
+    // herds can cross between riverbanks without encountering sharp vertical drops.
+    const fordFactor = this.evaluateRiverFordFactor(proj.t);
 
     // Cut-bank (outer bend, innerFactor < 0) vs. point-bar (inner bend, innerFactor > 0).
-    // Fades out cleanly in the steep upper waterfall gorge and at the lake mouth.
+    // Fades out cleanly in the steep upper waterfall gorge, across fords, and at the lake mouth.
     const bendEnvelope = smoothstep(0.19, 0.34, proj.t) * (1 - smoothstep(0.84, 0.96, proj.t));
-    const sideBlend = Math.tanh(proj.signedDist / Math.max(2.2, proj.halfWidth * 0.38));
-    const innerFactor = sideBlend * proj.curvature * bendEnvelope;
+    const sideBlend = Math.tanh(proj.signedDist / Math.max(2.6, proj.halfWidth * 0.38));
+    const innerFactor = sideBlend * proj.curvature * bendEnvelope * (1 - fordFactor * 0.65);
 
-    const bankOuterWidth = channelHalfWidth * (2.35 + innerFactor * 0.78);
+    const bankOuterWidth = channelHalfWidth * (2.10 + innerFactor * 0.45);
     if (proj.distance >= bankOuterWidth) {
       return currentHeight;
     }
 
-    // In upper highland headwaters (t < 0.22), ramp the carved gorge up into the slopes.
-    const headwaterRamp = 1 - smoothstep(0.0, 0.22, proj.t);
-    // Asymmetric thalweg: deeper water hugs the outer cut bank, shallower shoal over the inner bar.
-    const asymmetricDepth = proj.bedDepth * (1 - innerFactor * 0.28);
-    const mainRiverBed = this.waterLevel - asymmetricDepth;
-    const headwaterHeight = mainRiverBed + headwaterRamp * 19.5;
+    // Shift the deep central thalweg smoothly toward the outer cut-bank on meanders
+    // while keeping the shoreline anchored cleanly at |s| = 1.
+    const s = proj.signedDist / channelHalfWidth;
+    const bendOffset = -proj.curvature * bendEnvelope * 0.18 * (1 - fordFactor * 0.8);
+    const shiftMask = 1 - smoothstep(0.0, 1.15, Math.abs(s));
+    const rU = Math.abs(s - bendOffset * shiftMask);
 
-    // Asymmetric cross-section: steeper eroded outer cut-bank vs. wide gentle sandy point bar.
-    const innerEdge = channelHalfWidth * (0.55 - innerFactor * 0.22);
-    const shoreEdge = channelHalfWidth * (1.12 + innerFactor * 0.14);
-    const crossT = smoothstep(innerEdge, shoreEdge, proj.distance);
-    const shoreLip = this.waterLevel + lerp(0.55, 0.24, clamp01(innerFactor));
-    const channelTarget = lerp(headwaterHeight, shoreLip, crossT);
+    // Upper highland headwaters (t < 0.22) cascade down into a deep plunge pool (t >= 0.24).
+    const plungeT = smoothstep(0.16, 0.25, proj.t);
+    const highlandLift = (1 - smoothstep(0.0, 0.21, proj.t)) * 18.5;
 
-    const carveStart = channelHalfWidth * (0.86 + innerFactor * 0.24);
+    // 3-tier river cross-section:
+    // 1. Deep central thalweg (4.2-5.8m) for large swimming fauna
+    // 2. Smooth underwater drop-off up to a gentle shallow bank shelf (0-1.1m) for drinking,
+    //    basking, and First-Person wading (MAX_WADE_DEPTH = 0.65m)
+    // 3. Smoothly blended shallow gravel fords (~0.28m deep) at t ≈ 0.48 and t ≈ 0.72
+    const fordDepth = 0.28;
+    const thalwegDepth = lerp(proj.bedDepth, fordDepth, fordFactor);
+    const normalShelfDepth = Math.min(
+      thalwegDepth,
+      lerp(1.08, 0.62, innerFactor * 0.5 + 0.5),
+    );
+    const shelfDepth = lerp(normalShelfDepth, thalwegDepth * 0.82, fordFactor);
+
+    const dropT = smoothstep(0.34, 0.68, rU);
+    const submergedDepth = lerp(thalwegDepth, shelfDepth, dropT);
+
+    const shoreLipOffset = lerp(0.50, 0.24, clamp01(innerFactor));
+    const bankRiseT = smoothstep(0.70, 1.18, rU);
+    const microBed = this.detailNoise.sample(x * 0.09, z * 0.09) * lerp(0.11, 0.03, fordFactor);
+    const channelRelY = lerp(-submergedDepth * plungeT, shoreLipOffset, bankRiseT);
+    const channelTarget =
+      this.waterLevel + highlandLift + channelRelY + microBed * (1 - bankRiseT * 0.85);
+
+    const carveStart = channelHalfWidth * (0.96 + innerFactor * 0.14);
     const rawCarve = 1 - smoothstep(carveStart, bankOuterWidth, proj.distance);
     const cutSharpness = clamp01(-innerFactor);
     const carveWeight = lerp(
       rawCarve,
       rawCarve * rawCarve * (3 - 2 * rawCarve),
-      cutSharpness * 0.55,
+      cutSharpness * 0.45,
     );
 
     const endFade = smoothstep(0.0, 0.06, proj.t);
@@ -1068,7 +1119,18 @@ export class TerrainSystem {
     }
 
     const carved = lerp(currentHeight, channelTarget, weight);
-    return Math.min(currentHeight, carved);
+    const baseResult = Math.min(currentHeight, carved);
+
+    // Where a gravel ford shoal meets an outer lake lobe, smoothly deposit the cobble bar
+    // so terrestrial crossings around t ≈ 0.48 and t ≈ 0.72 always remain shallow (~0.28m).
+    if (fordFactor > 0.001 && baseResult < channelTarget) {
+      const fordDepositWeight = fordFactor * (1 - smoothstep(0.95, 1.35, rU)) * endFade;
+      if (fordDepositWeight > 0) {
+        return lerp(baseResult, channelTarget, fordDepositWeight);
+      }
+    }
+
+    return baseResult;
   }
 
   private evaluateMoisture(
@@ -1157,58 +1219,62 @@ export class TerrainSystem {
     let bestY = this.waterLevel + 4;
     let bestZ = 0;
 
-    // Pass 1: strict scenic dry overlook search across an arc facing lake + volcano.
-    for (let ring = 0; ring <= 8; ring += 1) {
-      const dist = this.lakeRadius + 28 + ring * 6;
-      for (let step = -8; step <= 8; step += 1) {
-        const angle = overlookBaseAngle + step * 0.11;
-        const cx = this.lakeX + Math.cos(angle) * dist;
-        const cz = this.lakeZ + Math.sin(angle) * dist;
+    // Pass 1: strict scenic dry overlook search across an arc facing lake + volcano
+    // (prefer gentle slopes < 0.19 first, relaxing only if needed).
+    for (const maxSlope of [0.19, 0.28]) {
+      for (let ring = 0; ring <= 10; ring += 1) {
+        const dist = this.lakeRadius + 28 + ring * 6;
+        for (let step = -10; step <= 10; step += 1) {
+          const angle = overlookBaseAngle + step * 0.11;
+          const cx = this.lakeX + Math.cos(angle) * dist;
+          const cz = this.lakeZ + Math.sin(angle) * dist;
 
-        if (Math.abs(cx) > 200 || Math.abs(cz) > 200) {
-          continue;
+          if (Math.abs(cx) > 200 || Math.abs(cz) > 200) {
+            continue;
+          }
+
+          const sample = this.sampleAt(cx, cz);
+          if (sample.waterDepth > 0 || sample.height < this.waterLevel + 2.0 || sample.slope > maxSlope) {
+            continue;
+          }
+
+          // Verify immediate surroundings (3.5m radius) are also dry and safe to walk.
+          if (!this.isNeighborhoodDry(cx, cz, 3.5, this.waterLevel + 1.1)) {
+            continue;
+          }
+
+          const elevationScore = 1 - Math.abs(sample.height - (this.waterLevel + 6.5)) / 18;
+          const angleScore = 1 - Math.abs(step) / 11;
+          const flatnessScore = 1 - sample.slope / maxSlope;
+          const score = elevationScore * 1.4 + angleScore * 1.2 + flatnessScore * 0.9;
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestX = cx;
+            bestY = sample.height;
+            bestZ = cz;
+          }
         }
-
-        const sample = this.sampleAt(cx, cz);
-        if (sample.waterDepth > 0 || sample.height < this.waterLevel + 2.4 || sample.slope > 0.28) {
-          continue;
-        }
-
-        // Verify immediate surroundings (3.5m radius) are also dry and safe to walk.
-        if (!this.isNeighborhoodDry(cx, cz, 3.5, this.waterLevel + 1.1)) {
-          continue;
-        }
-
-        const elevationScore = 1 - Math.abs(sample.height - (this.waterLevel + 6.5)) / 18;
-        const angleScore = 1 - Math.abs(step) / 9;
-        const flatnessScore = 1 - sample.slope / 0.28;
-        const score = elevationScore * 1.4 + angleScore * 1.2 + flatnessScore * 0.9;
-
-        if (score > bestScore) {
-          bestScore = score;
-          bestX = cx;
-          bestY = sample.height;
-          bestZ = cz;
-        }
+      }
+      if (bestScore > -Infinity) {
+        return new THREE.Vector3(bestX, bestY, bestZ);
       }
     }
 
-    if (bestScore > -Infinity) {
-      return new THREE.Vector3(bestX, bestY, bestZ);
-    }
-
-    // Fallback: broad radial sweep guaranteeing a dry, walkable spot.
-    for (let r = this.lakeRadius + 18; r <= 190; r += 8) {
-      for (let i = 0; i < 24; i += 1) {
-        const angle = overlookBaseAngle + (i / 24) * Math.PI * 2;
-        const cx = this.lakeX + Math.cos(angle) * r;
-        const cz = this.lakeZ + Math.sin(angle) * r;
-        if (Math.abs(cx) > 210 || Math.abs(cz) > 210) {
-          continue;
-        }
-        const sample = this.sampleAt(cx, cz);
-        if (sample.waterDepth === 0 && sample.height >= this.waterLevel + 1.0 && sample.slope <= 0.45) {
-          return new THREE.Vector3(cx, sample.height, cz);
+    // Fallback: broad radial sweep guaranteeing a dry, gentle walkable spot.
+    for (const maxSlope of [0.19, 0.45]) {
+      for (let r = this.lakeRadius + 18; r <= 190; r += 8) {
+        for (let i = 0; i < 24; i += 1) {
+          const angle = overlookBaseAngle + (i / 24) * Math.PI * 2;
+          const cx = this.lakeX + Math.cos(angle) * r;
+          const cz = this.lakeZ + Math.sin(angle) * r;
+          if (Math.abs(cx) > 210 || Math.abs(cz) > 210) {
+            continue;
+          }
+          const sample = this.sampleAt(cx, cz);
+          if (sample.waterDepth === 0 && sample.height >= this.waterLevel + 1.1 && sample.slope <= maxSlope) {
+            return new THREE.Vector3(cx, sample.height, cz);
+          }
         }
       }
     }
@@ -1358,19 +1424,26 @@ export class TerrainSystem {
     b = lerp(b, this.colorHill.b, hillFactor);
 
     // Shoreline & river silt/sand near water level, widened across gentle inner point bars
-    // and tightened along steeper eroded outer cut banks.
+    // and shallow gravel crossing fords, tightened along steeper eroded outer cut banks.
     let pointBarBoost = 0;
     let cutBankExposure = 0;
+    let fordGravelBoost = 0;
     const riverProj = this.projectOntoRiver(x, z);
-    if (riverProj !== null && riverProj.t > 0.16 && riverProj.distance < riverProj.halfWidth * 3.1) {
+    if (riverProj !== null && riverProj.t > 0.16 && riverProj.distance < riverProj.halfWidth * 2.6) {
+      const fordFactor = this.evaluateRiverFordFactor(riverProj.t);
+      if (fordFactor > 0.05) {
+        const acrossFord = 1 - smoothstep(riverProj.halfWidth * 0.78, riverProj.halfWidth * 1.25, riverProj.distance);
+        fordGravelBoost = fordFactor * acrossFord;
+      }
+
       const bendEnv = smoothstep(0.19, 0.34, riverProj.t) * (1 - smoothstep(0.84, 0.96, riverProj.t));
-      const sideBlend = Math.tanh(riverProj.signedDist / Math.max(2.2, riverProj.halfWidth * 0.38));
-      const innerFactor = sideBlend * riverProj.curvature * bendEnv;
+      const sideBlend = Math.tanh(riverProj.signedDist / Math.max(2.6, riverProj.halfWidth * 0.38));
+      const innerFactor = sideBlend * riverProj.curvature * bendEnv * (1 - fordFactor * 0.65);
       if (innerFactor > 0.08) {
-        const barBand = 1 - smoothstep(riverProj.halfWidth * 0.7, riverProj.halfWidth * 2.75, riverProj.distance);
+        const barBand = 1 - smoothstep(riverProj.halfWidth * 0.7, riverProj.halfWidth * 2.35, riverProj.distance);
         pointBarBoost = clamp01(innerFactor * barBand * 1.15) * (1 - smoothstep(0.24, 0.48, slope));
       } else if (innerFactor < -0.1) {
-        const cutBand = 1 - smoothstep(riverProj.halfWidth * 0.75, riverProj.halfWidth * 1.85, riverProj.distance);
+        const cutBand = 1 - smoothstep(riverProj.halfWidth * 0.75, riverProj.halfWidth * 1.75, riverProj.distance);
         cutBankExposure = clamp01(-innerFactor * cutBand * 1.1);
       }
     }
@@ -1399,12 +1472,23 @@ export class TerrainSystem {
       }
     }
 
-    // Submerged waterbed sediment.
+    // Submerged waterbed sediment: warm gravel/silt on shallow shelves & crossing fords,
+    // transitioning smoothly into darker benthic sediment across deep 4-7m channels & lake.
     if (waterDepth > 0) {
-      const bedFactor = smoothstep(0.0, 1.35, waterDepth);
+      const bedFactor = smoothstep(0.12, 2.6, waterDepth) * (1 - fordGravelBoost * 0.72);
       r = lerp(r, this.colorWaterbed.r, bedFactor);
       g = lerp(g, this.colorWaterbed.g, bedFactor);
       b = lerp(b, this.colorWaterbed.b, bedFactor);
+
+      if (fordGravelBoost > 0.01) {
+        const gravelR = lerp(this.colorShore.r, this.colorRock.r, 0.32) * 1.06;
+        const gravelG = lerp(this.colorShore.g, this.colorRock.g, 0.32) * 1.05;
+        const gravelB = lerp(this.colorShore.b, this.colorRock.b, 0.32) * 1.02;
+        const gravelBlend = clamp01(fordGravelBoost * 0.78);
+        r = lerp(r, gravelR, gravelBlend);
+        g = lerp(g, gravelG, gravelBlend);
+        b = lerp(b, gravelB, gravelBlend);
+      }
     }
 
     // Steep slope slate / sandstone / limestone cliff exposure (including steep river cut banks).

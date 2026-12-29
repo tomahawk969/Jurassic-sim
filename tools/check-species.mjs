@@ -11,7 +11,9 @@ try {
   const { Motion, activities } = await server.ssrLoadModule('/src/v6/motion.ts');
   const { poseSpecies } = await server.ssrLoadModule('/src/v6/locomotion.ts');
   const v = new Vector3();
-  for (const spec of getAllFaunaSpecies().filter((s) => s.isDinosaur)) {
+  for (const spec of getAllFaunaSpecies().filter(
+    (s) => s.isDinosaur && s.locomotion !== 'semiaquatic' && s.locomotion !== 'aquatic',
+  )) {
     const model = dinosaur(spec);
     const g = model.geometry,
       attr = g.attributes;

@@ -185,7 +185,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    side: THREE.FrontSide,
+    side: THREE.DoubleSide,
     fog: false,
     uniforms: {
       uTime: { value: 0 },
@@ -578,66 +578,18 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float bumpStrength = bumpBase * (1.0 + clamp(uWindStrength, 0.0, 2.0) * 0.16 + uRainIntensity * 0.45);
         vec3 N = normalize(vec3(-rippleGrad.x * bumpStrength, 1.0, -rippleGrad.y * bumpStrength));
 
-        // Depth-based color transition: warm clear olive-teal shallows -> deep jade-blue,
-        // attenuated naturally at night so deep water tracks diurnal brightness.
-        vec3 shallowColor = vec3(0.14, 0.22, 0.145);
-        vec3 midColor = vec3(0.065, 0.155, 0.145);
-        vec3 deepColor = vec3(0.022, 0.085, 0.098);
-
-        float midBlend = smoothstep(0.12, 1.15, waterDepth);
-        float deepBlend = smoothstep(1.0, 2.7, waterDepth);
-        vec3 baseWater = mix(shallowColor, midColor, midBlend);
-        baseWater = mix(baseWater, deepColor, deepBlend);
+        // Beer-Lambert depth-graded water palette: clear olive-aqua shallows (0-2.2m) ->
+        // emerald-jade mid-water (2.2-4.2m) -> deep jade-teal thalweg & lake (4-7m).
+        vec3 shallowColor = vec3(0.16, 0.29, 0.21);
+        vec3 midColor = vec3(0.055, 0.195, 0.175);
+        vec3 deepColor = vec3(0.016, 0.088, 0.105);
 
         float ambientScale = clamp(0.16 + uSunIntensity * 0.42 + uMoonIntensity * 0.35, 0.16, 1.0);
-        baseWater *= ambientScale;
-
-        // Subtle sunlit subsurface scattering and dual-layer caustics in shallow clear water.
         vec3 L = normalize(uSunDirection);
         vec3 V = normalize(cameraPosition - vWorldPos);
         float sunStrength = clamp(uSunIntensity / 2.1, 0.0, 1.15);
-        float shallowScatter = (1.0 - smoothstep(0.15, 1.4, waterDepth)) * max(L.y, 0.0) * sunStrength;
-        baseWater += vec3(0.035, 0.055, 0.025) * shallowScatter;
-
-        float causticDepth = smoothstep(0.02, 0.14, waterDepth) * (1.0 - smoothstep(0.25, 1.35, waterDepth));
-        float causticMask = causticDepth * max(L.y, 0.0) * sunStrength;
-        if (causticMask > 0.005) {
-          float caustics = causticPattern(vWorldPos.xz, vFlow, flowSpeed, uTime);
-          vec3 causticTint = mix(vec3(0.12, 0.22, 0.15), uSunColor * 0.28, 0.55);
-          baseWater += causticTint * caustics * causticMask;
-        }
-
-        // Schlick Fresnel sky reflection (reflects dawn/day/dusk/night sky seamlessly).
-        float ndotv = clamp(dot(N, V), 0.0, 1.0);
-        float fresnel = 0.03 + 0.92 * pow(1.0 - ndotv, 4.5);
-        fresnel *= smoothstep(-0.04, 0.38, vDepth);
-
-        vec3 R = reflect(-V, N);
-        float skyElev = clamp(R.y, 0.0, 1.0);
-        vec3 skyReflect = mix(uSkyHorizonColor, uSkyTopColor, pow(skyElev, 0.6));
-        vec3 surfaceColor = mix(baseWater, skyReflect, fresnel * 0.74);
-
-        // Solar specular glint across ripples.
-        float specMask = smoothstep(-0.02, 0.25, vDepth);
-        if (sunStrength > 0.005 && L.y > -0.05) {
-          vec3 H = normalize(L + V);
-          float ndoth = max(dot(N, H), 0.0);
-          float specTight = pow(ndoth, 220.0) * 1.45;
-          float specBroad = pow(ndoth, 28.0) * 0.14;
-          surfaceColor += uSunColor * (specTight + specBroad) * specMask * sunStrength;
-        }
-
-        // Cool silvery lunar specular glint across night ripples.
         float moonStrength = clamp(uMoonIntensity / 0.4, 0.0, 1.2);
         vec3 Lm = normalize(uMoonDirection);
-        if (moonStrength > 0.005 && Lm.y > -0.04) {
-          vec3 Hm = normalize(Lm + V);
-          float ndothm = max(dot(N, Hm), 0.0);
-          float moonTight = pow(ndothm, 180.0) * 0.95;
-          float moonBroad = pow(ndothm, 24.0) * 0.11;
-          vec3 moonSpecColor = vec3(0.74, 0.85, 1.0);
-          surfaceColor += moonSpecColor * (moonTight + moonBroad) * specMask * moonStrength;
-        }
 
         // Subtle broken shoreline foam advected cleanly via dual-phase flow + breeze.
         float shoreBand = smoothstep(-0.04, 0.04, vDepth) * (1.0 - smoothstep(0.05, 0.30, vDepth));
@@ -688,19 +640,151 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         float totalFoam = clamp(foam + rapidsFoam, 0.0, 0.88);
         vec3 foamColor = mix(uSkyHorizonColor, vec3(0.88, 0.90, 0.86) * ambientScale, 0.65);
-        surfaceColor = mix(surfaceColor, foamColor, totalFoam);
+        float shoreAlpha = smoothstep(-0.08, 0.20, vDepth);
 
-        // Smooth shoreline alpha feathering + deeper opacity inland.
-        float shoreAlpha = smoothstep(-0.08, 0.24, vDepth);
-        float depthAlpha = mix(0.38, 0.93, smoothstep(0.0, 2.0, waterDepth));
-        float alpha = clamp(shoreAlpha * depthAlpha + totalFoam * 0.25, 0.0, 0.96);
+        vec3 surfaceColor;
+        float alpha;
 
-        // Exponential distance fog matching scene.fog (FogExp2).
-        float dist = max(0.0, vFogDepth);
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-        vec3 finalColor = mix(surfaceColor, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        if (gl_FrontFacing) {
+          // --- ABOVE-WATER VIEW ---
+          float ndotv = clamp(dot(N, V), 0.0, 1.0);
+          // Beer-Lambert optical path length: steeper downward angles maximize clarity
+          // into shallow 0-2.2m water so pebbles, kelp, sunken logs, and fauna show through.
+          float opticalDepth = waterDepth * mix(1.42, 1.0, ndotv);
+          vec3 spectralTrans = exp(-vec3(0.48, 0.21, 0.23) * opticalDepth);
+          float absorbFactor = 1.0 - exp(-0.34 * opticalDepth);
 
-        gl_FragColor = vec4(finalColor, alpha);
+          float midBlend = smoothstep(0.25, 2.35, waterDepth);
+          float deepBlend = smoothstep(2.2, 5.8, waterDepth);
+          vec3 baseWater = mix(shallowColor, midColor, midBlend);
+          baseWater = mix(baseWater, deepColor, deepBlend);
+          baseWater *= mix(vec3(0.86, 0.96, 0.98), vec3(1.12, 1.06, 0.94), spectralTrans.r);
+          baseWater *= ambientScale;
+
+          // Sunlit subsurface scattering & enhanced dual-layer caustics across 0.1-3.2m depths.
+          float shallowScatter = (1.0 - smoothstep(0.25, 2.6, waterDepth)) * max(L.y, 0.0) * sunStrength;
+          baseWater += vec3(0.042, 0.068, 0.036) * shallowScatter;
+
+          float causticDepth = smoothstep(0.05, 0.22, waterDepth) * (1.0 - smoothstep(1.35, 3.35, waterDepth));
+          float causticSun = smoothstep(0.0, 0.04, L.y) * pow(max(L.y, 1e-4), 0.75);
+          float causticMask = causticDepth * causticSun * sunStrength;
+          float causticBoost = 0.0;
+          if (causticMask > 0.005) {
+            float caustics = causticPattern(vWorldPos.xz, vFlow, flowSpeed, uTime);
+            vec3 causticTint = mix(vec3(0.20, 0.36, 0.26), uSunColor * 0.44, 0.58);
+            baseWater += causticTint * caustics * causticMask * 1.15;
+            causticBoost = caustics * causticMask;
+          }
+
+          // Schlick Fresnel sky reflection (reflects dawn/day/dusk/night sky seamlessly).
+          float fresnel = 0.03 + 0.92 * pow(1.0 - ndotv, 4.5);
+          fresnel *= smoothstep(-0.04, 0.38, vDepth);
+
+          vec3 R = reflect(-V, N);
+          float skyElev = clamp(R.y, 0.0, 1.0);
+          vec3 skyReflect = mix(uSkyHorizonColor, uSkyTopColor, pow(max(skyElev, 1e-4), 0.6));
+          surfaceColor = mix(baseWater, skyReflect, fresnel * 0.74);
+
+          // Solar specular glint across ripples.
+          float specMask = smoothstep(-0.02, 0.25, vDepth);
+          if (sunStrength > 0.005 && L.y > -0.05) {
+            vec3 H = normalize(L + V);
+            float ndoth = max(dot(N, H), 0.0);
+            float specTight = pow(ndoth, 220.0) * 1.45;
+            float specBroad = pow(ndoth, 28.0) * 0.14;
+            surfaceColor += uSunColor * (specTight + specBroad) * specMask * sunStrength;
+          }
+
+          // Cool silvery lunar specular glint across night ripples.
+          if (moonStrength > 0.005 && Lm.y > -0.04) {
+            vec3 Hm = normalize(Lm + V);
+            float ndothm = max(dot(N, Hm), 0.0);
+            float moonTight = pow(ndothm, 180.0) * 0.95;
+            float moonBroad = pow(ndothm, 24.0) * 0.11;
+            vec3 moonSpecColor = vec3(0.74, 0.85, 1.0);
+            surfaceColor += moonSpecColor * (moonTight + moonBroad) * specMask * moonStrength;
+          }
+
+          surfaceColor = mix(surfaceColor, foamColor, totalFoam);
+
+          // Depth-graded translucency via Beer-Lambert absorption + grazing Fresnel reflection.
+          float waterBodyAlpha = mix(0.16, 0.91, absorbFactor);
+          alpha = clamp(
+            shoreAlpha * clamp(waterBodyAlpha + fresnel * 0.42, 0.0, 0.95) +
+              totalFoam * 0.28 +
+              causticBoost * 0.07,
+            0.0,
+            0.96
+          );
+
+          // Exponential distance fog matching scene.fog (FogExp2).
+          float dist = max(0.0, vFogDepth);
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          surfaceColor = mix(surfaceColor, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        } else {
+          // --- UNDERWATER UPWARD VIEW (Snell's window + Total Internal Reflection) ---
+          const float WATER_IOR = 1.333;
+          vec3 Nunder = -N;
+          float cosTheta = clamp(dot(Nunder, V), 0.0, 1.0);
+
+          // Critical angle of total internal reflection (~48.6 deg -> sin^2(theta_t) >= 1.0).
+          float sin2T = WATER_IOR * WATER_IOR * (1.0 - cosTheta * cosTheta);
+          float snellWindow = 1.0 - smoothstep(0.84, 1.04, sin2T);
+          float snellRim = smoothstep(0.68, 0.94, sin2T) * (1.0 - smoothstep(0.94, 1.18, sin2T));
+
+          // Exact NaN-free upward refracted sky ray through animated ripples.
+          float cosT = sqrt(max(1.0 - min(sin2T, 1.0), 0.0));
+          vec3 refrDir = normalize(WATER_IOR * (-V) + (WATER_IOR * cosTheta - cosT) * Nunder);
+          vec3 refrSky = mix(uSkyHorizonColor, uSkyTopColor, pow(max(clamp(refrDir.y, 0.0, 1.0), 1e-4), 0.55));
+          vec3 snellColor = mix(refrSky, refrSky * vec3(0.76, 0.96, 0.94), 0.34);
+
+          // Backlit sunlight & moonlight shimmering down through Snell's window ripples.
+          if (sunStrength > 0.005 && L.y > -0.05) {
+            float sunAlign = max(dot(refrDir, L), 0.0);
+            float sunCore = pow(sunAlign, 96.0) * 1.15;
+            float sunHalo = pow(sunAlign, 10.0) * 0.26;
+            snellColor += uSunColor * (sunCore + sunHalo) * sunStrength;
+          }
+          if (moonStrength > 0.005 && Lm.y > -0.04) {
+            float moonAlign = max(dot(refrDir, Lm), 0.0);
+            vec3 moonCol = vec3(0.72, 0.86, 1.0);
+            snellColor += moonCol * (pow(moonAlign, 64.0) * 0.72 + pow(moonAlign, 10.0) * 0.16) * moonStrength;
+          }
+
+          // Outside Snell's window: shimmering silvery-teal Total Internal Reflection ceiling.
+          vec3 Runder = reflect(-V, Nunder);
+          vec3 underLightDir = normalize(vec3(L.x, -max(abs(L.y), 0.25), L.z));
+          float rippleShade = 0.76 + 0.24 * clamp(dot(Nunder, underLightDir), 0.0, 1.0);
+          vec3 tirColor = mix(deepColor * 1.25, midColor * 1.18, smoothstep(-0.85, -0.08, Runder.y)) * ambientScale * rippleShade;
+          tirColor += mix(uSkyHorizonColor, vec3(0.10, 0.28, 0.28), 0.62) * (0.20 * ambientScale);
+
+          // Underside sun-glint ripples along the TIR surface.
+          if (sunStrength > 0.005 && L.y > 0.0) {
+            vec3 Hunder = normalize(underLightDir + V);
+            float underSpec = pow(max(dot(Nunder, Hunder), 0.0), 42.0) * 0.24 * sunStrength;
+            tirColor += mix(vec3(0.45, 0.82, 0.78), uSunColor, 0.5) * underSpec;
+          }
+
+          surfaceColor = mix(tirColor, snellColor, snellWindow);
+          surfaceColor += mix(uSkyHorizonColor, vec3(0.56, 0.86, 0.84), 0.45) *
+            snellRim * (0.28 * ambientScale + 0.18 * sunStrength);
+          surfaceColor = mix(surfaceColor, foamColor * 0.82, totalFoam * 0.55);
+
+          // Blend distant underside ceiling smoothly into underwater jade-teal murk.
+          float dist = max(0.0, vFogDepth);
+          float underFogDensity = max(uFogDensity * 2.2, 0.024);
+          float underFogFactor = 1.0 - exp(-underFogDensity * underFogDensity * dist * dist);
+          vec3 underMurkColor = mix(vec3(0.025, 0.115, 0.125) * ambientScale, uFogColor, 0.22);
+          surfaceColor = mix(surfaceColor, underMurkColor, clamp(underFogFactor, 0.0, 1.0));
+
+          alpha = clamp(
+            shoreAlpha * mix(0.84, 0.52, snellWindow) + totalFoam * 0.22,
+            0.0,
+            0.94
+          );
+        }
+
+        gl_FragColor = vec4(surfaceColor, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }

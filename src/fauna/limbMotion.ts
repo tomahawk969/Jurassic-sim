@@ -43,3 +43,35 @@ export function poseLegs(
     data[k++] = gait.lift(t, duty);
   }
 }
+
+/**
+ * Adds a single symmetric up/down hydrofoil stroke morph target for paired
+ * aquatic flippers (`limbsA` = front pair, `limbsB` = rear pair) without
+ * applying terrestrial foot-plant deformation.
+ */
+export function prepareFlippers(geo: THREE.BufferGeometry): void {
+  const p = geo.getAttribute('position');
+  const flap = new THREE.BufferAttribute(new Float32Array(3 * p.count), 3);
+  for (let i = 0; i < p.count; i += 1) {
+    const absX = Math.abs(p.getX(i));
+    const span = Math.max(0, absX - 0.16);
+    flap.setY(i, span * 0.68);
+    flap.setZ(i, -span * 0.12);
+  }
+  geo.morphTargetsRelative = true;
+  geo.morphAttributes.position = [flap];
+}
+
+/**
+ * Writes the symmetric hydrofoil stroke weight for an aquatic flipper pair slot.
+ */
+export function poseFlippers(mesh: THREE.InstancedMesh, slot: number, strokeWeight: number): void {
+  const map = mesh.morphTexture;
+  if (!map) {
+    return;
+  }
+  const data = map.image.data as Float32Array;
+  const k = slot * map.image.width;
+  data[k] = 1;
+  data[k + 1] = strokeWeight;
+}

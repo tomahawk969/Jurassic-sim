@@ -68,6 +68,8 @@ const AUDIBLE_ANIMAL_RANGE_SQ = AUDIBLE_ANIMAL_RANGE_M * AUDIBLE_ANIMAL_RANGE_M;
 const WATER_PROBE_RADII = [6, 14, 24, 38] as const;
 const WATER_PROBE_ANGLES = 8;
 const ECOSYSTEM_SAMPLE_INTERVAL_SECONDS = 5;
+const UNDERWATER_FOG_COLOR = new THREE.Color('#0d3b3e');
+const UNDERWATER_FOG_DENSITY = 0.048;
 
 interface WorldLayer {
   readonly object: THREE.Object3D;
@@ -293,6 +295,9 @@ function classifyMinimapSpecies(speciesId: string): MinimapDotKind {
   const species = getFaunaSpecies(speciesId);
   if (!species) {
     return 'herbivore';
+  }
+  if (species.locomotion === 'aquatic' || species.locomotion === 'semiaquatic') {
+    return 'aquatic';
   }
   if (species.locomotion === 'flying') {
     return 'flyer';
@@ -648,6 +653,7 @@ async function bootstrap(): Promise<void> {
   let cachedWaterProximity = 0;
   let cachedNearbyAnimalCall: AudibleAnimalCallScratch | null = null;
   let lastEcoSampleSimTime = -Infinity;
+  let underwaterFogBlend = 0;
 
   const cameraRightScratch = new THREE.Vector3();
   const cameraEulerScratch = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -674,6 +680,7 @@ async function bootstrap(): Promise<void> {
     volcanoPan: 0,
     wildfirePan: 0,
     lightningPan: 0,
+    cameraUnderwater: false,
   };
   const minimapLakeScratch = {
     x: world.lakeX,
@@ -688,6 +695,7 @@ async function bootstrap(): Promise<void> {
   const minimapFrameScratch: MinimapFrame = {
     halfSize: world.worldHalfSize,
     lake: minimapLakeScratch,
+    riverPath: terrain.getRiverPath(),
     volcano: minimapVolcanoScratch,
     hazards: disasterManager.getActiveHazards(),
     fauna: faunaSimulation.getPool(),
@@ -1006,6 +1014,7 @@ async function bootstrap(): Promise<void> {
     cachedWaterProximity = 0;
     cachedNearbyAnimalCall = null;
     lastEcoSampleSimTime = -Infinity;
+    underwaterFogBlend = 0;
     if (cameraManager.getMode() === 'follow') {
       cameraManager.setMode('drone', true);
     }
@@ -1051,6 +1060,7 @@ async function bootstrap(): Promise<void> {
     minimapVolcanoScratch.x = world.volcanoSummitX;
     minimapVolcanoScratch.z = world.volcanoSummitZ;
     minimapFrameScratch.halfSize = world.worldHalfSize;
+    minimapFrameScratch.riverPath = terrain.getRiverPath();
 
     disasterManager.setRandomEventsEnabled(preservedRandomEvents);
     disasterManager.setCameraShakeEnabled(preservedCameraShake);
@@ -1184,7 +1194,7 @@ async function bootstrap(): Promise<void> {
       weatherState,
       camera.position.y - terrain.sampleSurface(camera.position.x, camera.position.z).h,
     );
-    faunaRenderer.update(simTime, 0, camera, null);
+    faunaRenderer.update(simTime, 0, camera, null, terrain.getEffectiveWaterLevel());
     hud.resetEcosystemGraph();
     adaptiveQuality.reset();
   };
@@ -1571,6 +1581,7 @@ async function bootstrap(): Promise<void> {
       minimapCameraScratch.x = cam.position.x;
       minimapCameraScratch.z = cam.position.z;
       minimapCameraScratch.yaw = cameraEulerScratch.y;
+      minimapFrameScratch.riverPath = terrain.getRiverPath();
       minimapFrameScratch.hazards = disasterManager.getActiveHazards();
       minimapFrameScratch.fauna = faunaSimulation.getPool();
       hud.updateMinimap(minimapFrameScratch, nowMs);
@@ -1646,23 +1657,38 @@ async function bootstrap(): Promise<void> {
         disasterEffects,
       );
       rendererManager.setExposure(0.94 + lastAtmosphere.sunlightLevel * 0.1);
+      const effectiveWaterLevel = terrain.getEffectiveWaterLevel();
+      const isUnderwater =
+        cameraManager.camera.position.y < effectiveWaterLevel - 0.05;
+      const targetUnderwater = isUnderwater ? 1 : 0;
+      const underwaterDamp =
+        1 - Math.exp(-Math.max(0, realDeltaSeconds) * (isUnderwater ? 10 : 8));
+      underwaterFogBlend += (targetUnderwater - underwaterFogBlend) * underwaterDamp;
+      if (Math.abs(underwaterFogBlend - targetUnderwater) < 1e-4) {
+        underwaterFogBlend = targetUnderwater;
+      }
       fogColor.copy(lastAtmosphere.fogColor);
-      sceneFog.color.copy(lastAtmosphere.fogColor);
-      sceneFog.density = lastAtmosphere.fogDensity;
+      if (underwaterFogBlend > 0) {
+        fogColor.lerp(UNDERWATER_FOG_COLOR, underwaterFogBlend);
+      }
+      sceneFog.color.copy(fogColor);
+      sceneFog.density =
+        lastAtmosphere.fogDensity +
+        (UNDERWATER_FOG_DENSITY - lastAtmosphere.fogDensity) * underwaterFogBlend;
 
       syncFloraEnvironment(
         floraEnv,
         seasonState,
         weatherState,
         lastAtmosphere,
-        terrain.getEffectiveWaterLevel(),
+        effectiveWaterLevel,
       );
       syncFaunaEnvironment(
         faunaEnv,
         seasonState,
         weatherState,
         lastAtmosphere,
-        terrain.getEffectiveWaterLevel(),
+        effectiveWaterLevel,
         cameraManager.camera.position,
       );
       weatherSystem.updateVisuals(
@@ -1731,6 +1757,7 @@ async function bootstrap(): Promise<void> {
         realDeltaSeconds,
         cameraManager.camera,
         activeSelectedId,
+        effectiveWaterLevel,
       );
 
       const nowMs = performance.now();
@@ -1738,6 +1765,7 @@ async function bootstrap(): Promise<void> {
         const ds = disasterManager.getStats();
         audioInputScratch.realDeltaSeconds = realDeltaSeconds;
         audioInputScratch.paused = clock.isPaused();
+        audioInputScratch.cameraUnderwater = isUnderwater;
         audioInputScratch.windStrength = weatherState.windStrength;
         audioInputScratch.rainIntensity = weatherState.rainIntensity;
         audioInputScratch.lightningTime = weatherState.lastLightning

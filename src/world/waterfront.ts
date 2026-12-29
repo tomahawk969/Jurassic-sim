@@ -2,12 +2,13 @@ import * as THREE from 'three';
 import { SeededRandom } from '../core/seededRandom';
 import type {
   EraConfig,
+  EraId,
   QualityLevel,
   QualityPresetConfig,
   WeatherState,
 } from '../data/types';
 import type { SkyAtmosphereOutput } from './sky';
-import { TerrainSystem, WORLD_HALF_SIZE } from './terrain';
+import { RiverPathNode, TerrainSystem, WORLD_HALF_SIZE } from './terrain';
 
 interface ReedPlacement {
   x: number;
@@ -44,14 +45,59 @@ interface PebblePlacement {
   tone: number;
 }
 
+interface KelpPlacement {
+  x: number;
+  y: number;
+  z: number;
+  scaleX: number;
+  scaleY: number;
+  rotY: number;
+  localFlowX: number;
+  localFlowZ: number;
+  depthNorm: number;
+  tone: number;
+}
+
+interface BoulderPlacement {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  rotY: number;
+  tiltX: number;
+  tiltZ: number;
+  mossWeight: number;
+  tone: number;
+}
+
+interface DriftwoodPlacement {
+  x: number;
+  y: number;
+  z: number;
+  lengthScale: number;
+  radiusScale: number;
+  rotY: number;
+  pitchX: number;
+  rollZ: number;
+  tone: number;
+}
+
 interface FishSchool {
+  kind: 'lake' | 'river';
   centerX: number;
   centerZ: number;
   radiusX: number;
   radiusZ: number;
+  startIdx: number;
+  endIdx: number;
+  reachLength: number;
+  lateralAmp: number;
   speed: number;
   phase: number;
-  depthOffset: number;
+  depthFraction: number;
+  minBedClearance: number;
   clockwise: number;
 }
 
@@ -94,10 +140,28 @@ const PEBBLE_BUDGET: Record<QualityLevel, number> = {
   high: 440,
 };
 
+const KELP_BUDGET: Record<QualityLevel, number> = {
+  low: 140,
+  medium: 320,
+  high: 560,
+};
+
+const BOULDER_BUDGET: Record<QualityLevel, number> = {
+  low: 32,
+  medium: 72,
+  high: 120,
+};
+
+const DRIFTWOOD_BUDGET: Record<QualityLevel, number> = {
+  low: 14,
+  medium: 32,
+  high: 54,
+};
+
 const FISH_BUDGET: Record<QualityLevel, number> = {
-  low: 18,
-  medium: 36,
-  high: 60,
+  low: 36,
+  medium: 76,
+  high: 128,
 };
 
 const DRAGONFLY_BUDGET: Record<QualityLevel, number> = {
@@ -107,17 +171,21 @@ const DRAGONFLY_BUDGET: Record<QualityLevel, number> = {
 };
 
 /**
- * Living waterfront ecosystem along the lake coves and valley riverbanks:
+ * Living waterfront and underwater freshwater ecosystem along lake coves,
+ * valley riverbanks, and deep river/lake basins:
  * - Wind-swaying shoreline reeds & horsetails
  * - Floating aquatic lily pads (plus paleobotanically accurate Cretaceous water blossoms)
  * - Smooth water-worn underwater pebbles visible through clear shallow water
- * - Instanced schooling fish swimming beneath shallow lake bays (GPU tail wiggle)
+ * - Current-swaying underwater aquatic weeds / river kelp beds
+ * - Submerged mossy river boulders and sunken waterlogged driftwood logs
+ * - Era-tuned instanced schooling fish cruising both river channels and lake bays
  * - Iridescent lakeside dragonflies darting over reeds in calm daytime weather
  */
 export class LivingWaterfront {
   readonly group = new THREE.Group();
 
   private readonly terrain: TerrainSystem;
+  private readonly riverPath: readonly RiverPathNode[];
 
   private readonly reedGeometry: THREE.BufferGeometry;
   private readonly reedMaterial: THREE.MeshStandardMaterial;
@@ -144,6 +212,25 @@ export class LivingWaterfront {
   private readonly pebbleMesh: THREE.InstancedMesh;
   private readonly pebbleRecords: PebblePlacement[] = [];
 
+  private readonly kelpGeometry: THREE.BufferGeometry;
+  private readonly kelpMaterial: THREE.MeshStandardMaterial;
+  private readonly kelpUniforms: {
+    uKelpTime: { value: number };
+    uCurrentBoost: { value: number };
+  };
+  private readonly kelpMesh: THREE.InstancedMesh;
+  private readonly kelpRecords: KelpPlacement[] = [];
+
+  private readonly boulderGeometry: THREE.BufferGeometry;
+  private readonly boulderMaterial: THREE.MeshStandardMaterial;
+  private readonly boulderMesh: THREE.InstancedMesh;
+  private readonly boulderRecords: BoulderPlacement[] = [];
+
+  private readonly driftwoodGeometry: THREE.BufferGeometry;
+  private readonly driftwoodMaterial: THREE.MeshStandardMaterial;
+  private readonly driftwoodMesh: THREE.InstancedMesh;
+  private readonly driftwoodRecords: DriftwoodPlacement[] = [];
+
   private readonly fishGeometry: THREE.BufferGeometry;
   private readonly fishMaterial: THREE.MeshStandardMaterial;
   private readonly fishTimeUniform = { value: 0 };
@@ -164,6 +251,7 @@ export class LivingWaterfront {
   private lastPadBobUpdate = -Infinity;
 
   private readonly tempPos = new THREE.Vector3();
+  private readonly tempNormal = new THREE.Vector3();
   private readonly tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tempQuat = new THREE.Quaternion();
   private readonly tempScale = new THREE.Vector3();
@@ -178,11 +266,12 @@ export class LivingWaterfront {
     quality: QualityPresetConfig,
   ) {
     this.terrain = terrain;
+    this.riverPath = terrain.getRiverPath();
     this.group.name = 'LivingWaterfront';
 
     const rng = new SeededRandom(`${seed}::waterfront::${era.id}`);
     const lake = terrain.getLakeInfo();
-    const river = terrain.getRiverPath();
+    const river = this.riverPath;
     const palette = terrain.getSoilPalette();
 
     // 1. Shoreline Reeds & Horsetails
@@ -267,10 +356,75 @@ export class LivingWaterfront {
     this.populatePebbles(palette.rock, palette.shore, palette.waterbed);
     this.group.add(this.pebbleMesh);
 
-    // 4. Schooling Shallow-Water Fish
-    this.fishGeometry = createFishGeometry();
-    this.fishMaterial = createFishMaterial(this.fishTimeUniform);
-    this.generateFishSchools(rng.fork('fish'), lake);
+    // 4. Underwater Aquatic Weeds / Current-Swaying River Kelp
+    this.kelpGeometry = createUnderwaterKelpGeometry();
+    const { material: kelpMat, uniforms: kelpUniforms } = createKelpMaterial();
+    this.kelpMaterial = kelpMat;
+    this.kelpUniforms = kelpUniforms;
+    this.generateKelp(rng.fork('kelp'), lake, river);
+    const kelpCapacity = Math.max(1, this.kelpRecords.length);
+    const kelpFlowDirs = new Float32Array(kelpCapacity * 2);
+    for (let i = 0; i < this.kelpRecords.length; i += 1) {
+      kelpFlowDirs[i * 2] = this.kelpRecords[i].localFlowX;
+      kelpFlowDirs[i * 2 + 1] = this.kelpRecords[i].localFlowZ;
+    }
+    this.kelpGeometry.setAttribute(
+      'aFlowDir',
+      new THREE.InstancedBufferAttribute(kelpFlowDirs, 2),
+    );
+    this.kelpMesh = new THREE.InstancedMesh(
+      this.kelpGeometry,
+      this.kelpMaterial,
+      kelpCapacity,
+    );
+    this.kelpMesh.name = 'UnderwaterKelp';
+    this.kelpMesh.receiveShadow = true;
+    this.kelpMesh.frustumCulled = false;
+    this.populateKelp(era);
+    this.group.add(this.kelpMesh);
+
+    // 5. Submerged Mossy Boulders
+    this.boulderGeometry = createSubmergedBoulderGeometry();
+    this.boulderMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.68,
+      metalness: 0.04,
+    });
+    this.generateSubmergedBoulders(rng.fork('boulders'), lake, river);
+    this.boulderMesh = new THREE.InstancedMesh(
+      this.boulderGeometry,
+      this.boulderMaterial,
+      Math.max(1, this.boulderRecords.length),
+    );
+    this.boulderMesh.name = 'SubmergedBoulders';
+    this.boulderMesh.receiveShadow = true;
+    this.boulderMesh.frustumCulled = false;
+    this.populateBoulders(era, palette.rock, palette.waterbed);
+    this.group.add(this.boulderMesh);
+
+    // 6. Sunken Waterlogged Driftwood Logs
+    this.driftwoodGeometry = createSunkenDriftwoodGeometry();
+    this.driftwoodMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.02,
+    });
+    this.generateSunkenDriftwood(rng.fork('driftwood'), lake, river);
+    this.driftwoodMesh = new THREE.InstancedMesh(
+      this.driftwoodGeometry,
+      this.driftwoodMaterial,
+      Math.max(1, this.driftwoodRecords.length),
+    );
+    this.driftwoodMesh.name = 'SunkenDriftwood';
+    this.driftwoodMesh.receiveShadow = true;
+    this.driftwoodMesh.frustumCulled = false;
+    this.populateDriftwood(era);
+    this.group.add(this.driftwoodMesh);
+
+    // 7. Era-Tuned Schooling Fish (Lake Bays & Deep River Channels)
+    this.fishGeometry = createFishGeometry(era.id);
+    this.fishMaterial = createFishMaterial(this.fishTimeUniform, era.id);
+    this.generateFishSchools(rng.fork('fish'), lake, river, era.id);
     this.fishMesh = new THREE.InstancedMesh(
       this.fishGeometry,
       this.fishMaterial,
@@ -279,10 +433,10 @@ export class LivingWaterfront {
     this.fishMesh.name = 'SchoolingFish';
     this.fishMesh.frustumCulled = false;
     this.fishMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.colorFish(rng.fork('fish-tint'));
+    this.colorFish(rng.fork('fish-tint'), era.id);
     this.group.add(this.fishMesh);
 
-    // 5. Lakeside Dragonflies
+    // 8. Lakeside Dragonflies
     this.dragonflyGeometry = createDragonflyGeometry();
     this.dragonflyMaterial = createDragonflyMaterial(this.dragonflyTimeUniform);
     this.generateDragonflies(rng.fork('dragonflies'), lake);
@@ -306,6 +460,9 @@ export class LivingWaterfront {
     pads: number;
     blossoms: number;
     pebbles: number;
+    kelp: number;
+    boulders: number;
+    driftwood: number;
     fish: number;
     dragonflies: number;
   } {
@@ -314,6 +471,9 @@ export class LivingWaterfront {
       pads: this.padMesh.count,
       blossoms: this.blossomMesh ? this.blossomMesh.count : 0,
       pebbles: this.pebbleMesh.count,
+      kelp: this.kelpMesh.count,
+      boulders: this.boulderMesh.count,
+      driftwood: this.driftwoodMesh.count,
       fish: this.activeFishCount,
       dragonflies: this.activeDragonflyCount,
     };
@@ -343,6 +503,15 @@ export class LivingWaterfront {
     this.pebbleMesh.count = Math.min(this.pebbleRecords.length, PEBBLE_BUDGET[level]);
     this.pebbleMesh.visible = this.pebbleMesh.count > 0;
 
+    this.kelpMesh.count = Math.min(this.kelpRecords.length, KELP_BUDGET[level]);
+    this.kelpMesh.visible = this.kelpMesh.count > 0;
+
+    this.boulderMesh.count = Math.min(this.boulderRecords.length, BOULDER_BUDGET[level]);
+    this.boulderMesh.visible = this.boulderMesh.count > 0;
+
+    this.driftwoodMesh.count = Math.min(this.driftwoodRecords.length, DRIFTWOOD_BUDGET[level]);
+    this.driftwoodMesh.visible = this.driftwoodMesh.count > 0;
+
     this.activeFishCount = Math.min(this.fishRecords.length, FISH_BUDGET[level]);
     this.fishMesh.count = this.activeFishCount;
     this.fishMesh.visible = this.activeFishCount > 0;
@@ -362,13 +531,17 @@ export class LivingWaterfront {
   ): void {
     const waterY = this.terrain.getEffectiveWaterLevel();
 
-    // 1. Update wind uniforms for shoreline reeds
+    // 1. Update wind uniforms for shoreline reeds and current uniforms for underwater kelp
     this.reedUniforms.uWindTime.value = simTimeSeconds;
     this.reedUniforms.uWindStrength.value = weather.windStrength;
     this.reedUniforms.uWindDir.value.set(
       weather.windDirectionX,
       weather.windDirectionZ,
     );
+
+    this.kelpUniforms.uKelpTime.value = simTimeSeconds;
+    this.kelpUniforms.uCurrentBoost.value =
+      weather.windStrength * 0.35 + weather.rainIntensity * 0.65;
 
     // 2. Gently bob floating pads & blossoms when water level or wave phase advances
     const waterMoved =
@@ -380,48 +553,96 @@ export class LivingWaterfront {
       this.lastPadBobUpdate = simTimeSeconds;
     }
 
-    // 3. Animate schooling shallow-water fish along gentle figure-8 lake orbits
+    // 3. Animate era-tuned schooling fish across both lake bays and deep river channels
     this.fishTimeUniform.value = simTimeSeconds;
     if (this.activeFishCount > 0 && this.fishSchools.length > 0) {
+      const river = this.riverPath;
+      const riverLen = river.length;
+
       for (let i = 0; i < this.activeFishCount; i += 1) {
         const f = this.fishRecords[i];
         const s = this.fishSchools[f.schoolIndex];
-        const theta = simTimeSeconds * s.speed * s.clockwise + s.phase + f.offsetAngle;
 
-        // Smooth figure-8 / elliptical cruise inside lake bay
-        const x =
-          s.centerX +
-          Math.cos(theta) * (s.radiusX + f.offsetRadius) +
-          Math.sin(theta * 2) * 1.1;
-        const z =
-          s.centerZ +
-          Math.sin(theta) * (s.radiusZ + f.offsetRadius) * 0.88;
+        let x: number;
+        let z: number;
+        let dx: number;
+        let dz: number;
 
-        // Analytical tangent for forward heading
-        const dx =
-          (-Math.sin(theta) * (s.radiusX + f.offsetRadius) +
-            Math.cos(theta * 2) * 2.2) *
-          s.clockwise;
-        const dz = Math.cos(theta) * (s.radiusZ + f.offsetRadius) * 0.88 * s.clockwise;
+        if (s.kind === 'river' && riverLen >= 2) {
+          const theta =
+            simTimeSeconds * s.speed * s.clockwise + s.phase + f.offsetAngle * 0.45;
+          const along = 0.5 + 0.5 * Math.sin(theta);
+          const cross = Math.cos(theta) * s.lateralAmp + f.offsetRadius * 0.42;
+
+          const fIdx = s.startIdx + along * (s.endIdx - s.startIdx);
+          const idx0 = Math.max(0, Math.min(riverLen - 1, Math.floor(fIdx)));
+          const idx1 = Math.min(riverLen - 1, idx0 + 1);
+          const frac = fIdx - idx0;
+
+          const n0 = river[idx0];
+          const n1 = river[idx1];
+          const nx = n0.x + (n1.x - n0.x) * frac;
+          const nz = n0.z + (n1.z - n0.z) * frac;
+          const txRaw = n0.tx + (n1.tx - n0.tx) * frac;
+          const tzRaw = n0.tz + (n1.tz - n0.tz) * frac;
+          const tLen = Math.hypot(txRaw, tzRaw) || 1;
+          const tx = txRaw / tLen;
+          const tz = tzRaw / tLen;
+          const hw = n0.halfWidth + (n1.halfWidth - n0.halfWidth) * frac;
+
+          const px = -tz;
+          const pz = tx;
+          const maxLat = Math.max(1.2, hw * 0.62);
+          const lat = THREE.MathUtils.clamp(cross, -maxLat, maxLat);
+
+          x = nx + px * lat;
+          z = nz + pz * lat;
+
+          const dAlong = 0.5 * Math.cos(theta) * s.clockwise * s.reachLength;
+          const dCross = -Math.sin(theta) * s.clockwise * s.lateralAmp;
+          dx = tx * dAlong + px * dCross;
+          dz = tz * dAlong + pz * dCross;
+        } else {
+          const theta = simTimeSeconds * s.speed * s.clockwise + s.phase + f.offsetAngle;
+
+          // Smooth figure-8 / elliptical cruise inside lake bay
+          x =
+            s.centerX +
+            Math.cos(theta) * (s.radiusX + f.offsetRadius) +
+            Math.sin(theta * 2) * 1.1;
+          z =
+            s.centerZ +
+            Math.sin(theta) * (s.radiusZ + f.offsetRadius) * 0.88;
+
+          // Analytical tangent for forward heading
+          dx =
+            (-Math.sin(theta) * (s.radiusX + f.offsetRadius) +
+              Math.cos(theta * 2) * 2.2) *
+            s.clockwise;
+          dz =
+            Math.cos(theta) * (s.radiusZ + f.offsetRadius) * 0.88 * s.clockwise;
+        }
+
         const heading = Math.atan2(dx, dz);
-
         const bedY = this.terrain.getHeightAt(x, z);
-        const minFishY = bedY + 0.16;
+        const localDepth = waterY - bedY;
+        const minFishY = bedY + s.minBedClearance;
         const maxFishY = waterY - 0.16;
-        const desiredY =
-          waterY - s.depthOffset + f.offsetY + Math.sin(simTimeSeconds * 1.6 + f.wobblePhase) * 0.06;
 
-        // Hide fish cleanly if dry season shrinks water too thin at this point
+        // Hide fish cleanly if dry season or a shallow gravel ford makes water too thin here
         if (maxFishY <= minFishY + 0.03) {
           this.tempScale.setScalar(0.0001);
           this.tempPos.set(x, bedY - 1, z);
         } else {
+          const bob = Math.sin(simTimeSeconds * 1.45 + f.wobblePhase) * 0.08;
+          const desiredY = waterY - localDepth * s.depthFraction + f.offsetY + bob;
           const y = THREE.MathUtils.clamp(desiredY, minFishY, maxFishY);
           this.tempPos.set(x, y, z);
           this.tempScale.setScalar(f.scale);
         }
 
-        this.tempEuler.set(0, heading, 0);
+        const pitch = Math.cos(simTimeSeconds * 1.45 + f.wobblePhase) * 0.04;
+        this.tempEuler.set(pitch, heading, 0);
         this.tempQuat.setFromEuler(this.tempEuler);
         this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
         this.fishMesh.setMatrixAt(i, this.tempMat);
@@ -479,6 +700,15 @@ export class LivingWaterfront {
     this.pebbleGeometry.dispose();
     this.pebbleMaterial.dispose();
     this.pebbleMesh.dispose();
+    this.kelpGeometry.dispose();
+    this.kelpMaterial.dispose();
+    this.kelpMesh.dispose();
+    this.boulderGeometry.dispose();
+    this.boulderMaterial.dispose();
+    this.boulderMesh.dispose();
+    this.driftwoodGeometry.dispose();
+    this.driftwoodMaterial.dispose();
+    this.driftwoodMesh.dispose();
     this.fishGeometry.dispose();
     this.fishMaterial.dispose();
     this.fishMesh.dispose();
@@ -490,7 +720,7 @@ export class LivingWaterfront {
   private generateReeds(
     rng: SeededRandom,
     lake: { center: THREE.Vector2; radius: number },
-    river: ReturnType<TerrainSystem['getRiverPath']>,
+    river: readonly RiverPathNode[],
   ): void {
     const maxCount = REED_BUDGET.high;
     const waterY = this.terrain.waterLevel;
@@ -526,7 +756,7 @@ export class LivingWaterfront {
     for (let k = 0; k < lakeClusters && this.reedRecords.length < maxCount * 0.68; k += 1) {
       const ang = (k / lakeClusters) * Math.PI * 2 + rng.range(-0.08, 0.08);
       // Probe radially around nominal lake radius to find exact shoreline margin
-      for (let rStep = -12; rStep <= 16; rStep += 2.5) {
+      for (let rStep = -14; rStep <= 20; rStep += 2.5) {
         const rad = lake.radius + rStep;
         const cx = lake.center.x + Math.cos(ang) * rad;
         const cz = lake.center.y + Math.sin(ang) * rad;
@@ -594,25 +824,40 @@ export class LivingWaterfront {
   ): void {
     const maxCount = PAD_BUDGET.high;
     const waterY = this.terrain.waterLevel;
-    const coveClusters = 26;
+    const coveCandidates = 52;
 
-    for (let c = 0; c < coveClusters && this.padRecords.length < maxCount; c += 1) {
-      const ang = rng.range(0, Math.PI * 2);
-      const rad = lake.radius * rng.range(0.55, 0.98);
-      const cx = lake.center.x + Math.cos(ang) * rad;
-      const cz = lake.center.y + Math.sin(ang) * rad;
-      const depth = waterY - this.terrain.getHeightAt(cx, cz);
-      if (depth < 0.25 || depth > 1.55) continue;
+    // Probe radially along cove angles so shallow lily-pad shelves are located reliably
+    // in both shallow (~2.5m) and deep (~6.8m) central lake basins.
+    for (let c = 0; c < coveCandidates && this.padRecords.length < maxCount; c += 1) {
+      const ang = (c / coveCandidates) * Math.PI * 2 + rng.range(-0.14, 0.14);
+      let foundCx = 0;
+      let foundCz = 0;
+      let found = false;
 
-      this.terrain.getRiverFlowAt(cx, cz, this.flowScratch);
-      if (this.flowScratch.lengthSq() > 0.14) continue; // calm coves only
+      for (let radFrac = 1.12; radFrac >= 0.48; radFrac -= 0.05) {
+        const rad = lake.radius * radFrac;
+        const cx = lake.center.x + Math.cos(ang) * rad;
+        const cz = lake.center.y + Math.sin(ang) * rad;
+        const depth = waterY - this.terrain.getHeightAt(cx, cz);
+        if (depth < 0.25 || depth > 1.75) continue;
+
+        this.terrain.getRiverFlowAt(cx, cz, this.flowScratch);
+        if (this.flowScratch.lengthSq() > 0.16) continue; // calm coves only
+
+        foundCx = cx;
+        foundCz = cz;
+        found = true;
+        break;
+      }
+
+      if (!found || !rng.chance(0.68)) continue;
 
       const patchSize = rng.int(7, 15);
       for (let i = 0; i < patchSize && this.padRecords.length < maxCount; i += 1) {
-        const px = cx + rng.range(-3.6, 3.6);
-        const pz = cz + rng.range(-3.6, 3.6);
+        const px = foundCx + rng.range(-3.6, 3.6);
+        const pz = foundCz + rng.range(-3.6, 3.6);
         const pDepth = waterY - this.terrain.getHeightAt(px, pz);
-        if (pDepth < 0.22 || pDepth > 1.65) continue;
+        if (pDepth < 0.20 || pDepth > 1.95) continue;
 
         const padIdx = this.padRecords.length;
         const hasBlossom = allowFlowers && rng.chance(0.24);
@@ -686,21 +931,21 @@ export class LivingWaterfront {
   private generatePebbles(
     rng: SeededRandom,
     lake: { center: THREE.Vector2; radius: number },
-    river: ReturnType<TerrainSystem['getRiverPath']>,
+    river: readonly RiverPathNode[],
   ): void {
     const maxCount = PEBBLE_BUDGET.high;
     const waterY = this.terrain.waterLevel;
 
-    // Lakebed shallow margin cobbles
-    const lakeAttempts = maxCount * 3;
-    for (let k = 0; k < lakeAttempts && this.pebbleRecords.length < maxCount * 0.6; k += 1) {
+    // Lakebed shallow-to-mid margin cobbles
+    const lakeAttempts = maxCount * 4;
+    for (let k = 0; k < lakeAttempts && this.pebbleRecords.length < maxCount * 0.58; k += 1) {
       const ang = rng.range(0, Math.PI * 2);
-      const rad = lake.radius * rng.range(0.55, 1.08);
+      const rad = lake.radius * rng.range(0.56, 1.12);
       const x = lake.center.x + Math.cos(ang) * rad;
       const z = lake.center.y + Math.sin(ang) * rad;
       const h = this.terrain.getHeightAt(x, z);
       const depth = waterY - h;
-      if (depth < 0.06 || depth > 1.55) continue;
+      if (depth < 0.06 || depth > 2.6) continue;
 
       const r = rng.range(0.14, 0.46);
       this.pebbleRecords.push({
@@ -717,21 +962,21 @@ export class LivingWaterfront {
       });
     }
 
-    // Shallow riverbed cobbles along lower river
+    // Riverbed cobbles along bank shelves, clear channel margins, and gravel fords
     for (let i = 0; i < river.length && this.pebbleRecords.length < maxCount; i += 1) {
       const node = river[i];
       if (node.t < 0.22) continue;
       const perpX = -node.tz;
       const perpZ = node.tx;
-      const perNode = rng.int(2, 5);
+      const perNode = rng.int(3, 6);
       for (let j = 0; j < perNode && this.pebbleRecords.length < maxCount; j += 1) {
-        const side = rng.range(-1, 1) * node.halfWidth * 0.92;
+        const side = rng.range(-1, 1) * node.halfWidth * 1.04;
         const along = rng.range(-2.2, 2.2);
         const x = node.x + perpX * side + node.tx * along;
         const z = node.z + perpZ * side + node.tz * along;
         const h = this.terrain.getHeightAt(x, z);
         const depth = waterY - h;
-        if (depth < 0.05 || depth > 1.7) continue;
+        if (depth < 0.05 || depth > 2.8) continue;
 
         const r = rng.range(0.16, 0.52);
         this.pebbleRecords.push({
@@ -777,42 +1022,515 @@ export class LivingWaterfront {
     }
   }
 
+  private generateKelp(
+    rng: SeededRandom,
+    lake: { center: THREE.Vector2; radius: number },
+    river: readonly RiverPathNode[],
+  ): void {
+    const maxCount = KELP_BUDGET.high;
+    const waterY = this.terrain.waterLevel;
+    const limit = WORLD_HALF_SIZE - 8;
+
+    const tryAddKelp = (x: number, z: number): boolean => {
+      if (this.kelpRecords.length >= maxCount) return false;
+      if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
+
+      const s = this.terrain.sampleAt(x, z);
+      const depth = waterY - s.height;
+      // Root on riverbed & lakebed across 0.8-5.5m (and gracefully down to 6.8m deep basins)
+      if (depth < 0.8 || depth > 6.8 || s.slope > 0.56) return false;
+
+      const maxSafeHeight = Math.max(0.36, depth - 0.42);
+      const targetHeight = Math.min(
+        maxSafeHeight,
+        Math.max(0.45, depth * rng.range(0.42, 0.72)),
+      );
+      const scaleY = Math.min(3.35, targetHeight);
+      const scaleX = rng.range(0.72, 1.28) * (0.72 + Math.min(1.0, scaleY * 0.3));
+      const rotY = rng.range(0, Math.PI * 2);
+
+      this.terrain.getRiverFlowAt(x, z, this.flowScratch);
+      let fx = this.flowScratch.x;
+      let fz = this.flowScratch.y;
+      if (fx * fx + fz * fz < 0.005) {
+        const driftAng = rng.range(0, Math.PI * 2);
+        fx = Math.cos(driftAng) * 0.14;
+        fz = Math.sin(driftAng) * 0.14;
+      }
+
+      // Rotate world-space flow into instance local XZ frame so vertex shader leans downstream
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+      const localFlowX = fx * cosR - fz * sinR;
+      const localFlowZ = fx * sinR + fz * cosR;
+
+      this.kelpRecords.push({
+        x,
+        y: s.height - 0.08,
+        z,
+        scaleX,
+        scaleY,
+        rotY,
+        localFlowX,
+        localFlowZ,
+        depthNorm: clamp01((depth - 0.8) / 5.4),
+        tone: rng.next(),
+      });
+      return true;
+    };
+
+    // 1. Lakebed underwater weed & kelp patches
+    const lakeTarget = Math.floor(maxCount * 0.55);
+    for (let c = 0; c < 64 && this.kelpRecords.length < lakeTarget; c += 1) {
+      const ang = rng.range(0, Math.PI * 2);
+      const rad = lake.radius * Math.sqrt(rng.range(0.03, 0.92));
+      const cx = lake.center.x + Math.cos(ang) * rad;
+      const cz = lake.center.y + Math.sin(ang) * rad;
+      const centerDepth = waterY - this.terrain.getHeightAt(cx, cz);
+      if (centerDepth < 0.8 || centerDepth > 6.8) continue;
+
+      const patchSize = rng.int(6, 13);
+      for (let i = 0; i < patchSize && this.kelpRecords.length < lakeTarget; i += 1) {
+        tryAddKelp(cx + rng.range(-3.6, 3.6), cz + rng.range(-3.6, 3.6));
+      }
+    }
+
+    // 2. Riverbed kelp beds swaying along deep channels (naturally skipping shallow gravel fords)
+    for (let pass = 0; pass < 2 && this.kelpRecords.length < maxCount; pass += 1) {
+      for (let i = 0; i < river.length && this.kelpRecords.length < maxCount; i += 1) {
+        const node = river[i];
+        if (node.t < 0.22 || node.t > 0.96) continue;
+        const perpX = -node.tz;
+        const perpZ = node.tx;
+        const tufts = rng.int(3, 6);
+        for (let j = 0; j < tufts && this.kelpRecords.length < maxCount; j += 1) {
+          const side = rng.range(-0.88, 0.88) * node.halfWidth;
+          const along = rng.range(-2.6, 2.6);
+          const x = node.x + perpX * side + node.tx * along;
+          const z = node.z + perpZ * side + node.tz * along;
+          tryAddKelp(x, z);
+        }
+      }
+    }
+  }
+
+  private populateKelp(era: EraConfig): void {
+    const baseColor =
+      era.id === 'triassic'
+        ? new THREE.Color('#3d5a27')
+        : era.id === 'cretaceous'
+          ? new THREE.Color('#2c6a38')
+          : new THREE.Color('#255c35');
+    const highlightColor =
+      era.id === 'triassic'
+        ? new THREE.Color('#6f7531')
+        : era.id === 'cretaceous'
+          ? new THREE.Color('#5a8e41')
+          : new THREE.Color('#4b7e45');
+
+    for (let i = 0; i < this.kelpRecords.length; i += 1) {
+      const k = this.kelpRecords[i];
+      this.tempPos.set(k.x, k.y, k.z);
+      this.tempEuler.set(0, k.rotY, 0);
+      this.tempQuat.setFromEuler(this.tempEuler);
+      this.tempScale.set(k.scaleX, k.scaleY, k.scaleX);
+      this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
+      this.kelpMesh.setMatrixAt(i, this.tempMat);
+
+      const depthShade = 0.72 + (1 - k.depthNorm) * 0.34;
+      this.tempColor
+        .copy(baseColor)
+        .lerp(highlightColor, k.tone * 0.65)
+        .multiplyScalar(depthShade * (0.86 + k.tone * 0.24));
+      this.kelpMesh.setColorAt(i, this.tempColor);
+    }
+    this.kelpMesh.instanceMatrix.needsUpdate = true;
+    if (this.kelpMesh.instanceColor) {
+      this.kelpMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private generateSubmergedBoulders(
+    rng: SeededRandom,
+    lake: { center: THREE.Vector2; radius: number },
+    river: readonly RiverPathNode[],
+  ): void {
+    const maxCount = BOULDER_BUDGET.high;
+    const waterY = this.terrain.waterLevel;
+    const limit = WORLD_HALF_SIZE - 8;
+
+    const tryAddBoulder = (x: number, z: number): boolean => {
+      if (this.boulderRecords.length >= maxCount) return false;
+      if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
+
+      const s = this.terrain.sampleAt(x, z);
+      const depth = waterY - s.height;
+      if (depth < 0.72 || depth > 6.8 || s.slope > 0.52) return false;
+
+      const maxR = Math.min(1.55, Math.max(0.45, (depth - 0.24) * 0.52));
+      const minR = Math.min(0.42, maxR * 0.72);
+      const r = rng.range(minR, maxR);
+      const sx = r * rng.range(0.85, 1.45);
+      const sy = r * rng.range(0.46, 0.78);
+      const sz = r * rng.range(0.85, 1.38);
+
+      // Keep boulder cleanly submerged beneath water surface
+      if (s.height + sy * 1.12 > waterY - 0.14) return false;
+
+      this.terrain.getNormalAt(x, z, this.tempNormal);
+      const tiltX = THREE.MathUtils.clamp(this.tempNormal.z * 0.45, -0.28, 0.28);
+      const tiltZ = THREE.MathUtils.clamp(-this.tempNormal.x * 0.45, -0.28, 0.28);
+
+      this.boulderRecords.push({
+        x,
+        // Flattened boulder bottom sits around local -0.62 -> embeds solidly into riverbed silt
+        y: s.height + sy * 0.28,
+        z,
+        sx,
+        sy,
+        sz,
+        rotY: rng.range(0, Math.PI * 2),
+        tiltX,
+        tiltZ,
+        mossWeight: rng.range(0.32, 0.85),
+        tone: rng.next(),
+      });
+      return true;
+    };
+
+    // 1. Deep riverbed boulders along channel floor and bends
+    const riverTarget = Math.floor(maxCount * 0.52);
+    for (let pass = 0; pass < 3 && this.boulderRecords.length < riverTarget; pass += 1) {
+      for (let i = 0; i < river.length && this.boulderRecords.length < riverTarget; i += 1) {
+        const node = river[i];
+        if (node.t < 0.22 || node.t > 0.96) continue;
+        if (!rng.chance(0.58)) continue;
+        const perpX = -node.tz;
+        const perpZ = node.tx;
+        const side = rng.range(-0.84, 0.84) * node.halfWidth;
+        const along = rng.range(-2.4, 2.4);
+        tryAddBoulder(
+          node.x + perpX * side + node.tx * along,
+          node.z + perpZ * side + node.tz * along,
+        );
+      }
+    }
+
+    // 2. Submerged mossy lakebed boulders
+    const lakeAttempts = maxCount * 6;
+    for (let k = 0; k < lakeAttempts && this.boulderRecords.length < maxCount; k += 1) {
+      const ang = rng.range(0, Math.PI * 2);
+      const rad = lake.radius * Math.sqrt(rng.range(0.03, 0.9));
+      const x = lake.center.x + Math.cos(ang) * rad;
+      const z = lake.center.y + Math.sin(ang) * rad;
+      tryAddBoulder(x, z);
+    }
+  }
+
+  private populateBoulders(
+    era: EraConfig,
+    rock: THREE.Color,
+    waterbed: THREE.Color,
+  ): void {
+    const mossTint =
+      era.id === 'triassic'
+        ? new THREE.Color('#4a5c2e')
+        : era.id === 'cretaceous'
+          ? new THREE.Color('#376037')
+          : new THREE.Color('#325636');
+
+    for (let i = 0; i < this.boulderRecords.length; i += 1) {
+      const b = this.boulderRecords[i];
+      this.tempPos.set(b.x, b.y, b.z);
+      this.tempEuler.set(b.tiltX, b.rotY, b.tiltZ);
+      this.tempQuat.setFromEuler(this.tempEuler);
+      this.tempScale.set(b.sx, b.sy, b.sz);
+      this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
+      this.boulderMesh.setMatrixAt(i, this.tempMat);
+
+      this.tempColor
+        .copy(rock)
+        .lerp(waterbed, 0.36)
+        .lerp(mossTint, b.mossWeight * 0.32)
+        .multiplyScalar(0.74 + b.tone * 0.38);
+      this.boulderMesh.setColorAt(i, this.tempColor);
+    }
+    this.boulderMesh.instanceMatrix.needsUpdate = true;
+    if (this.boulderMesh.instanceColor) {
+      this.boulderMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private generateSunkenDriftwood(
+    rng: SeededRandom,
+    lake: { center: THREE.Vector2; radius: number },
+    river: readonly RiverPathNode[],
+  ): void {
+    const maxCount = DRIFTWOOD_BUDGET.high;
+    const waterY = this.terrain.waterLevel;
+    const limit = WORLD_HALF_SIZE - 10;
+
+    const tryAddLog = (x: number, z: number, rotY: number): boolean => {
+      if (this.driftwoodRecords.length >= maxCount) return false;
+      if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
+
+      const s = this.terrain.sampleAt(x, z);
+      const depth = waterY - s.height;
+      if (depth < 0.8 || depth > 6.8 || s.slope > 0.42) return false;
+
+      const lengthScale = rng.range(0.78, 1.55);
+      const radiusScale = rng.range(0.78, 1.32);
+      const halfLen = 1.6 * lengthScale;
+      const dirX = Math.sin(rotY);
+      const dirZ = Math.cos(rotY);
+
+      const frontH = this.terrain.getHeightAt(x + dirX * halfLen, z + dirZ * halfLen);
+      const backH = this.terrain.getHeightAt(x - dirX * halfLen, z - dirZ * halfLen);
+
+      // Ensure both ends remain cleanly submerged and the log rests flush without hovering
+      if (waterY - frontH < 0.34 || waterY - backH < 0.34) return false;
+      const slopeAlong = Math.abs(frontH - backH) / (halfLen * 2);
+      if (slopeAlong > 0.36) return false;
+
+      const pitchX = -Math.atan2(frontH - backH, halfLen * 2);
+      const bedY = Math.min(s.height, 0.5 * (frontH + backH));
+      const logY = bedY + 0.12 * radiusScale;
+      // Ensure even the highest broken branch stub remains cleanly submerged
+      if (logY + 0.48 * radiusScale > waterY - 0.14) return false;
+
+      this.driftwoodRecords.push({
+        x,
+        y: logY,
+        z,
+        lengthScale,
+        radiusScale,
+        rotY,
+        pitchX,
+        rollZ: rng.range(-0.35, 0.35),
+        tone: rng.next(),
+      });
+      return true;
+    };
+
+    // 1. Sunken logs swept along the river channel (roughly current-aligned)
+    const riverTarget = Math.floor(maxCount * 0.52);
+    for (let pass = 0; pass < 6 && this.driftwoodRecords.length < riverTarget; pass += 1) {
+      for (let i = 0; i < river.length && this.driftwoodRecords.length < riverTarget; i += 1) {
+        const node = river[i];
+        if (node.t < 0.24 || node.t > 0.94) continue;
+        if (!rng.chance(0.45)) continue;
+        const perpX = -node.tz;
+        const perpZ = node.tx;
+        const side = rng.range(-0.68, 0.68) * node.halfWidth;
+        const along = rng.range(-2.5, 2.5);
+        const x = node.x + perpX * side + node.tx * along;
+        const z = node.z + perpZ * side + node.tz * along;
+        const flowYaw = Math.atan2(node.tx, node.tz) + rng.range(-0.42, 0.42);
+        tryAddLog(x, z, flowYaw);
+      }
+    }
+
+    // 2. Fallen ancient trunks settled on the lake floor
+    const lakeAttempts = maxCount * 8;
+    for (let k = 0; k < lakeAttempts && this.driftwoodRecords.length < maxCount; k += 1) {
+      const ang = rng.range(0, Math.PI * 2);
+      const rad = lake.radius * Math.sqrt(rng.range(0.05, 0.86));
+      const x = lake.center.x + Math.cos(ang) * rad;
+      const z = lake.center.y + Math.sin(ang) * rad;
+      tryAddLog(x, z, rng.range(0, Math.PI * 2));
+    }
+  }
+
+  private populateDriftwood(era: EraConfig): void {
+    const wetBark =
+      era.id === 'triassic'
+        ? new THREE.Color('#4a3a29')
+        : era.id === 'cretaceous'
+          ? new THREE.Color('#3b3327')
+          : new THREE.Color('#3d3226');
+    const mossyWood =
+      era.id === 'triassic'
+        ? new THREE.Color('#5a5433')
+        : new THREE.Color('#455135');
+
+    for (let i = 0; i < this.driftwoodRecords.length; i += 1) {
+      const d = this.driftwoodRecords[i];
+      this.tempPos.set(d.x, d.y, d.z);
+      this.tempEuler.set(d.pitchX, d.rotY, d.rollZ);
+      this.tempQuat.setFromEuler(this.tempEuler);
+      this.tempScale.set(d.radiusScale, d.radiusScale, d.lengthScale);
+      this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
+      this.driftwoodMesh.setMatrixAt(i, this.tempMat);
+
+      this.tempColor
+        .copy(wetBark)
+        .lerp(mossyWood, d.tone * 0.42)
+        .multiplyScalar(0.76 + d.tone * 0.36);
+      this.driftwoodMesh.setColorAt(i, this.tempColor);
+    }
+    this.driftwoodMesh.instanceMatrix.needsUpdate = true;
+    if (this.driftwoodMesh.instanceColor) {
+      this.driftwoodMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
   private generateFishSchools(
     rng: SeededRandom,
     lake: { center: THREE.Vector2; radius: number },
+    river: readonly RiverPathNode[],
+    eraId: EraId,
   ): void {
     const waterY = this.terrain.waterLevel;
-    const schoolTargets = 6;
 
-    for (let k = 0; k < 40 && this.fishSchools.length < schoolTargets; k += 1) {
-      const ang = (k / schoolTargets) * Math.PI * 2 + rng.range(-0.4, 0.4);
-      const rad = lake.radius * rng.range(0.24, 0.68);
+    // Era-specific swimming depth, speed, and habitat distribution:
+    // - Triassic Ceratodus lungfish: deeper bottom-hugging near riverbed weeds
+    // - Jurassic Lepidotes: classic mid-water schooling prey for pterosaurs
+    // - Cretaceous Lepisosteus gar: sleek mid-to-deep river channel & boulder cruisers
+    const profile =
+      eraId === 'triassic'
+        ? {
+            lakeSchools: 5,
+            depthMin: 0.66,
+            depthMax: 0.84,
+            minBedClearance: 0.24,
+            speedMult: 0.78,
+            scaleMin: 0.36,
+            scaleMax: 0.58,
+          }
+        : eraId === 'cretaceous'
+          ? {
+              lakeSchools: 5,
+              depthMin: 0.46,
+              depthMax: 0.68,
+              minBedClearance: 0.22,
+              speedMult: 0.90,
+              scaleMin: 0.36,
+              scaleMax: 0.56,
+            }
+          : {
+              lakeSchools: 6,
+              depthMin: 0.32,
+              depthMax: 0.54,
+              minBedClearance: 0.20,
+              speedMult: 1.05,
+              scaleMin: 0.28,
+              scaleMax: 0.48,
+            };
+
+    // 1. Lake bay & open basin schools
+    for (let k = 0; k < 56 && this.fishSchools.length < profile.lakeSchools; k += 1) {
+      const ang = (k / profile.lakeSchools) * Math.PI * 2 + rng.range(-0.42, 0.42);
+      const rad = lake.radius * rng.range(0.18, 0.72);
       const cx = lake.center.x + Math.cos(ang) * rad;
       const cz = lake.center.y + Math.sin(ang) * rad;
       const depth = waterY - this.terrain.getHeightAt(cx, cz);
       if (depth < 0.85) continue;
 
       this.fishSchools.push({
+        kind: 'lake',
         centerX: cx,
         centerZ: cz,
-        radiusX: rng.range(3.2, 6.2),
-        radiusZ: rng.range(2.8, 5.5),
-        speed: rng.range(0.22, 0.36),
+        radiusX: rng.range(3.2, 6.4),
+        radiusZ: rng.range(2.8, 5.6),
+        startIdx: 0,
+        endIdx: 0,
+        reachLength: 0,
+        lateralAmp: 0,
+        speed: rng.range(0.22, 0.36) * profile.speedMult,
         phase: rng.range(0, Math.PI * 2),
-        depthOffset: rng.range(0.32, Math.min(0.82, depth * 0.52)),
+        depthFraction: rng.range(profile.depthMin, profile.depthMax),
+        minBedClearance: profile.minBedClearance,
         clockwise: rng.chance(0.5) ? 1 : -1,
       });
     }
 
+    // 2. Deep river channel patrolling schools (placed across reaches between shallow fords)
+    if (river.length >= 12) {
+      const riverReaches: ReadonlyArray<[number, number]> =
+        eraId === 'cretaceous'
+          ? [
+              [0.26, 0.43],
+              [0.33, 0.46],
+              [0.53, 0.68],
+              [0.76, 0.90],
+              [0.81, 0.94],
+            ]
+          : [
+              [0.26, 0.43],
+              [0.53, 0.68],
+              [0.76, 0.91],
+              [0.82, 0.95],
+            ];
+
+      for (let rIdx = 0; rIdx < riverReaches.length; rIdx += 1) {
+        const [tStart, tEnd] = riverReaches[rIdx];
+        let startIdx = -1;
+        let endIdx = -1;
+        for (let i = 0; i < river.length; i += 1) {
+          if (startIdx < 0 && river[i].t >= tStart) {
+            startIdx = i;
+          }
+          if (river[i].t <= tEnd) {
+            endIdx = i;
+          }
+        }
+        if (startIdx < 0 || endIdx <= startIdx + 2) continue;
+
+        let arcLen = 0;
+        let avgHalfW = 0;
+        let depthSum = 0;
+        const sampleCount = endIdx - startIdx + 1;
+        for (let i = startIdx; i <= endIdx; i += 1) {
+          const n = river[i];
+          avgHalfW += n.halfWidth;
+          depthSum += Math.max(0, waterY - this.terrain.getHeightAt(n.x, n.z));
+          if (i > startIdx) {
+            const prev = river[i - 1];
+            arcLen += Math.hypot(n.x - prev.x, n.z - prev.z);
+          }
+        }
+        avgHalfW /= sampleCount;
+        const avgDepth = depthSum / sampleCount;
+        if (avgDepth < 0.72 || arcLen < 8) continue;
+
+        const targetLinearSpeed = rng.range(1.6, 2.6) * profile.speedMult;
+        const angularSpeed = targetLinearSpeed / Math.max(6, arcLen * 0.5);
+        const lateralAmp = Math.min(avgHalfW * 0.46, 5.4);
+
+        this.fishSchools.push({
+          kind: 'river',
+          centerX: river[Math.floor((startIdx + endIdx) * 0.5)].x,
+          centerZ: river[Math.floor((startIdx + endIdx) * 0.5)].z,
+          radiusX: 0,
+          radiusZ: 0,
+          startIdx,
+          endIdx,
+          reachLength: arcLen,
+          lateralAmp,
+          speed: angularSpeed,
+          phase: rng.range(0, Math.PI * 2),
+          depthFraction: rng.range(profile.depthMin, profile.depthMax),
+          minBedClearance: profile.minBedClearance,
+          clockwise: rng.chance(0.5) ? 1 : -1,
+        });
+      }
+    }
+
     if (this.fishSchools.length === 0) {
       this.fishSchools.push({
+        kind: 'lake',
         centerX: lake.center.x,
         centerZ: lake.center.y,
         radiusX: 5,
         radiusZ: 4.5,
-        speed: 0.28,
+        startIdx: 0,
+        endIdx: 0,
+        reachLength: 0,
+        lateralAmp: 0,
+        speed: 0.28 * profile.speedMult,
         phase: 0,
-        depthOffset: 0.45,
+        depthFraction: 0.5,
+        minBedClearance: profile.minBedClearance,
         clockwise: 1,
       });
     }
@@ -822,23 +1540,39 @@ export class LivingWaterfront {
       this.fishRecords.push({
         schoolIndex: i % this.fishSchools.length,
         offsetAngle: rng.range(-0.38, 0.38),
-        offsetRadius: rng.range(-1.45, 1.45),
-        offsetY: rng.range(-0.14, 0.14),
-        scale: rng.range(0.28, 0.48),
+        offsetRadius: rng.range(-1.55, 1.55),
+        offsetY: rng.range(-0.22, 0.22),
+        scale: rng.range(profile.scaleMin, profile.scaleMax),
         wobblePhase: rng.range(0, Math.PI * 2),
       });
     }
   }
 
-  private colorFish(rng: SeededRandom): void {
-    const silver = new THREE.Color('#9ab6bd');
-    const goldTeal = new THREE.Color('#6f998f');
-    const bronze = new THREE.Color('#a89b74');
+  private colorFish(rng: SeededRandom, eraId: EraId): void {
+    const primary =
+      eraId === 'triassic'
+        ? new THREE.Color('#77713f') // Ceratodus olive-bronze
+        : eraId === 'cretaceous'
+          ? new THREE.Color('#7c8f6e') // Lepisosteus silver-olive
+          : new THREE.Color('#95bbc4'); // Lepidotes silvery-teal
+    const secondary =
+      eraId === 'triassic'
+        ? new THREE.Color('#917c4b') // warm ochre-bronze
+        : eraId === 'cretaceous'
+          ? new THREE.Color('#9fb196') // gleaming pale gar silver
+          : new THREE.Color('#669b93'); // sea-teal
+    const accent =
+      eraId === 'triassic'
+        ? new THREE.Color('#5a643b') // deep mossy lungfish olive
+        : eraId === 'cretaceous'
+          ? new THREE.Color('#617655') // deep river olive
+          : new THREE.Color('#b0c8cc'); // bright schooling silver
+
     for (let i = 0; i < this.fishRecords.length; i += 1) {
       const pick = rng.next();
       this.tempColor
-        .copy(pick < 0.55 ? silver : pick < 0.82 ? goldTeal : bronze)
-        .multiplyScalar(rng.range(0.85, 1.15));
+        .copy(pick < 0.52 ? primary : pick < 0.82 ? secondary : accent)
+        .multiplyScalar(rng.range(0.86, 1.14));
       this.fishMesh.setColorAt(i, this.tempColor);
     }
     if (this.fishMesh.instanceColor) {
@@ -1015,6 +1749,310 @@ if (aSwayWeight > 0.001 && uWindStrength > 0.001) {
   return { material, uniforms };
 }
 
+function createUnderwaterKelpGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const sway: number[] = [];
+  const indices: number[] = [];
+
+  const frondCount = 6;
+  const segs = 5;
+
+  for (let f = 0; f < frondCount; f += 1) {
+    const ang = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.34;
+    const dirX = Math.cos(ang);
+    const dirZ = Math.sin(ang);
+    const baseOffset = 0.05 + (f % 3) * 0.05;
+    const height = 0.76 + ((f * 41) % 9) * 0.032; // ~0.76..1.02 unit height scaled per water depth
+    const spread = 0.12 + (f % 3) * 0.06;
+    const halfWidthBase = 0.068;
+
+    const startIdx = positions.length / 3;
+    for (let s = 0; s <= segs; s += 1) {
+      const t = s / segs;
+      const y = t * height;
+      const ribbonWave = Math.sin(t * Math.PI * 2.1 + f * 1.3) * 0.075 * t;
+      const twist = t * 1.15 + f * 0.7;
+      const twistCos = Math.cos(twist);
+      const twistSin = Math.sin(twist);
+
+      const out = baseOffset + t * spread;
+      const cx = dirX * out - dirZ * ribbonWave;
+      const cz = dirZ * out + dirX * ribbonWave;
+
+      // Broad undulating aquatic ribbon tapering cleanly near root and tip
+      const w = halfWidthBase * (0.55 + Math.sin(t * Math.PI) * 0.78) * (1 - t * 0.32);
+      const perpX = -dirZ * twistCos + dirX * twistSin;
+      const perpZ = dirX * twistCos + dirZ * twistSin;
+
+      // Dark holdfast root transitioning to sunlit translucent upper fronds
+      const shade = 0.40 + t * 0.68;
+      const tipLift = t > 0.72 ? 1.08 : 1.0;
+
+      for (const side of [-1, 1]) {
+        positions.push(cx + perpX * side * w, y, cz + perpZ * side * w);
+        normals.push(dirX * 0.45, 0.89, dirZ * 0.45);
+        colors.push(shade * 0.92 * tipLift, shade * 1.05 * tipLift, shade * 0.84);
+        sway.push(Math.pow(t, 1.45));
+      }
+    }
+
+    for (let s = 0; s < segs; s += 1) {
+      const a = startIdx + s * 2;
+      const b0 = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b0, c, b0, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('aSwayWeight', new THREE.Float32BufferAttribute(sway, 1));
+  geo.setIndex(indices);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createKelpMaterial(): {
+  material: THREE.MeshStandardMaterial;
+  uniforms: {
+    uKelpTime: { value: number };
+    uCurrentBoost: { value: number };
+  };
+} {
+  const uniforms = {
+    uKelpTime: { value: 0 },
+    uCurrentBoost: { value: 0.25 },
+  };
+
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.72,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  material.customProgramCacheKey = () => 'waterfront-kelp-current-v1';
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uKelpTime = uniforms.uKelpTime;
+    shader.uniforms.uCurrentBoost = uniforms.uCurrentBoost;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uKelpTime;
+uniform float uCurrentBoost;
+attribute float aSwayWeight;
+attribute vec2 aFlowDir;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+if (aSwayWeight > 0.001) {
+  vec2 wPos = position.xz;
+  #ifdef USE_INSTANCING
+    wPos = instanceMatrix[3].xz;
+  #endif
+  float flowMag = length(aFlowDir);
+  vec2 flowUnit = flowMag > 0.001 ? (aFlowDir / flowMag) : vec2(0.7071, 0.7071);
+  vec2 perpDir = vec2(-flowUnit.y, flowUnit.x);
+  float wavePhase = dot(wPos, flowUnit) * 0.28 + wPos.x * 0.17 - wPos.y * 0.21;
+  float primaryWave = sin(uKelpTime * 1.45 - wavePhase - position.y * 2.6);
+  float crossWave = sin(uKelpTime * 2.15 + wPos.x * 0.43 + wPos.y * 0.37 - position.y * 3.5);
+  float steadyBend = min(flowMag, 1.4) * (0.24 + uCurrentBoost * 0.14) * aSwayWeight;
+  float alongOsc = primaryWave * (0.14 + min(flowMag, 1.2) * 0.09) * aSwayWeight;
+  float crossOsc = crossWave * 0.10 * aSwayWeight;
+  vec2 swayOffset = flowUnit * (steadyBend + alongOsc) + perpDir * crossOsc;
+  transformed.x += swayOffset.x;
+  transformed.z += swayOffset.y;
+  transformed.y -= min(0.28, length(swayOffset) * 0.22);
+}`,
+      );
+  };
+
+  return { material, uniforms };
+}
+
+function createSubmergedBoulderGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(1, 2);
+  const pos = geo.getAttribute('position');
+
+  for (let i = 0; i < pos.count; i += 1) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const rough =
+      1 +
+      Math.sin(x * 2.9 + z * 1.7) * 0.14 +
+      Math.cos(y * 3.7 - x * 2.3) * 0.09 +
+      Math.sin(z * 5.1 + y * 4.3) * 0.05;
+    x *= rough;
+    y *= rough;
+    z *= rough;
+    // Softly flatten underside so boulders rest firmly in riverbed silt
+    if (y < -0.18) {
+      y = -0.18 + (y + 0.18) * 0.52;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+
+  geo.computeVertexNormals();
+  const norm = geo.getAttribute('normal');
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i += 1) {
+    const y = pos.getY(i);
+    const ny = norm.getY(i);
+    const ao = clamp01(0.46 + y * 0.34);
+    const mossCap = clamp01((ny - 0.32) / 0.52) * clamp01((y + 0.15) * 1.2);
+    // Wet river stone blending into algae/moss patina on upward-facing dome
+    colors[i * 3] = ao * (0.86 - mossCap * 0.22);
+    colors[i * 3 + 1] = ao * (0.86 + mossCap * 0.18);
+    colors[i * 3 + 2] = ao * (0.82 - mossCap * 0.24);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createSunkenDriftwoodGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const rings = 7;
+  const sides = 8;
+  const halfLen = 1.6;
+
+  // Tapered weathered trunk along Z (-1.6 -> +1.6) with gentle natural bow
+  for (let r = 0; r <= rings; r += 1) {
+    const t = r / rings;
+    const z = -halfLen + t * halfLen * 2;
+    const radius = 0.23 * (1 - t * 0.36);
+    const bendX = Math.sin(t * Math.PI) * 0.16;
+    const bendY = Math.sin(t * Math.PI * 1.4) * 0.04;
+
+    for (let s = 0; s < sides; s += 1) {
+      const ang = (s / sides) * Math.PI * 2;
+      const barkRidge = 1 + Math.sin(ang * 3 + t * 5.2) * 0.08 + Math.cos(ang * 5 - t * 3.1) * 0.04;
+      const vx = bendX + Math.cos(ang) * radius * barkRidge;
+      const vy = bendY + Math.sin(ang) * radius * barkRidge;
+      positions.push(vx, vy, z);
+
+      const upness = clamp01(Math.sin(ang) * 0.5 + 0.5);
+      const shade = 0.44 + upness * 0.42;
+      const moss = clamp01((Math.sin(ang) - 0.35) / 0.65);
+      colors.push(
+        shade * (1.0 - moss * 0.16),
+        shade * (0.98 + moss * 0.18),
+        shade * (0.92 - moss * 0.20),
+      );
+    }
+  }
+
+  for (let r = 0; r < rings; r += 1) {
+    for (let s = 0; s < sides; s += 1) {
+      const ns = (s + 1) % sides;
+      const a = r * sides + s;
+      const b = r * sides + ns;
+      const c = (r + 1) * sides + s;
+      const d = (r + 1) * sides + ns;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  // Capped snapped ends (pale exposed waterlogged heartwood)
+  const backCenter = positions.length / 3;
+  positions.push(0, 0, -halfLen - 0.04);
+  colors.push(0.76, 0.70, 0.58);
+  for (let s = 0; s < sides; s += 1) {
+    const ns = (s + 1) % sides;
+    indices.push(backCenter, ns, s);
+  }
+
+  const frontRingStart = rings * sides;
+  const frontCenter = positions.length / 3;
+  positions.push(0, 0, halfLen + 0.03);
+  colors.push(0.72, 0.66, 0.55);
+  for (let s = 0; s < sides; s += 1) {
+    const ns = (s + 1) % sides;
+    indices.push(frontCenter, frontRingStart + s, frontRingStart + ns);
+  }
+
+  // Two short snapped branch stubs protruding naturally from the sunken trunk
+  const addStub = (
+    baseX: number,
+    baseY: number,
+    baseZ: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    len: number,
+    rad: number,
+  ) => {
+    const stubSides = 5;
+    const baseStart = positions.length / 3;
+    const dLen = Math.hypot(dirX, dirY, dirZ) || 1;
+    const ux = dirX / dLen;
+    const uy = dirY / dLen;
+    const uz = dirZ / dLen;
+
+    // Orthonormal basis around branch axis
+    const ax = Math.abs(uy) < 0.9 ? 0 : 1;
+    const ay = Math.abs(uy) < 0.9 ? 1 : 0;
+    const pxRaw = uy * 0 - uz * ay;
+    const pyRaw = uz * ax - ux * 0;
+    const pzRaw = ux * ay - uy * ax;
+    const pLen = Math.hypot(pxRaw, pyRaw, pzRaw) || 1;
+    const px = pxRaw / pLen;
+    const py = pyRaw / pLen;
+    const pz = pzRaw / pLen;
+    const qx = uy * pz - uz * py;
+    const qy = uz * px - ux * pz;
+    const qz = ux * py - uy * px;
+
+    for (let ring = 0; ring <= 1; ring += 1) {
+      const rr = ring === 0 ? rad : rad * 0.55;
+      const dist = ring * len;
+      for (let s = 0; s < stubSides; s += 1) {
+        const ang = (s / stubSides) * Math.PI * 2;
+        const c = Math.cos(ang);
+        const sn = Math.sin(ang);
+        positions.push(
+          baseX + ux * dist + (px * c + qx * sn) * rr,
+          baseY + uy * dist + (py * c + qy * sn) * rr,
+          baseZ + uz * dist + (pz * c + qz * sn) * rr,
+        );
+        const shade = ring === 0 ? 0.58 : 0.72;
+        colors.push(shade, shade * 0.98, shade * 0.88);
+      }
+    }
+
+    for (let s = 0; s < stubSides; s += 1) {
+      const ns = (s + 1) % stubSides;
+      const a = baseStart + s;
+      const b = baseStart + ns;
+      const c = baseStart + stubSides + s;
+      const d = baseStart + stubSides + ns;
+      indices.push(a, c, b, b, c, d);
+    }
+  };
+
+  addStub(0.12, 0.08, -0.45, 0.78, 0.42, 0.45, 0.62, 0.085);
+  addStub(-0.08, 0.11, 0.48, -0.72, 0.52, 0.46, 0.52, 0.072);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 function createLilyPadGeometry(): THREE.BufferGeometry {
   const segments = 14;
   const startAngle = 0.24; // V-notch wedge
@@ -1114,20 +2152,40 @@ function createPebbleGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function createFishGeometry(): THREE.BufferGeometry {
-  // Streamlined fish oriented facing +Z, tail extending to -Z
+function createFishGeometry(eraId: EraId): THREE.BufferGeometry {
+  // Era-tuned fish facing +Z, tail extending to -Z:
+  // - triassic: Ceratodus lungfish (heavy/stocky rounded body, diphycercal leaf tail, lobe fins)
+  // - jurassic: Lepidotes (classic streamlined deep-bodied holostean, forked tail)
+  // - cretaceous: Lepisosteus gar (elongated slender torpedo + narrow snout, rear dorsal fin)
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  // Body cross-section rings from nose (+0.65) to tail peduncle (-0.55)
-  const rings: ReadonlyArray<[number, number, number]> = [
-    [0.65, 0.015, 0.015],
-    [0.42, 0.13, 0.18],
-    [0.12, 0.17, 0.24],
-    [-0.22, 0.11, 0.17],
-    [-0.52, 0.035, 0.07],
-  ];
+  const rings: ReadonlyArray<[number, number, number]> =
+    eraId === 'triassic'
+      ? [
+          [0.58, 0.045, 0.04],
+          [0.38, 0.19, 0.21],
+          [0.08, 0.22, 0.26],
+          [-0.24, 0.16, 0.20],
+          [-0.54, 0.07, 0.10],
+        ]
+      : eraId === 'cretaceous'
+        ? [
+            [1.06, 0.022, 0.018],
+            [0.74, 0.048, 0.046],
+            [0.44, 0.105, 0.125],
+            [0.04, 0.12, 0.15],
+            [-0.42, 0.092, 0.118],
+            [-0.76, 0.038, 0.062],
+          ]
+        : [
+            [0.65, 0.018, 0.018],
+            [0.42, 0.135, 0.19],
+            [0.12, 0.175, 0.25],
+            [-0.22, 0.115, 0.175],
+            [-0.52, 0.036, 0.072],
+          ];
 
   const sides = 6;
   for (let r = 0; r < rings.length; r += 1) {
@@ -1137,9 +2195,15 @@ function createFishGeometry(): THREE.BufferGeometry {
       const x = Math.cos(ang) * rx;
       const y = Math.sin(ang) * ry;
       positions.push(x, y, z);
-      // Darker dorsal back, brighter silvery belly
+      // Darker dorsal back, brighter belly
       const belly = y < 0 ? 1.16 : 0.62;
-      colors.push(belly * 0.94, belly * 1.0, belly * 1.04);
+      if (eraId === 'triassic') {
+        colors.push(belly * 1.02, belly * 0.96, belly * 0.80);
+      } else if (eraId === 'cretaceous') {
+        colors.push(belly * 0.94, belly * 1.02, belly * 0.92);
+      } else {
+        colors.push(belly * 0.94, belly * 1.0, belly * 1.04);
+      }
     }
   }
 
@@ -1154,49 +2218,75 @@ function createFishGeometry(): THREE.BufferGeometry {
     }
   }
 
-  // Forked caudal tail fin at -Z
-  const tailBase = positions.length / 3;
-  positions.push(
-    0, 0.0, -0.50,
-    0, 0.24, -0.92,
-    0, 0.0, -0.74,
-    0, -0.22, -0.90,
-  );
-  for (let k = 0; k < 4; k += 1) {
-    colors.push(0.76, 0.84, 0.88);
-  }
-  indices.push(
-    tailBase, tailBase + 1, tailBase + 2,
-    tailBase, tailBase + 2, tailBase + 3,
-    tailBase, tailBase + 2, tailBase + 1,
-    tailBase, tailBase + 3, tailBase + 2,
-  );
+  const addDoubleSidedTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    cr: number, cg: number, cb: number,
+  ) => {
+    const base = positions.length / 3;
+    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    colors.push(cr, cg, cb, cr, cg, cb, cr, cg, cb);
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 1);
+  };
 
-  // Dorsal fin
-  const dorsalBase = positions.length / 3;
-  positions.push(0, 0.20, 0.16, 0, 0.38, -0.06, 0, 0.16, -0.24);
-  for (let k = 0; k < 3; k += 1) colors.push(0.68, 0.78, 0.8);
-  indices.push(
-    dorsalBase, dorsalBase + 1, dorsalBase + 2,
-    dorsalBase, dorsalBase + 2, dorsalBase + 1,
-  );
+  if (eraId === 'triassic') {
+    // Ceratodus lungfish: continuous paddle/leaf-shaped diphycercal tail & low dorsal ridge
+    addDoubleSidedTri(0, 0.08, -0.46, 0, 0.22, -0.78, 0, 0.0, -0.98, 0.78, 0.76, 0.56);
+    addDoubleSidedTri(0, -0.07, -0.46, 0, 0.0, -0.98, 0, -0.18, -0.76, 0.78, 0.76, 0.56);
+    addDoubleSidedTri(0, 0.08, -0.46, 0, 0.0, -0.98, 0, -0.07, -0.46, 0.74, 0.72, 0.54);
+    // Low continuous dorsal fin ridge
+    addDoubleSidedTri(0, 0.22, 0.08, 0, 0.30, -0.22, 0, 0.14, -0.52, 0.70, 0.70, 0.50);
+    // Paired fleshy lobe pectoral fins
+    addDoubleSidedTri(0.16, -0.06, 0.24, 0.38, -0.14, 0.04, 0.15, -0.10, 0.04, 0.78, 0.74, 0.54);
+    addDoubleSidedTri(-0.16, -0.06, 0.24, -0.38, -0.14, 0.04, -0.15, -0.10, 0.04, 0.78, 0.74, 0.54);
+  } else if (eraId === 'cretaceous') {
+    // Lepisosteus gar: rounded heterocercal caudal fin & far-rear dorsal/anal fins
+    addDoubleSidedTri(0, 0.04, -0.72, 0, 0.20, -1.04, 0, -0.02, -1.08, 0.72, 0.80, 0.70);
+    addDoubleSidedTri(0, -0.04, -0.72, 0, -0.02, -1.08, 0, -0.16, -0.98, 0.72, 0.80, 0.70);
+    addDoubleSidedTri(0, 0.04, -0.72, 0, -0.02, -1.08, 0, -0.04, -0.72, 0.70, 0.78, 0.68);
+    // Posterior dorsal fin & opposing anal fin characteristic of gars
+    addDoubleSidedTri(0, 0.11, -0.38, 0, 0.26, -0.60, 0, 0.07, -0.68, 0.64, 0.74, 0.62);
+    addDoubleSidedTri(0, -0.10, -0.40, 0, -0.23, -0.60, 0, -0.06, -0.68, 0.72, 0.80, 0.70);
+    // Slender pectoral fins
+    addDoubleSidedTri(0.10, -0.04, 0.28, 0.26, -0.10, 0.08, 0.09, -0.08, 0.10, 0.74, 0.82, 0.74);
+    addDoubleSidedTri(-0.10, -0.04, 0.28, -0.26, -0.10, 0.08, -0.09, -0.08, 0.10, 0.74, 0.82, 0.74);
+  } else {
+    // Jurassic Lepidotes: classic forked caudal fin & prominent dorsal fin
+    addDoubleSidedTri(0, 0.0, -0.50, 0, 0.25, -0.94, 0, 0.0, -0.74, 0.76, 0.84, 0.88);
+    addDoubleSidedTri(0, 0.0, -0.50, 0, 0.0, -0.74, 0, -0.23, -0.92, 0.76, 0.84, 0.88);
+    addDoubleSidedTri(0, 0.21, 0.16, 0, 0.40, -0.06, 0, 0.16, -0.24, 0.68, 0.78, 0.82);
+    addDoubleSidedTri(0.13, -0.06, 0.22, 0.28, -0.14, 0.04, 0.12, -0.10, 0.04, 0.78, 0.86, 0.90);
+    addDoubleSidedTri(-0.13, -0.06, 0.22, -0.28, -0.14, 0.04, -0.12, -0.10, 0.04, 0.78, 0.86, 0.90);
+  }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  geo.computeBoundingSphere();
   return geo;
 }
 
-function createFishMaterial(timeUniform: { value: number }): THREE.MeshStandardMaterial {
+function createFishMaterial(
+  timeUniform: { value: number },
+  eraId: EraId,
+): THREE.MeshStandardMaterial {
+  const matProps =
+    eraId === 'triassic'
+      ? { roughness: 0.42, metalness: 0.14, freq: 7.4, amp: 0.16, startZ: 0.35, spanZ: 1.35 }
+      : eraId === 'cretaceous'
+        ? { roughness: 0.28, metalness: 0.28, freq: 8.4, amp: 0.15, startZ: 0.45, spanZ: 1.55 }
+        : { roughness: 0.24, metalness: 0.34, freq: 9.8, amp: 0.14, startZ: 0.25, spanZ: 1.20 };
+
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.3,
-    metalness: 0.26,
+    roughness: matProps.roughness,
+    metalness: matProps.metalness,
     side: THREE.DoubleSide,
   });
-  mat.customProgramCacheKey = () => 'waterfront-fish-swim-v1';
+  mat.customProgramCacheKey = () => `waterfront-fish-swim-${eraId}-v2`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSwimTime = timeUniform;
     shader.vertexShader = shader.vertexShader
@@ -1208,8 +2298,8 @@ float instPhase = 0.0;
 #ifdef USE_INSTANCING
   instPhase = instanceMatrix[3].x * 0.7 + instanceMatrix[3].z * 0.9;
 #endif
-float tailWeight = clamp((0.25 - position.z) / 1.15, 0.0, 1.0);
-transformed.x += sin(uSwimTime * 9.5 + instPhase - position.z * 5.2) * 0.14 * tailWeight * tailWeight;`,
+float tailWeight = clamp((${matProps.startZ.toFixed(2)} - position.z) / ${matProps.spanZ.toFixed(2)}, 0.0, 1.0);
+transformed.x += sin(uSwimTime * ${matProps.freq.toFixed(2)} + instPhase - position.z * 5.2) * ${matProps.amp.toFixed(2)} * tailWeight * tailWeight;`,
       );
   };
   return mat;

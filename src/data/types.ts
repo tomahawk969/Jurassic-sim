@@ -328,7 +328,7 @@ export type FaunaDiet = 'herbivore' | 'carnivore' | 'piscivore';
 /**
  * Primary locomotion mode used by fauna navigation and animation.
  */
-export type FaunaLocomotion = 'quadruped' | 'biped' | 'flying';
+export type FaunaLocomotion = 'quadruped' | 'biped' | 'flying' | 'semiaquatic' | 'aquatic';
 
 /**
  * Discrete age stages in a fauna individual's life cycle.
@@ -366,7 +366,13 @@ export type FaunaArchetype =
   | 'triceratops'
   | 'edmontosaurus'
   | 'ankylosaurus'
-  | 'parasaurolophus';
+  | 'parasaurolophus'
+  | 'phytosaur'
+  | 'proganochelys'
+  | 'goniopholis'
+  | 'deinosuchus'
+  | 'spinosaurus'
+  | 'leptocleidus';
 
 /**
  * Data-driven ecological, physical, and behavioral configuration for a fauna species.
@@ -670,4 +676,6 @@ export interface AudioEnvironmentInput {
   wildfirePan?: number;
   /** Stereo pan for thunder strikes, normalized from -1 (left) to +1 (right). */
   lightningPan?: number;
+  /** Whether the active camera is currently submerged below the water surface. */
+  cameraUnderwater?: boolean;
 }

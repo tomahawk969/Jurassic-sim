@@ -3,13 +3,19 @@ import ankylosaurusJson from '../data/species/fauna/ankylosaurus.json';
 import brachiosaurusJson from '../data/species/fauna/brachiosaurus.json';
 import coelophysisJson from '../data/species/fauna/coelophysis.json';
 import compsognathusJson from '../data/species/fauna/compsognathus.json';
+import deinosuchusJson from '../data/species/fauna/deinosuchus.json';
 import diplodocusJson from '../data/species/fauna/diplodocus.json';
 import edmontosaurusJson from '../data/species/fauna/edmontosaurus.json';
+import goniopholisJson from '../data/species/fauna/goniopholis.json';
 import herrerasaurusJson from '../data/species/fauna/herrerasaurus.json';
+import leptocleidusJson from '../data/species/fauna/leptocleidus.json';
 import parasaurolophusJson from '../data/species/fauna/parasaurolophus.json';
+import phytosaurJson from '../data/species/fauna/phytosaur.json';
 import plateosaurusJson from '../data/species/fauna/plateosaurus.json';
 import postosuchusJson from '../data/species/fauna/postosuchus.json';
+import proganochelysJson from '../data/species/fauna/proganochelys.json';
 import pterosaurJson from '../data/species/fauna/pterosaur.json';
+import spinosaurusJson from '../data/species/fauna/spinosaurus.json';
 import stegosaurusJson from '../data/species/fauna/stegosaurus.json';
 import triceratopsJson from '../data/species/fauna/triceratops.json';
 import tyrannosaurusJson from '../data/species/fauna/tyrannosaurus.json';
@@ -21,6 +27,8 @@ const ALL_FAUNA_SPECIES: readonly FaunaSpeciesConfig[] = [
   coelophysisJson as FaunaSpeciesConfig,
   herrerasaurusJson as FaunaSpeciesConfig,
   postosuchusJson as FaunaSpeciesConfig,
+  phytosaurJson as FaunaSpeciesConfig,
+  proganochelysJson as FaunaSpeciesConfig,
   // Late Jurassic
   brachiosaurusJson as FaunaSpeciesConfig,
   diplodocusJson as FaunaSpeciesConfig,
@@ -28,12 +36,16 @@ const ALL_FAUNA_SPECIES: readonly FaunaSpeciesConfig[] = [
   allosaurusJson as FaunaSpeciesConfig,
   compsognathusJson as FaunaSpeciesConfig,
   pterosaurJson as FaunaSpeciesConfig,
+  goniopholisJson as FaunaSpeciesConfig,
   // Late Cretaceous
   tyrannosaurusJson as FaunaSpeciesConfig,
   triceratopsJson as FaunaSpeciesConfig,
   edmontosaurusJson as FaunaSpeciesConfig,
   ankylosaurusJson as FaunaSpeciesConfig,
   parasaurolophusJson as FaunaSpeciesConfig,
+  deinosuchusJson as FaunaSpeciesConfig,
+  spinosaurusJson as FaunaSpeciesConfig,
+  leptocleidusJson as FaunaSpeciesConfig,
 ];
 
 const FAUNA_SPECIES_MAP = new Map<string, FaunaSpeciesConfig>(
