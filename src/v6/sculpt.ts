@@ -12,6 +12,8 @@ const dark = 0x191c16,
   horn = 0x342f24;
 export type Tint =
   | number
+  | 'shell'
+  | 'wing'
   | 'hide'
   | 'limb'
   | 'brow'
@@ -104,7 +106,9 @@ function paint(tint: Tint, x: number, y: number, z: number, up: number) {
     sin(22 * x - 23 * y) * 0.23;
   const stripe = smooth((cos(phase) + 0.25 * cos(phase * 2.4 + 6 * y) - 0.15) * 1.85);
   const dorsal = smooth((up + 0.17 + 0.27 * sin(2.5 * x)) / 0.84);
-  skin.lerp(new Color(0x0e201e), dorsal * (0.29 + 0.68 * stripe) * smooth((1.93 - x) / 0.52));
+  skin.lerp(new Color(0x0e201e), dorsal * (0.24 + 0.74 * stripe) * smooth((1.93 - x) / 0.52));
+  const lateralStripe = band((up - 0.1 - 0.059 * sin(3 * x) - 0.055 * cos(12 * x)) / 0.122);
+  skin.lerp(new Color(0xb1a15e), 0.54 * lateralStripe * (1 - stripe * 0.74));
   skin.lerp(belly, smooth((-up - 0.32 + 0.13 * sin(x * 11 + y * 3)) / 0.55) * 0.84);
   const freckles = sin(23 * x + 6 * sin(7 * y)) * sin(26 * y + 6 * x + 11 * side);
   skin.lerp(new Color(0x112721), 0.54 * smooth((freckles - 0.29) * 2) * band((up - 0.24) / 0.48));
@@ -132,12 +136,12 @@ export function sculpt() {
       [-0.523, 2.09, 0.581, 0.474],
       [-0.22, 2.047, 0.641, 0.508],
       [0.075, 2.028, 0.682, 0.542],
-      [0.425, 1.963, 0.703, 0.572],
-      [0.741, 1.936, 0.68, 0.536],
+      [0.425, 1.934, 0.754, 0.627],
+      [0.741, 1.915, 0.722, 0.578],
       [0.996, 1.966, 0.595, 0.425, 0, 4],
       [1.182, 2.033, 0.494, 0.363, 0, 17],
       [1.315, 2.159, 0.431, 0.314, 0, 30],
-      [1.437, 2.344, 0.355, 0.267, 0, 39],
+      [1.437, 2.344, 0.391, 0.287, 0, 39],
       [1.546, 2.493, 0.315, 0.242, 0, 29],
       [1.681, 2.555, 0.282, 0.226, 0, 14],
       [1.797, 2.59, 0.236, 0.207],
@@ -309,7 +313,7 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
     skin.push(names.indexOf(a), names.indexOf(b), 0, 0);
     weights.push(1 - w, w, 0, 0);
   }
-  function loft(rows: Row[], tint: Tint, bind: Binding, n = 12, steps = 3) {
+  function loft(rows: Row[], tint: Tint, bind: Binding, n = 12, steps = 3, lateralAxis = 0) {
     const first = positions.length / 3;
     const count = steps * (rows.length - 1);
     // Measure distance along the centre line. Continuous cylindrical UVs
@@ -368,36 +372,65 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
         const flank = sin(6 * a + 1.2 * sin(5 * x) + 38 * x);
         // Narrow skin pleats cross the underside of the neck, widening over the ribs.
         const pleat = sin(53 * x - 3.6 * up + sin(7 * up + 8 * x));
-        const fold = style
-          ? trunk
-            ? w * 0.015 * sin(34 * x * style.frequency + 4 * up + sin(7 * up + 5 * y))
-            : 0
-          : trunk
-            ? neck * (0.009 * pleat - 0.009 * pleat ** 6) + 0.009 * ribs * flank
-            : 0;
+        const longitudinal = trunk
+          ? w *
+            (0.055 * band((up - 0.76) / 0.095) -
+              0.027 * band((up - 0.617) / 0.081) +
+              0.029 * band((up + 0.29 + 0.12 * sin(distance * scale * 3)) / 0.113))
+          : 0;
+        const fold =
+          longitudinal +
+          (style
+            ? trunk
+              ? w * 0.015 * sin(34 * x * style.frequency + 4 * up + sin(7 * up + 5 * y))
+              : 0
+            : trunk
+              ? neck * (0.009 * pleat - 0.009 * pleat ** 6) + 0.009 * ribs * flank
+              : 0);
         const lat = face ? Math.sign(up) * abs(up) ** 0.71 : up;
         const px = x - d * lat * sin(angle),
-          py = y + d * lat * cos(angle);
+          py =
+            y +
+            d *
+              lat *
+              cos(angle) *
+              (trunk
+                ? 1 +
+                  0.052 * band(side / 0.149) * Math.max(0, up) +
+                  0.014 * band((up + 0.89) / 0.081) * sin(23 * distance * scale)
+                : 1);
         // Flatten the lips and keep a tall, shallow-sided maxilla.
         const lateral = face ? Math.sign(side) * abs(side) ** 0.48 : side;
         const contour = tint === 'skull' ? (style?.cheek ?? cheek)(px, py) : 0;
         const muscle =
           style && longLimb
-            ? 0.052 * cos(3 * a + 2 * y * style.frequency)
+            ? 0.074 * cos(3 * a + 2 * y * style.frequency)
             : longLimb
               ? 0.065 * cos(3 * a + 0.8 * y) * band((y - 1.8) / 0.42) +
                 0.081 * cos(3 * a + 2 * y) * band((y - 0.88) / 0.27)
               : 0;
-        const pz = z + lateral * (w * (1 + muscle) + fold + contour);
+        // Tendon furrows follow each limb instead of the world axes.
+        const tendon = longLimb
+          ? band((abs(up) - 0.52 - 0.12 * sin(distance * scale * 4)) / 0.105)
+          : 0;
+        // The ribcage narrows at the ventral midline. Two bands of
+        // epaxial muscle ease into the thin dorsal crest and tail.
+        const rib = trunk
+          ? 0.074 * band((up - 0.46) / 0.24) - 0.073 * band((up + 0.77) / 0.173)
+          : 0;
+        const pz = z + lateral * (w * (1 + muscle + rib - 0.055 * tendon) + fold + contour);
 
         const col = (style?.paint ?? paint)(tint, px, py, pz, up);
-        if (trunk) col.multiplyScalar(1 + fold * (style ? 4 / w : 8));
+        if (longLimb) col.multiplyScalar(1 + 0.65 * muscle - 0.11 * tendon);
+        if (trunk) col.multiplyScalar(1 + rib + fold * (style ? 2.5 / w : 5));
         const textured = typeof tint !== 'number';
         const u = wraps ? distance + 0.012 * sin(4 * a + 10 * distance) : px + 0.44 * pz;
         const v = wraps
           ? (wraps * j) / n + 0.046 * sin(3 * a + 6 * distance)
           : scale * (py + 0.28 * pz);
-        vertex(px, py, pz, textured ? u * scale : 0, textured ? v : 0, col, joint);
+        // Rotate transverse sections about Y without reflecting triangle winding.
+        if (lateralAxis) vertex(-lateralAxis * pz, py, lateralAxis * px, u * scale, v, col, joint);
+        else vertex(px, py, pz, textured ? u * scale : 0, textured ? v : 0, col, joint);
         if (i > 0 && j < n) {
           const q = first + i * stride + j,
             r = first + i * stride + ((j + 1) % stride);

@@ -69,11 +69,23 @@ export function integument() {
       const wrinkle =
         Math.max(0, 1 - 7 * Math.abs(Math.sin(Math.PI * (v * 11 + u * 2 + warp * 2.25)))) * stain;
       const blotch = 0.46 * clouds + 0.31 * stain + 0.15 * noise(u, v, 32) + 0.08 * noise(u, v, 64);
-      relief[i] = 0.53 * crown - 0.18 * first + 0.17 * tone + 0.25 * grit - 0.25 * wrinkle;
+      // Irregular keeled scales break up the fine, flat polygon mosaic.
+      const keel = smooth(clamp((tone - 0.63) * 3.6)) * crown * Math.exp(-4.3 * first);
+      const pores = smooth(clamp((noise(u, v, 256) - 0.72) * 4)) * crown;
+      relief[i] =
+        0.39 * keel -
+        0.135 * pores +
+        0.47 * crown -
+        0.235 * first +
+        0.17 * tone +
+        0.25 * grit -
+        0.25 * wrinkle;
       pigment[i] = clamp(
-        0.77 +
+        0.79 +
+          0.106 * keel -
+          0.085 * pores +
           0.72 * (blotch - 0.5) +
-          0.275 * (tone - 0.5) +
+          0.21 * (tone - 0.5) +
           0.39 * grit -
           0.21 * (1 - crown) -
           0.165 * seam -

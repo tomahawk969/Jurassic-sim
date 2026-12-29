@@ -2,7 +2,9 @@ import { Color, MathUtils } from 'three';
 import type { FaunaSpeciesConfig } from '../data/types';
 import { boneTree, sides } from './motion';
 import { sculpt, surface, type Loft, type Oval, type Row, type Tint, type Weights } from './sculpt';
-import { profiles, type Profile, type Socket } from './profiles';
+import { anatomy, type Profile, type Socket } from './profiles';
+import { flyingReptile } from './flight';
+import { freshwater, waterAnimal } from './freshwater';
 import { facialPlan } from './speciesHead';
 const { abs, sin, cos, exp } = Math;
 const smooth = (x: number) => MathUtils.smoothstep(x, 0, 1);
@@ -32,6 +34,13 @@ function pigments(spec: FaunaSpeciesConfig, p: Profile, face: ReturnType<typeof 
       return col
         .lerp(bone, 0.64 + up * 0.14)
         .multiplyScalar(0.82 + 0.24 * cloud + 0.104 * cos(a * 120 + b * 7));
+    if (tint === 'brow' && spec.id === 'spinosaurus' && y > 2.8 && x < 2.82) {
+      const sun = bell((y - 3.96) / 0.45) * bell((x - 0.1) / 1.63);
+      return col
+        .lerp(accent, 0.25 + 0.7 * smooth((y - 2.78) * 1.44))
+        .lerp(bone, 0.39 * sun)
+        .multiplyScalar(0.75 + 0.26 * cloud + 0.21 * cos(21 * x + 1.4 * y));
+    }
     if (tint === 'brow')
       return col
         .lerp(accent, 0.73 + 0.25 * sin(8 * a + 3 * b))
@@ -47,6 +56,12 @@ function pigments(spec: FaunaSpeciesConfig, p: Profile, face: ReturnType<typeof 
       const eye = bell((v - 0.172 + 0.17 * (u - 0.241)) / 0.144) * bell((u - 0.204) / 0.299);
       col.lerp(dark, 0.89 * eye).lerp(accent, 0.41 * smooth((v - 0.177) * 5));
       if (tint === 'mandible' || tint === 'chin') col.lerp(belly, 0.39 + 0.31 * cloud);
+      const mask = bell((v - 0.169 + 0.45 * (u - 0.26)) / 0.099) * bell((u - 0.27) / 0.335);
+      col.lerp(dark, mask * 0.64);
+      col.lerp(
+        belly,
+        0.45 * bell((v - 0.064 + 0.58 * (u - 0.21)) / 0.058) * bell((u - 0.26) / 0.316),
+      );
       if (beak)
         col
           .lerp(bone, 0.83 * smooth((u - 0.711) * 6))
@@ -75,6 +90,18 @@ function pigments(spec: FaunaSpeciesConfig, p: Profile, face: ReturnType<typeof 
         break;
     }
     col.lerp(dark, Math.min(1, pattern * (0.24 + 0.731 * back) + 0.22 * back));
+    // Broken flank bands follow the moving surface, not world position.
+    const rail = up - 0.047 - 0.063 * sin(3 * a) - 0.052 * sin(5 * b + 3 * c);
+    const fleck = sin(17 * a + 4 * b + cos(15 * c)) * cos(13 * b - 6 * a);
+    const bars = p.markings === 'bars' || p.markings === 'stripe';
+    col.lerp(
+      belly,
+      (bars ? 0.68 : 0.32) *
+        bell(rail / (bars ? 0.132 : 0.17)) *
+        smooth(0.82 + 0.58 * fleck - 0.44 * pattern),
+    );
+    col.lerp(accent, 0.49 * bell((rail - 0.21) / 0.114) * smooth(0.1 + 1.82 * fleck));
+    col.lerp(dark, 0.64 * bell((rail + 0.135) / 0.093) * smooth(0.74 + 0.56 * spot));
     col.lerp(belly, 0.877 * smooth((-up - 0.266 + 0.085 * sin(a * 15 + b)) / 0.576));
     return col.multiplyScalar(0.82 + 0.31 * cloud + 0.102 * sin(a * 24 + b * 6) * cos(21 * b + c));
   }
@@ -115,9 +142,21 @@ function legs(loft: Loft, oval: Oval, p: Profile, socket: Socket, front: boolean
         row(bend * 0.69 + heel * 0.31, 0.491, 0.494, 0.407, biped ? -126 : -98),
         row(heel * 0.771 + bend * 0.229, 0.351, 0.373, 0.329, biped ? -127 : -98),
         row(heel, 0.254, biped ? 0.283 : 0.41, biped ? 0.272 : 0.386, -97),
-        row(heel * 0.83, 0.172, biped ? 0.261 : 0.389, biped ? 0.25 : 0.363, pillar ? -90 : -73),
-        row(0, 0.066, biped ? 0.234 : 0.381, biped ? 0.267 : 0.351, -75),
-        row(0.008, 0.04, 0.221, 0.26, -83),
+        row(
+          heel * 0.83,
+          p.face === 'long' ? 0.192 : 0.172,
+          biped ? 0.261 : 0.389,
+          biped ? 0.25 : 0.363,
+          pillar ? -90 : -73,
+        ),
+        row(
+          0,
+          p.face === 'long' ? 0.082 : 0.066,
+          biped ? 0.234 : 0.381,
+          biped ? 0.267 : 0.351,
+          -75,
+        ),
+        row(0.008, p.face === 'long' ? 0.051 : 0.04, 0.221, 0.26, -83),
       ],
       'limb',
       (_, t) =>
@@ -268,20 +307,51 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
       t = (x - a[0]) / (b[0] - a[0]);
     return [1, 2, 3].map((i) => a[i]! + (b[i]! - a[i]!) * t);
   };
+  if (id === 'postosuchus') {
+    // Paired keeled shields follow the narrowing vertebral column.
+    for (let i = 0; i < 28; i++) {
+      const x = -2.188 + 0.131 * i,
+        [y, h, w] = back(x);
+      for (const side of sides) {
+        const z = side * w * 0.279,
+          t = y + h * 0.924,
+          r = Math.min(0.069, h * 0.34);
+        loft(
+          [
+            [x - 0.081, t, r * 0.23, w * 0.109, z],
+            [x - 0.04, t + r * 0.53, r * 0.79, w * 0.249, z],
+            [x + 0.026, t + r * 0.27, r * 0.671, w * 0.238, z],
+            [x + 0.065, t, r * 0.29, w * 0.166, z],
+          ],
+          'brow',
+          bind,
+          10,
+          3,
+        );
+      }
+    }
+  }
   if (id === 'stegosaurus') {
     for (let i = 0; i < 17; i++) {
       const x = -3.966 + 0.399 * i;
       const [y, h] = back(x);
-      const size = 0.213 + 1.153 * bell((x + 0.266) / 1.954);
+      const size = (0.218 + 1.14 * bell((x + 0.23) / 1.82)) * (1 + 0.083 * cos(i * 2.5));
       const base = y + h * 0.792,
         z = (i % 2 ? 1 : -1) * h * 0.142;
       loft(
         [
           [x, base, 0.196 * size, 0.089 * size, z, 90],
-          [x - 0.037 * size, base + 0.266 * size, 0.299 * size, 0.081 * size, z * 1.177, 94],
-          [x - 0.082 * size, base + 0.544 * size, 0.268 * size, 0.061 * size, z * 1.318, 96],
+          [x - 0.037 * size, base + 0.266 * size, 0.343 * size, 0.081 * size, z * 1.177, 94],
+          [x - 0.082 * size, base + 0.537 * size, 0.326 * size, 0.061 * size, z * 1.318, 96],
           [x - 0.118 * size, base + 0.851 * size, 0.118 * size, 0.031 * size, z * 1.418, 96],
-          [x - 0.182 * size, base + size, 0.014 * size, 0.008 * size, z * 1.499, 101],
+          [
+            x - (0.163 - 0.105 * sin(i * 0.58)) * size,
+            base + size,
+            0.014 * size,
+            0.008 * size,
+            z * 1.499,
+            101,
+          ],
         ],
         'brow',
         bind(x),
@@ -296,7 +366,7 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
           [
             [x, y, 0.096, 0.092, side * 0.026, 151],
             [x - 0.117, y + 0.09, 0.081, 0.071, side * 0.201, 141],
-            [x - 0.391, y + 0.353, 0.005, 0.005, side * 0.686, 138],
+            [x - 0.374, y + 0.174, 0.005, 0.005, side * 0.843, 138],
           ],
           'crest',
           bind(x),
@@ -353,6 +423,33 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
       4,
     );
   }
+  if (
+    id === 'brachiosaurus' ||
+    id === 'plateosaurus' ||
+    id === 'edmontosaurus' ||
+    id === 'parasaurolophus'
+  ) {
+    const n = id === 'brachiosaurus' ? 44 : 36;
+    const start = p.spine[3][0],
+      end = p.head[0] * 0.941;
+    for (let j = 0; j < n; j++) {
+      const x = start + ((end - start) * j) / n,
+        [y, h] = back(x);
+      const r = Math.min(h * 0.122, ((end - start) / n) * 0.56);
+      const base = y + h * 1.012;
+      loft(
+        [
+          [x, base, r, r * 0.62, 0, 90],
+          [x - r * 0.16, base + r * 0.694, r * 0.81, r * 0.421, 0, 105],
+          [x - r * 0.54, base + r * 1.28, r * 0.082, r * 0.046, 0, 122],
+        ],
+        'lid',
+        bind(x),
+        8,
+        3,
+      );
+    }
+  }
   if (id === 'diplodocus') {
     for (let i = 0; i < 48; i++) {
       const x = -7.91 + i * 0.334,
@@ -374,9 +471,11 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
   }
 }
 export function dinosaur(spec: FaunaSpeciesConfig) {
+  if (spec.id === 'pterosaur') return flyingReptile();
+  if (!spec.isDinosaur && waterAnimal(spec)) return freshwater(spec);
   if (spec.id === 'allosaurus') return sculpt();
-  const p = profiles[spec.id],
-    face = facialPlan(p);
+  const p = anatomy[spec.id],
+    face = facialPlan(p, spec.id);
   const { finish, joint } = boneTree();
   const [hx, hy] = p.hip;
   const [sx, sy] = p.shoulder;
@@ -421,6 +520,45 @@ export function dinosaur(spec: FaunaSpeciesConfig) {
   legs(loft, oval, p, p.hip, false);
   if (p.arm) hands(loft, p, spec.id);
   else legs(loft, oval, p, p.shoulder, true);
+  if (spec.id === 'spinosaurus') {
+    // Separate neural spines join a continuous membrane, bound to the same
+    // vertebrae as the torso. Its lower edge stays inside the trunk.
+    const sail = [
+      [-2.26, 2.59, 2.81],
+      [-1.72, 2.65, 3.15],
+      [-1.13, 2.65, 3.92],
+      [-0.47, 2.65, 4.568],
+      [0.16, 2.65, 4.67],
+      [0.86, 2.62, 4.33],
+      [1.35, 2.53, 4.426],
+      [1.91, 2.47, 4.31],
+      [2.35, 2.49, 3.55],
+      [2.72, 2.61, 2.775],
+    ];
+    loft(
+      sail.map(([x, b, t]) => [x, (b + t) * 0.5, (t - b) * 0.5, 0.098]),
+      'brow',
+      bind,
+      24,
+      7,
+    );
+    for (let i = 0; i < sail.length - 1; i++)
+      for (const t of [0, 0.5]) {
+        const [x, b, top] = sail[i].map((v, j) => v + (sail[i + 1][j] - v) * t);
+        if (top - b < 0.45) continue;
+        loft(
+          [
+            [x, b, 0.073, 0.13, 0, 90],
+            [x, (b + top) / 2, 0.048, 0.116, 0, 90],
+            [x, top - 0.064, 0.011, 0.032, 0, 90],
+          ],
+          'brow',
+          bind,
+          10,
+          4,
+        );
+      }
+  }
   armor(spec.id, p, loft, bind);
   return build();
 }
