@@ -370,5 +370,13 @@
   "faunaIntent.evacuateHazard": "อพยพหนีภัยพิบัติทั้งฝูง",
   "faunaIntent.bedDown": "กลับดงไม้เพื่อนอนพัก",
   "faunaIntent.roost": "เกาะพักบนสันผา",
-  "faunaIntent.soar": "ร่อนลมร้อนเหนือหุบเขา"
+  "faunaIntent.soar": "ร่อนลมร้อนเหนือหุบเขา",
+  "ticker.label": "เหตุการณ์สดในระบบนิเวศ",
+  "ticker.warpHint": "คลิกเพื่อย้ายกล้องไปยังเหตุการณ์นี้",
+  "ticker.event.packHunt": "ฝูง {species} เริ่มออกล่าแบบร่วมมือ",
+  "ticker.event.hunt": "{species} ล่าเหยื่อสำเร็จ",
+  "ticker.event.ambush": "{species} ซุ่มโจมตีริมตลิ่ง",
+  "ticker.event.fish": "{species} กำลังล่าปลาในร่องน้ำลึก",
+  "ticker.event.birth": "ลูก {species} เกิดใหม่",
+  "ticker.event.migration": "ฝูง {species} กำลังอพยพเคลื่อนย้าย"
 }

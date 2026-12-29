@@ -122,6 +122,16 @@ interface DragonflyRecord {
   scale: number;
 }
 
+interface GodRayPlacement {
+  x: number;
+  z: number;
+  width: number;
+  depthLen: number;
+  rotY: number;
+  phase: number;
+  intensity: number;
+}
+
 const REED_BUDGET: Record<QualityLevel, number> = {
   low: 300,
   medium: 660,
@@ -166,6 +176,12 @@ const FISH_BUDGET: Record<QualityLevel, number> = {
 
 const DRAGONFLY_BUDGET: Record<QualityLevel, number> = {
   low: 12,
+  medium: 26,
+  high: 42,
+};
+
+const GODRAY_BUDGET: Record<QualityLevel, number> = {
+  low: 14,
   medium: 26,
   high: 42,
 };
@@ -245,6 +261,20 @@ export class LivingWaterfront {
   private readonly dragonflyMesh: THREE.InstancedMesh;
   private readonly dragonflyRecords: DragonflyRecord[] = [];
   private activeDragonflyCount = 0;
+
+  private readonly godRayGeometry: THREE.BufferGeometry;
+  private readonly godRayMaterial: THREE.ShaderMaterial;
+  private readonly godRayUniforms: {
+    uTime: { value: number };
+    uWaterLevel: { value: number };
+    uSunStrength: { value: number };
+    uSunColor: { value: THREE.Color };
+    uCameraPos: { value: THREE.Vector3 };
+    uRefractTilt: { value: THREE.Vector2 };
+  };
+  private readonly godRayMesh: THREE.InstancedMesh;
+  private readonly godRayRecords: GodRayPlacement[] = [];
+  private activeGodRayCount = 0;
 
   private activePadCount = 0;
   private lastWaterLevel = Number.NaN;
@@ -451,6 +481,36 @@ export class LivingWaterfront {
     this.colorDragonflies(rng.fork('dragonfly-tint'));
     this.group.add(this.dragonflyMesh);
 
+    // 9. Underwater Sunlit God-Ray Shafts (visible only when camera is submerged during daytime)
+    this.godRayGeometry = createGodRayShaftGeometry();
+    const { material: godRayMat, uniforms: godRayUniforms } = createGodRayMaterial(
+      terrain.waterLevel,
+    );
+    this.godRayMaterial = godRayMat;
+    this.godRayUniforms = godRayUniforms;
+    this.generateGodRays(rng.fork('godrays'), lake, river);
+    const godRayCapacity = Math.max(1, this.godRayRecords.length);
+    const godRayParams = new Float32Array(godRayCapacity * 2);
+    for (let i = 0; i < this.godRayRecords.length; i += 1) {
+      godRayParams[i * 2] = this.godRayRecords[i].phase;
+      godRayParams[i * 2 + 1] = this.godRayRecords[i].intensity;
+    }
+    this.godRayGeometry.setAttribute(
+      'aRayParams',
+      new THREE.InstancedBufferAttribute(godRayParams, 2),
+    );
+    this.godRayMesh = new THREE.InstancedMesh(
+      this.godRayGeometry,
+      this.godRayMaterial,
+      godRayCapacity,
+    );
+    this.godRayMesh.name = 'UnderwaterGodRays';
+    this.godRayMesh.frustumCulled = false;
+    this.godRayMesh.renderOrder = 3;
+    this.godRayMesh.visible = false;
+    this.populateGodRays(terrain.waterLevel);
+    this.group.add(this.godRayMesh);
+
     this.applyQuality(quality);
     this.updatePadTransforms(0, terrain.getEffectiveWaterLevel());
   }
@@ -465,6 +525,7 @@ export class LivingWaterfront {
     driftwood: number;
     fish: number;
     dragonflies: number;
+    godRays: number;
   } {
     return {
       reeds: this.reedMesh.count,
@@ -476,6 +537,7 @@ export class LivingWaterfront {
       driftwood: this.driftwoodMesh.count,
       fish: this.activeFishCount,
       dragonflies: this.activeDragonflyCount,
+      godRays: this.activeGodRayCount,
     };
   }
 
@@ -522,12 +584,23 @@ export class LivingWaterfront {
     );
     this.dragonflyMesh.count = this.activeDragonflyCount;
     this.dragonflyMesh.visible = this.activeDragonflyCount > 0;
+
+    this.activeGodRayCount = Math.min(
+      this.godRayRecords.length,
+      GODRAY_BUDGET[level],
+    );
+    this.godRayMesh.count = this.activeGodRayCount;
+    if (this.activeGodRayCount === 0) {
+      this.godRayMesh.visible = false;
+    }
   }
 
   update(
     simTimeSeconds: number,
     weather: WeatherState,
     atmosphere: SkyAtmosphereOutput,
+    cameraPosition?: THREE.Vector3,
+    sunDirection?: THREE.Vector3,
   ): void {
     const waterY = this.terrain.getEffectiveWaterLevel();
 
@@ -627,15 +700,17 @@ export class LivingWaterfront {
         const bedY = this.terrain.getHeightAt(x, z);
         const localDepth = waterY - bedY;
         const minFishY = bedY + s.minBedClearance;
-        const maxFishY = waterY - 0.16;
+        const maxFishY = waterY - 0.18;
 
         // Hide fish cleanly if dry season or a shallow gravel ford makes water too thin here
         if (maxFishY <= minFishY + 0.03) {
           this.tempScale.setScalar(0.0001);
           this.tempPos.set(x, bedY - 1, z);
         } else {
-          const bob = Math.sin(simTimeSeconds * 1.45 + f.wobblePhase) * 0.08;
-          const desiredY = waterY - localDepth * s.depthFraction + f.offsetY + bob;
+          const bob = Math.sin(simTimeSeconds * 1.45 + f.wobblePhase) * 0.12;
+          // In deep 8-18m basins, keep schools distributed through sunlit mid-to-deep water
+          const effectiveDepth = Math.min(localDepth, 12.0);
+          const desiredY = waterY - effectiveDepth * s.depthFraction + f.offsetY + bob;
           const y = THREE.MathUtils.clamp(desiredY, minFishY, maxFishY);
           this.tempPos.set(x, y, z);
           this.tempScale.setScalar(f.scale);
@@ -685,6 +760,44 @@ export class LivingWaterfront {
       }
       this.dragonflyMesh.instanceMatrix.needsUpdate = true;
     }
+
+    // 5. Underwater sunlit god-ray shafts (strictly visible only when camera is underwater during daytime)
+    const isCameraUnderwater =
+      cameraPosition !== undefined &&
+      cameraPosition.y < waterY - 0.05 &&
+      this.terrain.getHeightAt(cameraPosition.x, cameraPosition.z) < waterY;
+    const sunY = sunDirection
+      ? sunDirection.y
+      : Math.sin(Math.max(0, atmosphere.sunElevation));
+    const cloudFade = 1 - Math.min(0.75, weather.cloudCover * 0.55 + weather.rainIntensity * 0.45);
+    const sunStrength = clamp01(
+      (atmosphere.sunlightLevel - 0.14) / 0.86,
+    ) * clamp01((sunY - 0.05) / 0.45) * cloudFade;
+    const showGodRays =
+      this.activeGodRayCount > 0 && isCameraUnderwater && sunStrength > 0.03;
+    this.godRayMesh.visible = showGodRays;
+
+    if (showGodRays && cameraPosition) {
+      this.godRayUniforms.uTime.value = simTimeSeconds;
+      this.godRayUniforms.uWaterLevel.value = waterY;
+      this.godRayUniforms.uSunStrength.value = sunStrength;
+      this.godRayUniforms.uSunColor.value.copy(atmosphere.sunColor);
+      this.godRayUniforms.uCameraPos.value.copy(cameraPosition);
+      if (sunDirection) {
+        // Snell refraction bends sunbeams steeper beneath the water surface (n = 1.333)
+        const sinRefractX = -sunDirection.x / 1.333;
+        const sinRefractZ = -sunDirection.z / 1.333;
+        const cosRefract = Math.sqrt(
+          Math.max(0.45, 1 - sinRefractX * sinRefractX - sinRefractZ * sinRefractZ),
+        );
+        this.godRayUniforms.uRefractTilt.value.set(
+          THREE.MathUtils.clamp(sinRefractX / cosRefract, -0.36, 0.36),
+          THREE.MathUtils.clamp(sinRefractZ / cosRefract, -0.36, 0.36),
+        );
+      } else {
+        this.godRayUniforms.uRefractTilt.value.set(0.14, 0.08);
+      }
+    }
   }
 
   dispose(): void {
@@ -715,6 +828,9 @@ export class LivingWaterfront {
     this.dragonflyGeometry.dispose();
     this.dragonflyMaterial.dispose();
     this.dragonflyMesh.dispose();
+    this.godRayGeometry.dispose();
+    this.godRayMaterial.dispose();
+    this.godRayMesh.dispose();
   }
 
   private generateReeds(
@@ -1037,16 +1153,16 @@ export class LivingWaterfront {
 
       const s = this.terrain.sampleAt(x, z);
       const depth = waterY - s.height;
-      // Root on riverbed & lakebed across 0.8-5.5m (and gracefully down to 6.8m deep basins)
-      if (depth < 0.8 || depth > 6.8 || s.slope > 0.56) return false;
+      // Root on mid-to-deep river & lagoon shelves (1.5-10.0m) so kelp frames underwater canyons
+      if (depth < 1.5 || depth > 10.0 || s.slope > 0.62) return false;
 
-      const maxSafeHeight = Math.max(0.32, depth - 0.72);
+      const maxSafeHeight = Math.max(0.45, depth - 0.85);
       const targetHeight = Math.min(
         maxSafeHeight,
-        Math.max(0.38, depth * rng.range(0.30, 0.54)),
+        Math.max(0.55, depth * rng.range(0.28, 0.48)),
       );
-      const scaleY = Math.min(2.35, targetHeight);
-      const scaleX = rng.range(0.68, 1.12);
+      const scaleY = Math.min(3.25, targetHeight);
+      const scaleX = rng.range(0.72, 1.18);
       const rotY = rng.range(0, Math.PI * 2);
 
       this.terrain.getRiverFlowAt(x, z, this.flowScratch);
@@ -1073,30 +1189,30 @@ export class LivingWaterfront {
         rotY,
         localFlowX,
         localFlowZ,
-        depthNorm: clamp01((depth - 0.8) / 5.4),
+        depthNorm: clamp01((depth - 1.5) / 8.5),
         tone: rng.next(),
       });
       return true;
     };
 
-    // 1. Lakebed underwater weed & kelp patches
-    const lakeTarget = Math.floor(maxCount * 0.55);
-    for (let c = 0; c < 64 && this.kelpRecords.length < lakeTarget; c += 1) {
+    // 1. Lagoon mid-depth shelf kelp beds (1.5-10.0m ring around abyssal bowl)
+    const lakeTarget = Math.floor(maxCount * 0.54);
+    for (let c = 0; c < 110 && this.kelpRecords.length < lakeTarget; c += 1) {
       const ang = rng.range(0, Math.PI * 2);
-      const rad = lake.radius * Math.sqrt(rng.range(0.03, 0.92));
+      const rad = lake.radius * rng.range(0.46, 0.94);
       const cx = lake.center.x + Math.cos(ang) * rad;
       const cz = lake.center.y + Math.sin(ang) * rad;
       const centerDepth = waterY - this.terrain.getHeightAt(cx, cz);
-      if (centerDepth < 0.8 || centerDepth > 6.8) continue;
+      if (centerDepth < 1.5 || centerDepth > 10.0) continue;
 
       const patchSize = rng.int(6, 13);
       for (let i = 0; i < patchSize && this.kelpRecords.length < lakeTarget; i += 1) {
-        tryAddKelp(cx + rng.range(-3.6, 3.6), cz + rng.range(-3.6, 3.6));
+        tryAddKelp(cx + rng.range(-4.5, 4.5), cz + rng.range(-4.5, 4.5));
       }
     }
 
-    // 2. Riverbed kelp beds swaying along deep channels (naturally skipping shallow gravel fords)
-    for (let pass = 0; pass < 2 && this.kelpRecords.length < maxCount; pass += 1) {
+    // 2. Riverbed kelp beds swaying along mid-depth shelves & deep channels (skipping gravel fords)
+    for (let pass = 0; pass < 3 && this.kelpRecords.length < maxCount; pass += 1) {
       for (let i = 0; i < river.length && this.kelpRecords.length < maxCount; i += 1) {
         const node = river[i];
         if (node.t < 0.22 || node.t > 0.96) continue;
@@ -1104,8 +1220,8 @@ export class LivingWaterfront {
         const perpZ = node.tx;
         const tufts = rng.int(3, 6);
         for (let j = 0; j < tufts && this.kelpRecords.length < maxCount; j += 1) {
-          const side = rng.range(-0.88, 0.88) * node.halfWidth;
-          const along = rng.range(-2.6, 2.6);
+          const side = rng.range(-0.92, 0.92) * node.halfWidth;
+          const along = rng.range(-3.0, 3.0);
           const x = node.x + perpX * side + node.tx * along;
           const z = node.z + perpZ * side + node.tz * along;
           tryAddKelp(x, z);
@@ -1165,9 +1281,9 @@ export class LivingWaterfront {
 
       const s = this.terrain.sampleAt(x, z);
       const depth = waterY - s.height;
-      if (depth < 0.72 || depth > 6.8 || s.slope > 0.52) return false;
+      if (depth < 0.72 || depth > 18.8 || s.slope > 0.56) return false;
 
-      const maxR = Math.min(1.55, Math.max(0.45, (depth - 0.24) * 0.52));
+      const maxR = Math.min(2.15, Math.max(0.45, (depth - 0.24) * 0.44));
       const minR = Math.min(0.42, maxR * 0.72);
       const r = rng.range(minR, maxR);
       const sx = r * rng.range(0.85, 1.45);
@@ -1276,7 +1392,7 @@ export class LivingWaterfront {
 
       const s = this.terrain.sampleAt(x, z);
       const depth = waterY - s.height;
-      if (depth < 0.8 || depth > 6.8 || s.slope > 0.42) return false;
+      if (depth < 0.8 || depth > 18.8 || s.slope > 0.48) return false;
 
       const lengthScale = rng.range(0.78, 1.55);
       const radiusScale = rng.range(0.78, 1.32);
@@ -1417,26 +1533,26 @@ export class LivingWaterfront {
               scaleMax: 0.48,
             };
 
-    // 1. Lake bay & open basin schools
+    // 1. Lagoon & open deep basin schools
     for (let k = 0; k < 56 && this.fishSchools.length < profile.lakeSchools; k += 1) {
       const ang = (k / profile.lakeSchools) * Math.PI * 2 + rng.range(-0.42, 0.42);
-      const rad = lake.radius * rng.range(0.18, 0.72);
+      const rad = lake.radius * rng.range(0.16, 0.74);
       const cx = lake.center.x + Math.cos(ang) * rad;
       const cz = lake.center.y + Math.sin(ang) * rad;
       const depth = waterY - this.terrain.getHeightAt(cx, cz);
-      if (depth < 0.85) continue;
+      if (depth < 1.2) continue;
 
       this.fishSchools.push({
         kind: 'lake',
         centerX: cx,
         centerZ: cz,
-        radiusX: rng.range(3.2, 6.4),
-        radiusZ: rng.range(2.8, 5.6),
+        radiusX: rng.range(5.4, 12.2),
+        radiusZ: rng.range(4.6, 10.4),
         startIdx: 0,
         endIdx: 0,
         reachLength: 0,
         lateralAmp: 0,
-        speed: rng.range(0.22, 0.36) * profile.speedMult,
+        speed: rng.range(0.18, 0.30) * profile.speedMult,
         phase: rng.range(0, Math.PI * 2),
         depthFraction: rng.range(profile.depthMin, profile.depthMax),
         minBedClearance: profile.minBedClearance,
@@ -1444,21 +1560,21 @@ export class LivingWaterfront {
       });
     }
 
-    // 2. Deep river channel patrolling schools (placed across reaches between shallow fords)
+    // 2. Deep river channel patrolling schools (placed across deep reaches between shallow fords at t ≈ 0.45 and t ≈ 0.72)
     if (river.length >= 12) {
       const riverReaches: ReadonlyArray<[number, number]> =
         eraId === 'cretaceous'
           ? [
-              [0.26, 0.43],
-              [0.33, 0.46],
-              [0.53, 0.68],
-              [0.76, 0.90],
-              [0.81, 0.94],
+              [0.24, 0.39],
+              [0.28, 0.41],
+              [0.50, 0.66],
+              [0.77, 0.91],
+              [0.82, 0.95],
             ]
           : [
-              [0.26, 0.43],
-              [0.53, 0.68],
-              [0.76, 0.91],
+              [0.24, 0.39],
+              [0.50, 0.66],
+              [0.77, 0.91],
               [0.82, 0.95],
             ];
 
@@ -1493,9 +1609,9 @@ export class LivingWaterfront {
         const avgDepth = depthSum / sampleCount;
         if (avgDepth < 0.72 || arcLen < 8) continue;
 
-        const targetLinearSpeed = rng.range(1.6, 2.6) * profile.speedMult;
+        const targetLinearSpeed = rng.range(1.8, 2.9) * profile.speedMult;
         const angularSpeed = targetLinearSpeed / Math.max(6, arcLen * 0.5);
-        const lateralAmp = Math.min(avgHalfW * 0.46, 5.4);
+        const lateralAmp = Math.min(avgHalfW * 0.52, 11.5);
 
         this.fishSchools.push({
           kind: 'river',
@@ -1629,6 +1745,73 @@ export class LivingWaterfront {
     if (this.dragonflyMesh.instanceColor) {
       this.dragonflyMesh.instanceColor.needsUpdate = true;
     }
+  }
+
+  private generateGodRays(
+    rng: SeededRandom,
+    lake: { center: THREE.Vector2; radius: number },
+    river: readonly RiverPathNode[],
+  ): void {
+    const maxCount = GODRAY_BUDGET.high;
+    const waterY = this.terrain.waterLevel;
+    const limit = WORLD_HALF_SIZE - 10;
+
+    const tryAddRay = (x: number, z: number): boolean => {
+      if (this.godRayRecords.length >= maxCount) return false;
+      if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
+
+      const depth = waterY - this.terrain.getHeightAt(x, z);
+      if (depth < 2.2) return false;
+
+      const depthLen = Math.min(Math.max(2.0, depth - 0.15), 15.5);
+      this.godRayRecords.push({
+        x,
+        z,
+        width: rng.range(2.2, 4.6),
+        depthLen,
+        rotY: rng.range(0, Math.PI * 2),
+        phase: rng.range(0, Math.PI * 2),
+        intensity: rng.range(0.68, 1.05),
+      });
+      return true;
+    };
+
+    // 1. Sunlit rays piercing the deep central lagoon
+    const lakeTarget = Math.floor(maxCount * 0.58);
+    for (let attempt = 0; attempt < 120 && this.godRayRecords.length < lakeTarget; attempt += 1) {
+      const ang = rng.range(0, Math.PI * 2);
+      const rad = lake.radius * Math.sqrt(rng.range(0.02, 0.86));
+      tryAddRay(
+        lake.center.x + Math.cos(ang) * rad,
+        lake.center.y + Math.sin(ang) * rad,
+      );
+    }
+
+    // 2. Sunlit shafts descending through the wide deep river channel
+    for (let pass = 0; pass < 3 && this.godRayRecords.length < maxCount; pass += 1) {
+      for (let i = 0; i < river.length && this.godRayRecords.length < maxCount; i += 2) {
+        const node = river[i];
+        if (node.t < 0.24 || node.t > 0.94) continue;
+        if (!rng.chance(0.42)) continue;
+        const perpX = -node.tz;
+        const perpZ = node.tx;
+        const side = rng.range(-0.68, 0.68) * node.halfWidth;
+        tryAddRay(node.x + perpX * side, node.z + perpZ * side);
+      }
+    }
+  }
+
+  private populateGodRays(waterY: number): void {
+    for (let i = 0; i < this.godRayRecords.length; i += 1) {
+      const r = this.godRayRecords[i];
+      this.tempPos.set(r.x, waterY - 0.04, r.z);
+      this.tempEuler.set(0, r.rotY, 0);
+      this.tempQuat.setFromEuler(this.tempEuler);
+      this.tempScale.set(r.width, r.depthLen, r.width);
+      this.tempMat.compose(this.tempPos, this.tempQuat, this.tempScale);
+      this.godRayMesh.setMatrixAt(i, this.tempMat);
+    }
+    this.godRayMesh.instanceMatrix.needsUpdate = true;
   }
 }
 
@@ -2406,6 +2589,138 @@ if (abs(aWingSide) > 0.5) {
       );
   };
   return mat;
+}
+
+function createGodRayShaftGeometry(): THREE.BufferGeometry {
+  // Two crossed vertical quads tapering gently wider as light scatters downward (y: 0 -> -1).
+  // Explicit unit-length normals on every vertex guarantee Bloom/PBR safety.
+  const topW = 0.52;
+  const botW = 1.18;
+  const positions = new Float32Array([
+    // Plane A (facing +Z)
+    -topW, 0.0, 0.0,
+     topW, 0.0, 0.0,
+    -botW, -1.0, 0.0,
+     botW, -1.0, 0.0,
+    // Plane B (facing +X, rotated 90 deg)
+    0.0, 0.0, -topW,
+    0.0, 0.0,  topW,
+    0.0, -1.0, -botW,
+    0.0, -1.0,  botW,
+  ]);
+  const normals = new Float32Array([
+    0, 0, 1,  0, 0, 1,  0, 0, 1,  0, 0, 1,
+    1, 0, 0,  1, 0, 0,  1, 0, 0,  1, 0, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 1,  1, 1,  0, 0,  1, 0,
+    0, 1,  1, 1,  0, 0,  1, 0,
+  ]);
+  const indices = [
+    0, 2, 1,  1, 2, 3,
+    4, 6, 5,  5, 6, 7,
+  ];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createGodRayMaterial(initialWaterLevel: number): {
+  material: THREE.ShaderMaterial;
+  uniforms: {
+    uTime: { value: number };
+    uWaterLevel: { value: number };
+    uSunStrength: { value: number };
+    uSunColor: { value: THREE.Color };
+    uCameraPos: { value: THREE.Vector3 };
+    uRefractTilt: { value: THREE.Vector2 };
+  };
+} {
+  const uniforms = {
+    uTime: { value: 0 },
+    uWaterLevel: { value: initialWaterLevel },
+    uSunStrength: { value: 0.85 },
+    uSunColor: { value: new THREE.Color('#d8f4ea') },
+    uCameraPos: { value: new THREE.Vector3() },
+    uRefractTilt: { value: new THREE.Vector2(0.14, 0.08) },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    fog: false,
+    vertexShader: /* glsl */ `
+      uniform float uWaterLevel;
+      uniform vec2 uRefractTilt;
+      attribute vec2 aRayParams;
+      varying vec2 vUv;
+      varying vec2 vParams;
+      varying vec3 vWorldPos;
+
+      void main() {
+        vUv = uv;
+        vParams = aRayParams;
+        vec4 localPos = vec4(position, 1.0);
+        #ifdef USE_INSTANCING
+          vec4 worldPos = modelMatrix * instanceMatrix * localPos;
+          float surfaceY = instanceMatrix[3].y;
+        #else
+          vec4 worldPos = modelMatrix * localPos;
+          float surfaceY = uWaterLevel;
+        #endif
+        float depthBelowTop = max(0.0, surfaceY - worldPos.y);
+        // Shift shaft top smoothly with seasonal water level offset & lean along refracted sun
+        worldPos.y += (uWaterLevel - 0.04) - surfaceY;
+        worldPos.xz += uRefractTilt * depthBelowTop;
+        vWorldPos = worldPos.xyz;
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uSunStrength;
+      uniform vec3 uSunColor;
+      uniform vec3 uCameraPos;
+      varying vec2 vUv;
+      varying vec2 vParams;
+      varying vec3 vWorldPos;
+
+      void main() {
+        float phase = vParams.x;
+        float instStrength = vParams.y;
+
+        // Soft horizontal beam profile + surface entry taper + deep absorption falloff
+        float horiz = pow(max(0.0, sin(vUv.x * 3.14159265)), 2.3);
+        float topFade = smoothstep(1.0, 0.87, vUv.y);
+        float depthFade = pow(clamp(vUv.y, 0.0, 1.0), 1.45);
+
+        // Animated caustic streaks shimmering down the shaft
+        float streak1 = sin(vUv.x * 13.0 + uTime * 1.1 + phase);
+        float streak2 = sin(vUv.x * 23.0 - uTime * 0.85 + vUv.y * 5.0 + phase * 1.7);
+        float shimmer = 0.68 + 0.32 * (streak1 * 0.6 + streak2 * 0.4);
+
+        // Fade smoothly close to lens and deep into underwater fog
+        float camDist = length(vWorldPos - uCameraPos);
+        float nearFade = smoothstep(2.4, 7.5, camDist);
+        float farFade = 1.0 - smoothstep(24.0, 56.0, camDist);
+
+        float alpha = horiz * topFade * depthFade * shimmer * nearFade * farFade * uSunStrength * instStrength * 0.135;
+        if (alpha < 0.002) discard;
+
+        vec3 rayTint = mix(vec3(0.36, 0.86, 0.82), clamp(uSunColor, vec3(0.0), vec3(1.0)), 0.38);
+        gl_FragColor = vec4(rayTint * alpha, alpha);
+      }
+    `,
+  });
+
+  return { material, uniforms };
 }
 
 function clamp01(value: number): number {

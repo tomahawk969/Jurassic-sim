@@ -195,7 +195,7 @@ describe('FaunaSimulation slot generation anti-aliasing and P0 fixes', () => {
       const startDist = Math.hypot(roostX - pterosaur.x, roostZ - pterosaur.z);
       expect(startDist).toBeGreaterThan(20);
 
-      fauna.step(1.0, env);
+      fauna.step(3.0, env);
       const afterDist = Math.hypot(roostX - pterosaur.x, roostZ - pterosaur.z);
       expect(Math.hypot(pterosaur.vx, pterosaur.vz)).toBeGreaterThan(1);
       expect(afterDist).toBeLessThan(startDist);

@@ -25,6 +25,8 @@ import type {
   FloraEnvironmentState,
   FollowTargetPose,
   InfoCardData,
+  LiveEcosystemEvent,
+  LiveEcosystemEventKind,
   PlantInfoCardData,
   QualityLevel,
   QualityPresetConfig,
@@ -68,8 +70,25 @@ const AUDIBLE_ANIMAL_RANGE_SQ = AUDIBLE_ANIMAL_RANGE_M * AUDIBLE_ANIMAL_RANGE_M;
 const WATER_PROBE_RADII = [6, 14, 24, 38] as const;
 const WATER_PROBE_ANGLES = 8;
 const ECOSYSTEM_SAMPLE_INTERVAL_SECONDS = 5;
-const UNDERWATER_FOG_COLOR = new THREE.Color('#0d3b3e');
-const UNDERWATER_FOG_DENSITY = 0.048;
+const UNDERWATER_FOG_SHALLOW_COLOR = new THREE.Color('#114b4f');
+const UNDERWATER_FOG_DEEP_COLOR = new THREE.Color('#051d24');
+const UNDERWATER_FOG_SHALLOW_DENSITY = 0.032;
+const UNDERWATER_FOG_DEEP_DENSITY = 0.055;
+const LIVE_TICKER_EVENT_KINDS = new Set<LiveEcosystemEventKind>([
+  'packHunt',
+  'hunt',
+  'ambush',
+  'fish',
+  'birth',
+  'migration',
+]);
+const FRESHWATER_EVENT_SPECIES = new Set<string>([
+  'spinosaurus',
+  'deinosuchus',
+  'leptocleidus',
+  'phytosaur',
+  'goniopholis',
+]);
 
 interface WorldLayer {
   readonly object: THREE.Object3D;
@@ -654,6 +673,10 @@ async function bootstrap(): Promise<void> {
   let cachedNearbyAnimalCall: AudibleAnimalCallScratch | null = null;
   let lastEcoSampleSimTime = -Infinity;
   let underwaterFogBlend = 0;
+  let lastUnderwaterDepthFrac = 0;
+  let lastSeenFaunaEventId = 0;
+  const lastEventPushByKind: Record<string, number> = {};
+  const underwaterFogColorScratch = new THREE.Color().copy(UNDERWATER_FOG_SHALLOW_COLOR);
 
   const cameraRightScratch = new THREE.Vector3();
   const cameraEulerScratch = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -783,7 +806,13 @@ async function bootstrap(): Promise<void> {
     sky.sunDirection,
     seasonState.waterLevelOffset,
   );
-  waterfront.update(clock.getSimTime(), weatherState, lastAtmosphere);
+  waterfront.update(
+    clock.getSimTime(),
+    weatherState,
+    lastAtmosphere,
+    cameraManager.camera.position,
+    sky.sunDirection,
+  );
   fogColor.copy(lastAtmosphere.fogColor);
   sceneFog.color.copy(lastAtmosphere.fogColor);
   sceneFog.density = lastAtmosphere.fogDensity;
@@ -1015,6 +1044,12 @@ async function bootstrap(): Promise<void> {
     cachedNearbyAnimalCall = null;
     lastEcoSampleSimTime = -Infinity;
     underwaterFogBlend = 0;
+    lastUnderwaterDepthFrac = 0;
+    lastSeenFaunaEventId = 0;
+    for (const key in lastEventPushByKind) {
+      delete lastEventPushByKind[key];
+    }
+    hud.clearLiveEvents();
     if (cameraManager.getMode() === 'follow') {
       cameraManager.setMode('drone', true);
     }
@@ -1153,7 +1188,13 @@ async function bootstrap(): Promise<void> {
       sky.sunDirection,
       seasonState.waterLevelOffset,
     );
-    waterfront.update(simTime, weatherState, lastAtmosphere);
+    waterfront.update(
+      simTime,
+      weatherState,
+      lastAtmosphere,
+      cameraManager.camera.position,
+      sky.sunDirection,
+    );
     floraAtmosphereScratch.sunDirection = sky.sunDirection;
     floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
     floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;
@@ -1507,6 +1548,41 @@ async function bootstrap(): Promise<void> {
         hud.setFlashIntensity(0);
         pushHudTelemetry();
       },
+      onSelectLiveEvent: (event: LiveEcosystemEvent) => {
+        soundscape.unlock();
+        cameraManager.stopAutoOrbit();
+        const pose = faunaSimulation.getFollowTargetPose(
+          event.animalId,
+          event.generation,
+        );
+        if (pose) {
+          selectedPlantId = null;
+          selectAnimal(event.animalId);
+          infoCardAnimalGen = selectedAnimalGen;
+          cameraManager.setMode('follow');
+          infoCard?.setData(
+            buildAnimalInfoCardData(
+              faunaSimulation,
+              event.animalId,
+              selectedAnimalGen ?? undefined,
+            ),
+          );
+        } else {
+          const wl = terrain.getEffectiveWaterLevel();
+          const bedY = terrain.getHeightAt(event.x, event.z);
+          const isSubmerged = event.y < wl - 0.15 && bedY < wl;
+          const camX = event.x + 11;
+          const camZ = event.z + 11;
+          const camBedY = terrain.getHeightAt(camX, camZ);
+          const camY = isSubmerged
+            ? Math.max(camBedY + 1.4, Math.min(wl - 0.6, event.y + 1.5))
+            : Math.max(camBedY + 4.5, wl + 2.5, event.y + 6.0);
+          presetPosScratch.set(camX, camY, camZ);
+          presetLookScratch.set(event.x, event.y + (isSubmerged ? 0.4 : 1.4), event.z);
+          cameraManager.flyToPose(presetPosScratch, presetLookScratch);
+        }
+        pushHudTelemetry();
+      },
       onUiHiddenChange: (hidden) => {
         touchControls.setUiHidden(hidden);
         infoCard?.setUiHidden(hidden);
@@ -1572,9 +1648,54 @@ async function bootstrap(): Promise<void> {
     });
   };
 
+  const syncLiveEvents = (nowMs: number): void => {
+    const rawEvents = faunaSimulation.events;
+    let maxId = lastSeenFaunaEventId;
+    for (let i = rawEvents.length - 1; i >= 0; i -= 1) {
+      const ev = rawEvents[i];
+      if (ev.id <= lastSeenFaunaEventId) {
+        continue;
+      }
+      if (ev.id > maxId) {
+        maxId = ev.id;
+      }
+      if (!LIVE_TICKER_EVENT_KINDS.has(ev.kind as LiveEcosystemEventKind)) {
+        continue;
+      }
+      const kind = ev.kind as LiveEcosystemEventKind;
+      if (kind === 'fish' && !FRESHWATER_EVENT_SPECIES.has(ev.species)) {
+        continue;
+      }
+      const minCooldownMs = kind === 'fish' ? 6000 : 2800;
+      const lastPush = lastEventPushByKind[kind] ?? -Infinity;
+      if (nowMs - lastPush < minCooldownMs) {
+        continue;
+      }
+      lastEventPushByKind[kind] = nowMs;
+      hud.pushLiveEvent(
+        {
+          id: ev.id,
+          time: ev.time,
+          kind,
+          speciesId: ev.species,
+          targetSpeciesId: ev.targetSpecies,
+          animalId: ev.animalId,
+          generation: ev.generation,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        },
+        nowMs,
+      );
+    }
+    lastSeenFaunaEventId = maxId;
+    hud.pruneLiveEvents(nowMs);
+  };
+
   const pushHudTelemetry = (nowMs = performance.now()): void => {
     const telemetry = buildTelemetry();
     hud.update(telemetry);
+    syncLiveEvents(nowMs);
     if (!hud.isUiHidden()) {
       const cam = cameraManager.camera;
       cameraEulerScratch.setFromQuaternion(cam.quaternion, 'YXZ');
@@ -1669,15 +1790,30 @@ async function bootstrap(): Promise<void> {
       if (Math.abs(underwaterFogBlend - targetUnderwater) < 1e-4) {
         underwaterFogBlend = targetUnderwater;
       }
+      if (isUnderwater) {
+        const submergeDepth = Math.max(0, effectiveWaterLevel - camPos.y);
+        const targetDepthFrac = Math.min(1, submergeDepth / 12.0);
+        lastUnderwaterDepthFrac +=
+          (targetDepthFrac - lastUnderwaterDepthFrac) *
+          (1 - Math.exp(-Math.max(0, realDeltaSeconds) * 7));
+      }
+      underwaterFogColorScratch
+        .copy(UNDERWATER_FOG_SHALLOW_COLOR)
+        .lerp(UNDERWATER_FOG_DEEP_COLOR, lastUnderwaterDepthFrac);
+      const underwaterFogDensity =
+        UNDERWATER_FOG_SHALLOW_DENSITY +
+        (UNDERWATER_FOG_DEEP_DENSITY - UNDERWATER_FOG_SHALLOW_DENSITY) *
+          lastUnderwaterDepthFrac;
+
       fogColor.copy(lastAtmosphere.fogColor);
       if (underwaterFogBlend > 0) {
-        fogColor.lerp(UNDERWATER_FOG_COLOR, underwaterFogBlend);
+        fogColor.lerp(underwaterFogColorScratch, underwaterFogBlend);
       }
       sceneFog.color.copy(fogColor);
       sceneFog.density =
         lastAtmosphere.fogDensity +
-        (UNDERWATER_FOG_DENSITY - lastAtmosphere.fogDensity) * underwaterFogBlend;
-      sky.setUnderwaterBlend(underwaterFogBlend, UNDERWATER_FOG_COLOR);
+        (underwaterFogDensity - lastAtmosphere.fogDensity) * underwaterFogBlend;
+      sky.setUnderwaterBlend(underwaterFogBlend, underwaterFogColorScratch);
 
       syncFloraEnvironment(
         floraEnv,
@@ -1706,8 +1842,8 @@ async function bootstrap(): Promise<void> {
         weatherState,
         seasonState.waterLevelOffset,
         underwaterFogBlend,
-        UNDERWATER_FOG_COLOR,
-        UNDERWATER_FOG_DENSITY,
+        underwaterFogColorScratch,
+        underwaterFogDensity,
       );
       skyEnvironment.update(
         lastAtmosphere,
@@ -1732,7 +1868,13 @@ async function bootstrap(): Promise<void> {
         fogColor,
         sceneFog.density,
       );
-      waterfront.update(simTime, weatherState, lastAtmosphere);
+      waterfront.update(
+        simTime,
+        weatherState,
+        lastAtmosphere,
+        camPos,
+        sky.sunDirection,
+      );
       floraAtmosphereScratch.sunDirection = sky.sunDirection;
       floraAtmosphereScratch.sunColor.copy(lastAtmosphere.sunColor);
       floraAtmosphereScratch.sunIntensity = lastAtmosphere.sunIntensity;

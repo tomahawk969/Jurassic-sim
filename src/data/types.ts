@@ -553,6 +553,33 @@ export interface FollowTargetPose {
 }
 
 /**
+ * Ecological event categories surfaced in the clickable HUD Live Event Ticker.
+ */
+export type LiveEcosystemEventKind =
+  | 'packHunt'
+  | 'hunt'
+  | 'ambush'
+  | 'fish'
+  | 'birth'
+  | 'migration';
+
+/**
+ * Clickable ecological event surfaced by the HUD Live Event Ticker for camera warping.
+ */
+export interface LiveEcosystemEvent {
+  id: number;
+  time: number;
+  kind: LiveEcosystemEventKind;
+  speciesId: string;
+  targetSpeciesId?: string;
+  animalId: number;
+  generation: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
  * Supported natural disaster identifiers.
  */
 export type DisasterType = 'volcano' | 'wildfire' | 'meteor';

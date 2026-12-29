@@ -370,5 +370,13 @@
   "faunaIntent.evacuateHazard": "ອົບພະຍົບໜີໄພພິບັດທັງຝູງ",
   "faunaIntent.bedDown": "ກັບດົງໄມ້ເພື່ອນອນພັກ",
   "faunaIntent.roost": "ເກາະພັກເທິງສັນຜາ",
-  "faunaIntent.soar": "ລ່ອນລົມຮ້ອນເໜືອຮ່ອມພູ"
+  "faunaIntent.soar": "ລ່ອນລົມຮ້ອນເໜືອຮ່ອມພູ",
+  "ticker.label": "ເຫດການສົດໃນລະບົບນິເວດ",
+  "ticker.warpHint": "ຄລິກເພື່ອຍ້າຍກ້ອງໄປຍັງເຫດການນີ້",
+  "ticker.event.packHunt": "ຝູງ {species} ເລີ່ມອອກລ່າແບບຮ່ວມມື",
+  "ticker.event.hunt": "{species} ລ່າເຫຍື່ອສຳເລັດ",
+  "ticker.event.ambush": "{species} ຊຸ່ມໂຈມຕີແຄມຝັ່ງນ້ຳ",
+  "ticker.event.fish": "{species} ກຳລັງລ່າປາໃນຮ່ອງນ້ຳເລິກ",
+  "ticker.event.birth": "ລູກ {species} ເກີດໃໝ່",
+  "ticker.event.migration": "ຝູງ {species} ກຳລັງອົບພະຍົບເຄື່ອນຍ້າຍ"
 }

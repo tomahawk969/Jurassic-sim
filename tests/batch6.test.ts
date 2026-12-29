@@ -14,11 +14,13 @@ import type {
   FaunaArchetype,
   FaunaEnvironmentInput,
   FollowTargetPose,
+  LiveEcosystemEvent,
   WeatherState,
 } from '../src/data/types';
 import { FaunaRenderer } from '../src/fauna/faunaRenderer';
 import { createEmptyRecord, FaunaSimulation } from '../src/fauna/faunaSimulation';
 import { FloraSimulation } from '../src/flora/floraSimulation';
+import { HudController } from '../src/ui/hud';
 import { I18n } from '../src/ui/i18n';
 import { MinimapController, type MinimapFrame } from '../src/ui/minimap';
 import { AnimalTraces } from '../src/world/animalTraces';
@@ -116,18 +118,18 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           const riverPath = terrain.getRiverPath();
           expect(riverPath.length).toBeGreaterThan(40);
 
-          // Verify widened river channel (halfWidth 11.5..16.5m in main valley reach) and deep thalweg (4.2..5.8m).
+          // Verify widened river channel (halfWidth 22..32m, total width 45..65m) and deep thalweg (8.0..12.0m).
           let maxHalfWidth = 0;
           let maxRiverThalweg = 0;
-          const perpOffsets = [-0.35, -0.18, 0, 0.18, 0.35];
+          const perpOffsets = [-0.45, -0.22, 0, 0.22, 0.45];
 
           for (const node of riverPath) {
-            if (node.t >= 0.42 && node.t <= 0.88) {
+            if (node.t >= 0.38 && node.t <= 0.88) {
               if (node.halfWidth > maxHalfWidth) maxHalfWidth = node.halfWidth;
             }
             const nearFord =
-              Math.abs(node.t - 0.48) < 0.08 || Math.abs(node.t - 0.72) < 0.08;
-            if (!nearFord && node.t >= 0.28 && node.t <= 0.86) {
+              Math.abs(node.t - 0.45) < 0.08 || Math.abs(node.t - 0.72) < 0.08;
+            if (!nearFord && node.t >= 0.26 && node.t <= 0.86) {
               const px = -node.tz;
               const pz = node.tx;
               for (const off of perpOffsets) {
@@ -141,29 +143,31 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
               }
             }
           }
-          expect(maxHalfWidth).toBeGreaterThanOrEqual(11.5);
-          expect(maxHalfWidth).toBeLessThanOrEqual(17.5);
-          expect(maxRiverThalweg).toBeGreaterThanOrEqual(4.2);
-          expect(maxRiverThalweg).toBeLessThanOrEqual(6.1);
+          expect(maxHalfWidth).toBeGreaterThanOrEqual(21.5);
+          expect(maxHalfWidth).toBeLessThanOrEqual(34.0);
+          expect(maxRiverThalweg).toBeGreaterThanOrEqual(8.0);
+          expect(maxRiverThalweg).toBeLessThanOrEqual(12.6);
 
-          // Verify central lake deep swimming bowl (5.2..6.8m).
+          // Verify central lagoon expanded radius (55..72m) & abyssal swimming bowl (14.0..18.0m).
           const lake = terrain.getLakeInfo();
+          expect(lake.radius).toBeGreaterThanOrEqual(55);
+          expect(lake.radius).toBeLessThanOrEqual(72);
           let lakeMaxDepth = wl - terrain.getHeightAt(lake.center.x, lake.center.y);
           for (let a = 0; a < 12; a += 1) {
             const ang = (a / 12) * Math.PI * 2;
             const d =
               wl -
               terrain.getHeightAt(
-                lake.center.x + Math.cos(ang) * lake.radius * 0.2,
-                lake.center.y + Math.sin(ang) * lake.radius * 0.2,
+                lake.center.x + Math.cos(ang) * lake.radius * 0.18,
+                lake.center.y + Math.sin(ang) * lake.radius * 0.18,
               );
             if (d > lakeMaxDepth) lakeMaxDepth = d;
           }
-          expect(lakeMaxDepth).toBeGreaterThanOrEqual(5.2);
-          expect(lakeMaxDepth).toBeLessThanOrEqual(6.9);
+          expect(lakeMaxDepth).toBeGreaterThanOrEqual(14.0);
+          expect(lakeMaxDepth).toBeLessThanOrEqual(18.5);
 
-          // Verify two crossable shallow gravel fords around t ≈ 0.48 and t ≈ 0.72 (~0.28m deep).
-          for (const fordT of [0.48, 0.72]) {
+          // Verify two crossable shallow gravel fords around t ≈ 0.45 and t ≈ 0.72 (~0.30m deep).
+          for (const fordT of [0.45, 0.72]) {
             let closest = riverPath[0];
             let bestDiff = Infinity;
             for (const node of riverPath) {
@@ -175,7 +179,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
             }
             const fordDepth = wl - terrain.getHeightAt(closest.x, closest.z);
             expect(fordDepth).toBeGreaterThan(0.14);
-            expect(fordDepth).toBeLessThan(0.45);
+            expect(fordDepth).toBeLessThan(0.48);
           }
         } finally {
           water.dispose();
@@ -204,12 +208,15 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
         expect(waterfront.group.getObjectByName('SubmergedBoulders')).toBeDefined();
         expect(waterfront.group.getObjectByName('SunkenDriftwood')).toBeDefined();
         expect(waterfront.group.getObjectByName('SchoolingFish')).toBeDefined();
+        const godRaysObj = waterfront.group.getObjectByName('UnderwaterGodRays');
+        expect(godRaysObj).toBeDefined();
 
         const lowCounts = waterfront.getCounts();
         expect(lowCounts.kelp).toBeGreaterThan(0);
         expect(lowCounts.boulders).toBeGreaterThan(0);
         expect(lowCounts.driftwood).toBeGreaterThan(0);
         expect(lowCounts.fish).toBeGreaterThan(0);
+        expect(lowCounts.godRays).toBeGreaterThan(0);
 
         waterfront.applyQuality(QUALITY_PRESETS.high);
         const highCounts = waterfront.getCounts();
@@ -217,9 +224,21 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
         expect(highCounts.boulders).toBeGreaterThan(lowCounts.boulders);
         expect(highCounts.driftwood).toBeGreaterThan(lowCounts.driftwood);
         expect(highCounts.fish).toBeGreaterThan(lowCounts.fish);
+        expect(highCounts.godRays).toBeGreaterThan(lowCounts.godRays);
 
-        waterfront.update(2.5, weather, atmosphere);
-        waterfront.update(5.0, weather, atmosphere);
+        // Above water -> god-rays stay hidden; submerged in daytime -> visible; underwater at night -> hidden.
+        const lakeInfo = terrain.getLakeInfo();
+        const wlHere = terrain.getEffectiveWaterLevel();
+        const sunDayDir = new THREE.Vector3(0.3, 0.85, 0.2).normalize();
+        waterfront.update(2.5, weather, atmosphere, new THREE.Vector3(lakeInfo.center.x, wlHere + 4, lakeInfo.center.y), sunDayDir);
+        expect(godRaysObj!.visible).toBe(false);
+
+        waterfront.update(5.0, weather, atmosphere, new THREE.Vector3(lakeInfo.center.x, wlHere - 4, lakeInfo.center.y), sunDayDir);
+        expect(godRaysObj!.visible).toBe(true);
+
+        const nightAtmo = { ...atmosphere, dayPhase: 'night' as const, sunlightLevel: 0.04, sunElevation: -0.35 };
+        waterfront.update(7.5, weather, nightAtmo, new THREE.Vector3(lakeInfo.center.x, wlHere - 4, lakeInfo.center.y), new THREE.Vector3(0, -0.5, 0.8));
+        expect(godRaysObj!.visible).toBe(false);
 
         // Every waterfront geometry vertex must carry a finite unit normal (cancelled zero
         // normals generate NaN in PBR shaders and poison HalfFloat UnrealBloomPass on High).
@@ -337,7 +356,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
     }
   });
 
-  it('simulates all 6 freshwater species across all 3 eras with POOL_CAPACITY=112, deep-water aquatic safety, basking, and ambush hunting', () => {
+  it('simulates all 6 freshwater species across all 3 eras with POOL_CAPACITY=116, deep-water aquatic safety, basking, and ambush hunting', () => {
     const eraExpectations: Array<{
       eraId: EraId;
       freshwater: string[];
@@ -373,7 +392,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
       );
 
       try {
-        expect(fauna.getPoolCapacity()).toBe(112);
+        expect(fauna.getPoolCapacity()).toBe(116);
 
         const initialStats = fauna.getStats();
         for (const id of freshwater) {
@@ -386,7 +405,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
         const wl = terrain.getEffectiveWaterLevel();
         const env = createFaunaEnv(wl);
 
-        // Verify Leptocleidus spawns strictly in deep water (>= 1.8m).
+        // Verify Leptocleidus spawns strictly in deep water (>= 2.5m) between groundY+0.8m and waterLevel-0.8m.
         if (eraId === 'cretaceous') {
           const plesiosaurs = fauna
             .getPool()
@@ -394,9 +413,9 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           expect(plesiosaurs.length).toBeGreaterThanOrEqual(2);
           for (const p of plesiosaurs) {
             const groundY = terrain.getHeightAt(p.x, p.z);
-            expect(wl - groundY).toBeGreaterThanOrEqual(1.8 - 1e-4);
-            expect(p.y).toBeGreaterThanOrEqual(groundY + 0.59);
-            expect(p.y).toBeLessThanOrEqual(wl - 0.34);
+            expect(wl - groundY).toBeGreaterThanOrEqual(2.5 - 1e-4);
+            expect(p.y).toBeGreaterThanOrEqual(groundY + 0.79);
+            expect(p.y).toBeLessThanOrEqual(wl - 0.79);
           }
         }
 
@@ -420,8 +439,8 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
 
             const groundY = terrain.getHeightAt(rec.x, rec.z);
             if (rec.speciesId === 'leptocleidus' && rec.state !== 'die') {
-              expect(wl - groundY).toBeGreaterThanOrEqual(1.6 - 1e-4);
-              expect(rec.y).toBeGreaterThanOrEqual(groundY + 0.55);
+              expect(wl - groundY).toBeGreaterThanOrEqual(2.0 - 1e-4);
+              expect(rec.y).toBeGreaterThanOrEqual(groundY + 0.75);
               expect(rec.y).toBeLessThanOrEqual(wl - 0.30);
             } else if (freshwater.includes(rec.speciesId)) {
               // Semiaquatic species never clip below terrain/riverbed.
@@ -448,7 +467,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           expect(swimSpots.length).toBeGreaterThan(10);
           expect(baskSpots.length).toBeGreaterThan(6);
           for (const s of swimSpots) {
-            expect(s.depth).toBeGreaterThanOrEqual(1.8 - 1e-4);
+            expect(s.depth).toBeGreaterThanOrEqual(2.5 - 1e-4);
           }
           for (const b of baskSpots) {
             expect(terrain.sampleAt(b.x, b.z).waterDepth).toBe(0);
@@ -476,6 +495,12 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           fauna.step(0.5, env);
           expect(deino.state).toBe('hunt');
           expect(deino.targetAnimalId).toBe(edmonto.id);
+          const ambushEvent = fauna.events.find(
+            (ev) => ev.kind === 'ambush' && ev.animalId === deino.id,
+          );
+          expect(ambushEvent).toBeDefined();
+          expect(ambushEvent!.id).toBeGreaterThan(0);
+          expect(Number.isFinite(ambushEvent!.x) && Number.isFinite(ambushEvent!.z)).toBe(true);
 
           // Verify Leptocleidus periodic surfacing to breathe (~waterLevel - 0.35) while staying in deep water.
           const lepto = fauna
@@ -855,7 +880,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
 
       freqTargets.length = 0;
       soundscape.update({ ...baseAudioInput, cameraUnderwater: true });
-      expect(freqTargets).toContain(360);
+      expect(freqTargets).toContain(350);
 
       freqTargets.length = 0;
       soundscape.update({ ...baseAudioInput, cameraUnderwater: false });
@@ -952,6 +977,133 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
       fauna.dispose();
       flora.dispose();
       terrain.dispose();
+    }
+  });
+
+  it('renders clickable localized Live Event Ticker pills in HudController with deduplication, TTL pruning, and warp callback', () => {
+    const origDocument = globalThis.document;
+    const makeNode = (tag: string) => {
+      const listeners: Record<string, Array<() => void>> = {};
+      const node: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        dataset: {} as Record<string, string>,
+        textContent: '',
+        title: '',
+        type: '',
+        hidden: false,
+        children: [] as unknown[],
+        setAttribute: vi.fn(),
+        append(...items: unknown[]) {
+          (node.children as unknown[]).push(...items);
+        },
+        appendChild(item: unknown) {
+          (node.children as unknown[]).push(item);
+        },
+        replaceChildren() {
+          (node.children as unknown[]).length = 0;
+        },
+        addEventListener(type: string, cb: () => void) {
+          (listeners[type] ??= []).push(cb);
+        },
+        click() {
+          for (const cb of listeners.click ?? []) cb();
+        },
+      };
+      return node;
+    };
+
+    try {
+      (globalThis as unknown as { document: unknown }).document = {
+        documentElement: { lang: '' },
+        title: '',
+        createElement: (tag: string) => makeNode(tag),
+      };
+
+      const i18n = new I18n('en');
+      const warped: LiveEcosystemEvent[] = [];
+      const tickerEl = makeNode('div');
+      const fakeHud = {
+        i18n,
+        eventTickerEl: tickerEl,
+        liveEvents: [] as Array<{ event: LiveEcosystemEvent; addedMs: number }>,
+        callbacks: {
+          onSelectLiveEvent: (ev: LiveEcosystemEvent) => warped.push(ev),
+        },
+        renderLiveEvents: (
+          HudController.prototype as unknown as { renderLiveEvents: () => void }
+        ).renderLiveEvents,
+      };
+
+      const makeEvent = (
+        id: number,
+        kind: LiveEcosystemEvent['kind'],
+        speciesId: string,
+      ): LiveEcosystemEvent => ({
+        id,
+        time: id * 10,
+        kind,
+        speciesId,
+        animalId: id,
+        generation: 1,
+        x: 12,
+        y: 2,
+        z: -8,
+      });
+
+      const ev1 = makeEvent(1, 'ambush', 'deinosuchus');
+      const ev2 = makeEvent(2, 'fish', 'spinosaurus');
+      const ev3 = makeEvent(3, 'packHunt', 'allosaurus');
+      const ev4 = makeEvent(4, 'birth', 'triceratops');
+
+      HudController.prototype.pushLiveEvent.call(fakeHud as unknown as HudController, ev1, 1000);
+      // Duplicate id must be ignored
+      HudController.prototype.pushLiveEvent.call(fakeHud as unknown as HudController, ev1, 1100);
+      expect(HudController.prototype.getLiveEvents.call(fakeHud as unknown as HudController)).toHaveLength(1);
+      expect(tickerEl.hidden).toBe(false);
+
+      // Push up to 4 events -> capped at 3 visible pills, newest first
+      HudController.prototype.pushLiveEvent.call(fakeHud as unknown as HudController, ev2, 2000);
+      HudController.prototype.pushLiveEvent.call(fakeHud as unknown as HudController, ev3, 3000);
+      HudController.prototype.pushLiveEvent.call(fakeHud as unknown as HudController, ev4, 4000);
+
+      const list = HudController.prototype.getLiveEvents.call(fakeHud as unknown as HudController);
+      expect(list.map((e) => e.id)).toEqual([4, 3, 2]);
+      const pills = tickerEl.children as Array<{
+        dataset: Record<string, string>;
+        children: Array<{ textContent: string }>;
+        click: () => void;
+      }>;
+      expect(pills).toHaveLength(3);
+      expect(pills[0].dataset.eventKind).toBe('birth');
+      expect(pills[0].children[1].textContent).toContain('Triceratops');
+
+      // Clicking a pill triggers onSelectLiveEvent with the exact event payload
+      pills[2].click();
+      expect(warped).toHaveLength(1);
+      expect(warped[0].id).toBe(2);
+      expect(warped[0].speciesId).toBe('spinosaurus');
+
+      // Switching locale to Thai & Lao updates rendered pill text cleanly
+      i18n.setLocale('th');
+      fakeHud.renderLiveEvents();
+      expect((tickerEl.children as Array<{ children: Array<{ textContent: string }> }>)[0].children[1].textContent).toContain('เกิดใหม่');
+      i18n.setLocale('lo');
+      fakeHud.renderLiveEvents();
+      expect((tickerEl.children as Array<{ children: Array<{ textContent: string }> }>)[0].children[1].textContent).toContain('ເກີດໃໝ່');
+
+      // Pruning after 16s drops ev2 (added at 2000ms) while keeping ev3 & ev4
+      HudController.prototype.pruneLiveEvents.call(fakeHud as unknown as HudController, 16500);
+      expect(
+        HudController.prototype.getLiveEvents.call(fakeHud as unknown as HudController).map((e) => e.id),
+      ).toEqual([4, 3]);
+
+      // Clearing hides the ticker completely
+      HudController.prototype.clearLiveEvents.call(fakeHud as unknown as HudController);
+      expect(HudController.prototype.getLiveEvents.call(fakeHud as unknown as HudController)).toHaveLength(0);
+      expect(tickerEl.hidden).toBe(true);
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDocument;
     }
   });
 });

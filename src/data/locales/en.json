@@ -370,5 +370,13 @@
   "faunaIntent.evacuateHazard": "Evacuating disaster zone",
   "faunaIntent.bedDown": "Returning to bedding grove",
   "faunaIntent.roost": "Roosting on ridge",
-  "faunaIntent.soar": "Soaring on thermals"
+  "faunaIntent.soar": "Soaring on thermals",
+  "ticker.label": "Live Ecosystem Events",
+  "ticker.warpHint": "Click to jump camera to this event",
+  "ticker.event.packHunt": "{species} pack started a hunt",
+  "ticker.event.hunt": "{species} took down prey",
+  "ticker.event.ambush": "{species} ambushing along the bank",
+  "ticker.event.fish": "{species} hunting fish in deep water",
+  "ticker.event.birth": "New {species} hatchling born",
+  "ticker.event.migration": "{species} herd migrating"
 }

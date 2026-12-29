@@ -10,6 +10,7 @@ import type {
   FaunaStats,
   FloraStats,
   FollowTargetPose,
+  LiveEcosystemEvent,
   LocaleCode,
   QualityLevel,
   RenderStats,
@@ -78,8 +79,12 @@ export interface HudCallbacks {
   onToggleRandomDisasters: () => void;
   onToggleCameraShake: () => void;
   onResetWorld: () => void;
+  onSelectLiveEvent?: (event: LiveEcosystemEvent) => void;
   onUiHiddenChange?: (hidden: boolean) => void;
 }
+
+const LIVE_EVENT_MAX_VISIBLE = 3;
+const LIVE_EVENT_TTL_MS = 14000;
 
 const QUALITY_LEVELS: readonly QualityLevel[] = ['low', 'medium', 'high'];
 const TIME_SCALES: readonly TimeScale[] = [1, 10, 100];
@@ -347,6 +352,9 @@ export class HudController {
   private simTimeValueEl!: HTMLSpanElement;
   private controlHintEl!: HTMLDivElement;
 
+  private eventTickerEl!: HTMLDivElement;
+  private liveEvents: Array<{ event: LiveEcosystemEvent; addedMs: number }> = [];
+
   constructor(
     container: HTMLElement,
     options: {
@@ -592,6 +600,44 @@ export class HudController {
       this.toastEl.hidden = true;
       this.toastTimerId = null;
     }, 2600);
+  }
+
+  pushLiveEvent(event: LiveEcosystemEvent, nowMs = performance.now()): void {
+    for (let i = 0; i < this.liveEvents.length; i += 1) {
+      if (this.liveEvents[i].event.id === event.id) {
+        return;
+      }
+    }
+    this.liveEvents.unshift({ event, addedMs: nowMs });
+    if (this.liveEvents.length > LIVE_EVENT_MAX_VISIBLE) {
+      this.liveEvents.length = LIVE_EVENT_MAX_VISIBLE;
+    }
+    this.renderLiveEvents();
+  }
+
+  pruneLiveEvents(nowMs = performance.now()): void {
+    if (this.liveEvents.length === 0) {
+      return;
+    }
+    const prevLen = this.liveEvents.length;
+    this.liveEvents = this.liveEvents.filter(
+      (entry) => nowMs - entry.addedMs < LIVE_EVENT_TTL_MS,
+    );
+    if (this.liveEvents.length !== prevLen) {
+      this.renderLiveEvents();
+    }
+  }
+
+  clearLiveEvents(): void {
+    if (this.liveEvents.length === 0) {
+      return;
+    }
+    this.liveEvents = [];
+    this.renderLiveEvents();
+  }
+
+  getLiveEvents(): readonly LiveEcosystemEvent[] {
+    return this.liveEvents.map((entry) => entry.event);
   }
 
   dispose(): void {
@@ -1659,8 +1705,20 @@ export class HudController {
     this.resetBannerEl.append(resetCopy, this.resetWorldBtn);
     this.bannerStackEl.append(this.activeDisasterBannerEl, this.resetBannerEl);
 
+    this.eventTickerEl = document.createElement('div');
+    this.eventTickerEl.className = 'hud-event-ticker';
+    this.eventTickerEl.setAttribute('role', 'region');
+    this.eventTickerEl.setAttribute('aria-live', 'polite');
+    this.eventTickerEl.hidden = true;
+
     footer.append(footerTopRow, this.controlHintEl);
-    this.chromeEl.append(header, this.bannerStackEl, middle, footer);
+    this.chromeEl.append(
+      header,
+      this.bannerStackEl,
+      middle,
+      this.eventTickerEl,
+      footer,
+    );
 
     // Floating Show UI restore button (visible only when UI is hidden)
     this.showUiBtn = document.createElement('button');
@@ -1905,6 +1963,51 @@ export class HudController {
     this.timeOfDaySliderEl.setAttribute('aria-label', t('timeOfDay.sliderTooltip'));
 
     this.simTimeLabelEl.textContent = t('time.simTime');
+    this.eventTickerEl.setAttribute('aria-label', t('ticker.label'));
+    this.renderLiveEvents();
+  }
+
+  private renderLiveEvents(): void {
+    this.eventTickerEl.replaceChildren();
+    if (this.liveEvents.length === 0) {
+      this.eventTickerEl.hidden = true;
+      return;
+    }
+
+    this.eventTickerEl.hidden = false;
+    const warpHint = this.i18n.t('ticker.warpHint');
+
+    for (let i = 0; i < this.liveEvents.length; i += 1) {
+      const { event } = this.liveEvents[i];
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'hud-event-pill glass-panel';
+      pill.dataset.eventKind = event.kind;
+      pill.dataset.eventId = String(event.id);
+      pill.title = warpHint;
+
+      const dot = document.createElement('span');
+      dot.className = 'event-pill-dot';
+      dot.setAttribute('aria-hidden', 'true');
+
+      const speciesName = this.i18n.t(`species.fauna.${event.speciesId}.name`);
+      const text = document.createElement('span');
+      text.className = 'event-pill-text';
+      text.textContent = this.i18n.t(`ticker.event.${event.kind}`, {
+        species: speciesName,
+      });
+
+      const warpIcon = document.createElement('span');
+      warpIcon.className = 'event-pill-warp';
+      warpIcon.setAttribute('aria-hidden', 'true');
+      warpIcon.textContent = '↗';
+
+      pill.append(dot, text, warpIcon);
+      pill.addEventListener('click', () => {
+        this.callbacks.onSelectLiveEvent?.(event);
+      });
+      this.eventTickerEl.appendChild(pill);
+    }
   }
 
   private updateMuteButton(): void {

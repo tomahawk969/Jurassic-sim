@@ -6,6 +6,8 @@ import type { ExplorationInput } from './inputState';
 const MIN_PITCH_RAD = THREE.MathUtils.degToRad(-12);
 const MAX_PITCH_RAD = THREE.MathUtils.degToRad(70);
 const DEFAULT_PITCH_RAD = THREE.MathUtils.degToRad(18);
+const UNDERWATER_FOLLOW_MAX_PITCH_RAD = THREE.MathUtils.degToRad(14);
+const UNDERWATER_FOLLOW_DEFAULT_PITCH_RAD = THREE.MathUtils.degToRad(8);
 const DEFAULT_ZOOM_RATIO = 0.16;
 const ZOOM_STEP_SENSITIVITY = 0.08;
 const SURFACE_CLEARANCE_M = 0.85;
@@ -90,9 +92,16 @@ export class FollowCameraController {
       const { minDist, maxDist } = getZoomBounds(pose.bodyLengthM);
       this.smoothedPivot.copy(this.desiredPivot);
       this.currentDistance = minDist + (maxDist - minDist) * this.zoomRatio;
+      if (pose.y < this.terrain.getEffectiveWaterLevel() - 0.25) {
+        this.pitch = clamp(this.pitch, MIN_PITCH_RAD, UNDERWATER_FOLLOW_MAX_PITCH_RAD);
+      }
     } else if (switchedAnimal) {
       // Gently reset distance target proportionally to the newly selected species size.
       this.zoomRatio = DEFAULT_ZOOM_RATIO;
+      if (pose.y < this.terrain.getEffectiveWaterLevel() - 0.25) {
+        // Level pitch when switching to a submerged creature so the camera dives underwater with it.
+        this.pitch = UNDERWATER_FOLLOW_DEFAULT_PITCH_RAD;
+      }
     }
   }
 
@@ -122,13 +131,20 @@ export class FollowCameraController {
     const horizDist = Math.hypot(dx, dz);
     const totalDist = Math.hypot(horizDist, dy);
 
+    const waterLevel = this.terrain.getEffectiveWaterLevel();
+    const targetSubmerged = pose.y < waterLevel - 0.25;
     if (totalDist > 0.5) {
       this.yaw = Math.atan2(dx, dz);
-      this.pitch = clamp(Math.atan2(dy, horizDist), MIN_PITCH_RAD, MAX_PITCH_RAD);
+      const maxSyncPitch = targetSubmerged
+        ? UNDERWATER_FOLLOW_MAX_PITCH_RAD
+        : MAX_PITCH_RAD;
+      this.pitch = clamp(Math.atan2(dy, horizDist), MIN_PITCH_RAD, maxSyncPitch);
     } else {
       // Fallback to a flattering three-quarter rear angle based on animal heading.
       this.yaw = pose.heading + Math.PI * 0.8;
-      this.pitch = DEFAULT_PITCH_RAD;
+      this.pitch = targetSubmerged
+        ? UNDERWATER_FOLLOW_DEFAULT_PITCH_RAD
+        : DEFAULT_PITCH_RAD;
     }
 
     const { minDist, maxDist } = getZoomBounds(pose.bodyLengthM);

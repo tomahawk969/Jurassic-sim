@@ -16,7 +16,7 @@
   "turnSpeedRadps": 1.15,
   "sightRangeM": 68.0,
   "hearingRangeM": 56.0,
-  "maxWaterDepthM": 10.0,
+  "maxWaterDepthM": 24.0,
   "maxSlope": 0.36,
   "socialMode": "territorial",
   "territoryRadiusM": 100.0,

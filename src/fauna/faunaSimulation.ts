@@ -27,7 +27,7 @@ import { getFloraSpecies } from '../flora/speciesRegistry';
 import type { TerrainSystem } from '../world/terrain';
 import { getFaunaSpeciesForEra } from './faunaRegistry';
 
-const POOL_CAPACITY = 112;
+const POOL_CAPACITY = 116;
 const EDGE_LIMIT = 236;
 const VOLCANO_EXCLUDE_RADIUS = 30;
 const VOLCANO_MAX_HEIGHT = 36;
@@ -77,7 +77,7 @@ interface BaskSpot {
 
 /**
  * Autonomous Mesozoic fauna ecosystem simulator backed by a pre-allocated
- * 112-slot record pool. Drives an 8-state behavioral machine with herd/flock
+ * 116-slot record pool. Drives an 8-state behavioral machine with herd/flock
  * dynamics, predator-prey ecology, non-fatal herbivore browsing, flying
  * pterosaur foraging, aquatic & semiaquatic freshwater navigation,
  * terrain/water/trunk avoidance, distant AI LOD throttling, and
@@ -163,19 +163,40 @@ export class FaunaSimulation {
 
   // Cumulative ecological event counters.
   private serial = 0;
+  private nextEventId = 1;
+  private lastHerdMigrationNoteTime = -Infinity;
   private elapsed = 0;
   private fish = 12;
   private readonly routes = new Map<
     number,
     { x: number; z: number; remaining: number; seconds: number; path: ReturnType<typeof detour> }
   >();
-  readonly events: { time: number; species: string; kind: string; serial: number }[] = [];
-  private note(record: FaunaRecord, kind: string) {
+  readonly events: {
+    id: number;
+    time: number;
+    species: string;
+    kind: string;
+    serial: number;
+    animalId: number;
+    generation: number;
+    x: number;
+    y: number;
+    z: number;
+    targetSpecies?: string;
+  }[] = [];
+  private note(record: FaunaRecord, kind: string, targetSpecies?: string) {
     this.events.unshift({
+      id: this.nextEventId++,
       time: this.elapsed,
       species: record.speciesId,
       kind,
       serial: record.mind.serial,
+      animalId: record.id,
+      generation: record.generation,
+      x: record.x,
+      y: record.y,
+      z: record.z,
+      ...(targetSpecies !== undefined ? { targetSpecies } : {}),
     });
     if (this.events.length > 32) this.events.pop();
   }
@@ -275,14 +296,14 @@ export class FaunaSimulation {
   }
 
   /**
-   * Returns the pre-allocated pool of 112 fauna records (active and inactive slots).
+   * Returns the pre-allocated pool of 116 fauna records (active and inactive slots).
    */
   getPool(): readonly FaunaRecord[] {
     return this.pool;
   }
 
   /**
-   * Returns the fixed capacity of the fauna record pool (112).
+   * Returns the fixed capacity of the fauna record pool (116).
    */
   getPoolCapacity(): number {
     return POOL_CAPACITY;
@@ -1275,7 +1296,7 @@ export class FaunaSimulation {
         this.slotPackRole[record.id] = 0;
         this.transitionToDie(target, targetSpeciesIdx, 'predation');
         record.hunger -= consumeMeat(target.mind, record.hunger);
-        this.note(record, 'hunt');
+        this.note(record, 'hunt', target.speciesId);
         record.energy = clamp01(record.energy - 0.12);
         record.satiatedCooldown = record.hunger > 0.3 ? 8 : this.rng.range(55, 95);
         this.huntsCompleted += 1;
@@ -1963,9 +1984,9 @@ export class FaunaSimulation {
 
       const groundAtTarget = this.terrain.getHeightAt(fleeX, fleeZ);
       const diveY = clamp(
-        groundAtTarget + 0.85,
-        groundAtTarget + 0.6,
-        Math.max(groundAtTarget + 0.6, waterLevel - 0.9),
+        groundAtTarget + 0.95,
+        groundAtTarget + 0.8,
+        Math.max(groundAtTarget + 0.8, waterLevel - 0.9),
       );
       record.targetY = diveY;
       this.moveAquaticToward(
@@ -1986,7 +2007,7 @@ export class FaunaSimulation {
     if (record.state === 'sleep') {
       this.slotBreathWindow[record.id] = 0;
       const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
-      if (dist < 6 || !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 1.8)) {
+      if (dist < 6 || !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 2.0)) {
         const spot = this.pickCruiseSwimSpot(record, waterLevel, basinId);
         if (spot !== null) {
           record.targetX = spot.x;
@@ -1995,9 +2016,9 @@ export class FaunaSimulation {
       }
       const gHere = this.terrain.getHeightAt(record.x, record.z);
       const restY = clamp(
-        waterLevel - Math.max(1.1, (waterLevel - gHere) * 0.45),
-        gHere + 0.65,
-        Math.max(gHere + 0.65, waterLevel - 0.75),
+        waterLevel - Math.max(1.6, (waterLevel - gHere) * 0.42),
+        gHere + 0.8,
+        Math.max(gHere + 0.8, waterLevel - 0.8),
       );
       record.targetY = restY;
       this.moveAquaticToward(
@@ -2017,12 +2038,12 @@ export class FaunaSimulation {
       return;
     }
 
-    // Graze state: dive to hunt schooling fish in deep river/lake channels.
+    // Graze state: dive to hunt schooling fish in deep river/lagoon channels.
     if (record.state === 'graze') {
       this.slotBreathWindow[record.id] = 0;
       if (
         record.stateTimer <= 0 ||
-        !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 1.6)
+        !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 2.0)
       ) {
         this.enterWander(record, species);
         return;
@@ -2030,10 +2051,11 @@ export class FaunaSimulation {
 
       const dist = Math.hypot(record.targetX - record.x, record.targetZ - record.z);
       const groundTarget = this.terrain.getHeightAt(record.targetX, record.targetZ);
+      const depthTarget = Math.max(0, waterLevel - groundTarget);
       const huntY = clamp(
-        groundTarget + 0.78,
-        groundTarget + 0.6,
-        Math.max(groundTarget + 0.6, waterLevel - 0.75),
+        waterLevel - Math.min(depthTarget - 0.85, Math.max(2.2, depthTarget * 0.65)),
+        groundTarget + 0.8,
+        Math.max(groundTarget + 0.8, waterLevel - 0.85),
       );
       record.targetY = huntY;
 
@@ -2132,7 +2154,7 @@ export class FaunaSimulation {
     if (
       (allowHeavyQuery && record.stateTimer <= 0) ||
       distToTarget < 6.5 ||
-      !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 1.7)
+      !this.isDeepWaterNavigable(record.targetX, record.targetZ, waterLevel, 2.0)
     ) {
       if (allowHeavyQuery && record.hunger > 0.34) {
         const huntSpot = this.pickCruiseSwimSpot(record, waterLevel, basinId);
@@ -2143,9 +2165,9 @@ export class FaunaSimulation {
           record.targetX = huntSpot.x;
           record.targetZ = huntSpot.z;
           record.targetY = clamp(
-            huntSpot.groundY + 0.78,
-            huntSpot.groundY + 0.6,
-            Math.max(huntSpot.groundY + 0.6, waterLevel - 0.75),
+            huntSpot.groundY + Math.max(0.85, (waterLevel - huntSpot.groundY) * 0.32),
+            huntSpot.groundY + 0.8,
+            Math.max(huntSpot.groundY + 0.8, waterLevel - 0.85),
           );
           record.stateTimer = this.rng.range(18, 32);
           return;
@@ -2186,16 +2208,16 @@ export class FaunaSimulation {
       if (nextSpot !== null) {
         record.targetX = nextSpot.x;
         record.targetZ = nextSpot.z;
-        const minSub = nextSpot.groundY + 0.65;
-        const maxSub = Math.max(minSub, waterLevel - 0.7);
-        record.targetY = lerp(minSub, maxSub, this.rng.range(0.25, 0.78));
+        const minSub = nextSpot.groundY + 0.8;
+        const maxSub = Math.max(minSub, waterLevel - 0.8);
+        record.targetY = lerp(minSub, maxSub, this.rng.range(0.22, 0.82));
       }
       record.stateTimer = this.rng.range(6, 14);
     }
 
     const gHere = this.terrain.getHeightAt(record.x, record.z);
     const desiredY = isBreathing
-      ? Math.max(gHere + 0.6, waterLevel - 0.35)
+      ? Math.max(gHere + 0.8, waterLevel - 0.35)
       : record.targetY;
     this.moveAquaticToward(
       record,
@@ -2378,7 +2400,7 @@ export class FaunaSimulation {
         record.energy = clamp01(record.energy - 0.1);
         record.satiatedCooldown = record.hunger > 0.3 ? 10 : this.rng.range(55, 95);
         this.huntsCompleted += 1;
-        this.note(record, 'hunt');
+        this.note(record, 'hunt', target.speciesId);
         this.enterWander(record, species);
         return;
       }
@@ -2584,6 +2606,7 @@ export class FaunaSimulation {
             record.targetX = prey.x;
             record.targetZ = prey.z;
             record.stateTimer = this.rng.range(20, 32);
+            this.note(record, 'ambush', prey.speciesId);
             return;
           }
         }
@@ -2840,9 +2863,9 @@ export class FaunaSimulation {
       const sinH = Math.sin(testH);
       const cosH = Math.cos(testH);
       if (
-        this.isDeepWaterNavigable(record.x + sinH * midStep, record.z + cosH * midStep, waterLevel, 1.6) &&
-        this.isDeepWaterNavigable(record.x + sinH * stepDist, record.z + cosH * stepDist, waterLevel, 1.6) &&
-        (k >= 6 || this.isDeepWaterNavigable(record.x + sinH * lookAhead, record.z + cosH * lookAhead, waterLevel, 1.6))
+        this.isDeepWaterNavigable(record.x + sinH * midStep, record.z + cosH * midStep, waterLevel, 2.0) &&
+        this.isDeepWaterNavigable(record.x + sinH * stepDist, record.z + cosH * stepDist, waterLevel, 2.0) &&
+        (k >= 6 || this.isDeepWaterNavigable(record.x + sinH * lookAhead, record.z + cosH * lookAhead, waterLevel, 2.0))
       ) {
         chosenHeading = testH;
         foundDeepDir = true;
@@ -2853,8 +2876,8 @@ export class FaunaSimulation {
     if (!foundDeepDir) {
       // Steer straight back toward the nearest deep swim waypoint so it never beaches.
       const deepFallback =
-        this.findNearestSwimSpot(record.x, record.z, waterLevel, this.slotSwimBasin[record.id], 1.8) ??
-        this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 1.8);
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, this.slotSwimBasin[record.id], 2.2) ??
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 2.2);
       if (deepFallback !== null) {
         chosenHeading = Math.atan2(deepFallback.x - record.x, deepFallback.z - record.z);
       }
@@ -2878,14 +2901,14 @@ export class FaunaSimulation {
 
     const curDepth = waterLevel - this.terrain.getHeightAt(oldX, oldZ);
     const candDepth = waterLevel - this.terrain.getHeightAt(candX, candZ);
-    if (candDepth >= 1.6 || (curDepth < 1.6 && candDepth > curDepth)) {
+    if (candDepth >= 2.0 || (curDepth < 2.0 && candDepth > curDepth)) {
       record.x = candX;
       record.z = candZ;
     } else {
       // Gently pull toward the nearest deep basin spot if seasonal water receded or bank approached.
       const deepSpot =
-        this.findNearestSwimSpot(oldX, oldZ, waterLevel, this.slotSwimBasin[record.id], 1.8) ??
-        this.findNearestSwimSpot(oldX, oldZ, waterLevel, -1, 1.8);
+        this.findNearestSwimSpot(oldX, oldZ, waterLevel, this.slotSwimBasin[record.id], 2.2) ??
+        this.findNearestSwimSpot(oldX, oldZ, waterLevel, -1, 2.2);
       if (deepSpot !== null) {
         const toDeepX = deepSpot.x - oldX;
         const toDeepZ = deepSpot.z - oldZ;
@@ -2894,7 +2917,7 @@ export class FaunaSimulation {
           const pull = Math.min(toDeepLen, Math.max(0.6, stepDist * 0.85));
           const nx = oldX + (toDeepX / toDeepLen) * pull;
           const nz = oldZ + (toDeepZ / toDeepLen) * pull;
-          if (waterLevel - this.terrain.getHeightAt(nx, nz) >= Math.min(1.6, curDepth)) {
+          if (waterLevel - this.terrain.getHeightAt(nx, nz) >= Math.min(2.0, curDepth)) {
             record.x = nx;
             record.z = nz;
             record.heading = Math.atan2(toDeepX, toDeepZ);
@@ -2903,12 +2926,12 @@ export class FaunaSimulation {
       }
     }
 
-    // Final deep-water safety invariant: if still shallower than 1.6m (e.g. abrupt water drop), nudge deeper.
+    // Final deep-water safety invariant: if still shallower than 2.0m (e.g. abrupt water drop), nudge deeper.
     let groundY = this.terrain.getHeightAt(record.x, record.z);
-    if (waterLevel - groundY < 1.6) {
+    if (waterLevel - groundY < 2.0) {
       const deepSpot =
-        this.findNearestSwimSpot(record.x, record.z, waterLevel, this.slotSwimBasin[record.id], 1.8) ??
-        this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 1.8);
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, this.slotSwimBasin[record.id], 2.2) ??
+        this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 2.2);
       if (deepSpot !== null) {
         record.x = deepSpot.x;
         record.z = deepSpot.z;
@@ -2919,15 +2942,15 @@ export class FaunaSimulation {
     record.vx = (record.x - oldX) / Math.max(0.001, dt);
     record.vz = (record.z - oldZ) / Math.max(0.001, dt);
 
-    // Smooth 3D vertical cruising strictly between groundY + 0.6m and surface margin.
-    const minY = groundY + 0.6;
+    // Smooth 3D vertical cruising strictly between groundY + 0.8m and waterLevel - 0.8m (rising to -0.35m to breathe).
+    const minY = groundY + 0.8;
     const maxY = isBreathing
       ? Math.max(minY, waterLevel - 0.35)
-      : Math.max(minY, waterLevel - 0.65);
+      : Math.max(minY, waterLevel - 0.8);
     const clampedTargetY = clamp(targetY, minY, maxY);
     const prevY = record.y;
     record.y = lerp(record.y, clampedTargetY, Math.min(1, dt * 2.2));
-    record.y = clamp(record.y, minY, Math.max(minY, waterLevel - 0.32));
+    record.y = clamp(record.y, minY, Math.max(minY, isBreathing ? waterLevel - 0.32 : waterLevel - 0.78));
 
     const vy = (record.y - prevY) / Math.max(0.001, dt);
     const horizSpeed = Math.hypot(record.vx, record.vz);
@@ -3115,27 +3138,27 @@ export class FaunaSimulation {
   ): number {
     if (species.archetype === 'spinosaurus') {
       const target = diving
-        ? waterLevel - Math.min(depth * 0.65, 2.75)
-        : waterLevel - 2.35;
-      return Math.max(groundY + 0.08, Math.min(target, waterLevel - 0.6));
+        ? waterLevel - Math.min(depth * 0.55, 4.8)
+        : waterLevel - 2.45;
+      return Math.max(groundY + 0.12, Math.min(target, waterLevel - 0.6));
     }
     if (species.archetype === 'proganochelys') {
       const target = diving
-        ? waterLevel - Math.min(depth * 0.65, 1.35)
-        : waterLevel - 0.52;
-      return Math.max(groundY + 0.1, Math.min(target, waterLevel - 0.32));
+        ? waterLevel - Math.min(depth * 0.55, 2.8)
+        : waterLevel - 0.55;
+      return Math.max(groundY + 0.12, Math.min(target, waterLevel - 0.32));
     }
     const surfaceFloat = waterLevel - species.bodyHeightM * 0.72;
-    const diveTarget = waterLevel - Math.min(depth * 0.58, species.bodyHeightM * 1.45);
+    const diveTarget = waterLevel - Math.min(depth * 0.52, Math.max(3.6, species.bodyHeightM * 2.2));
     const chosen = diving ? diveTarget : surfaceFloat;
-    return Math.max(groundY + 0.08, Math.min(chosen, waterLevel - 0.18));
+    return Math.max(groundY + 0.12, Math.min(chosen, waterLevel - 0.18));
   }
 
   private isDeepWaterNavigable(
     x: number,
     z: number,
     waterLevel: number,
-    minDepth = 1.6,
+    minDepth = 2.0,
   ): boolean {
     if (Math.abs(x) > EDGE_LIMIT - 4 || Math.abs(z) > EDGE_LIMIT - 4) {
       return false;
@@ -4203,7 +4226,7 @@ export class FaunaSimulation {
 
     if (joined > 0) {
       this.packHuntsCoordinated += 1;
-      this.note(leader, 'packHunt');
+      this.note(leader, 'packHunt', prey.speciesId);
     }
   }
 
@@ -4274,12 +4297,16 @@ export class FaunaSimulation {
       let memberCount = 0;
       let sumX = 0;
       let sumZ = 0;
+      let leadMember: FaunaRecord | null = null;
       for (let i = 0; i < this.activeCount; i += 1) {
         const rec = this.pool[this.activeIndices[i]];
         if (rec.active && rec.state !== 'die' && rec.herdId === herdId) {
           sumX += rec.x;
           sumZ += rec.z;
           memberCount += 1;
+          if (leadMember === null) {
+            leadMember = rec;
+          }
         }
       }
       if (memberCount === 0) {
@@ -4371,6 +4398,16 @@ export class FaunaSimulation {
       dir.goalZ = nextZ;
       if (Math.hypot(nextX - prevGoalX, nextZ - prevGoalZ) > 22) {
         this.herdMigrationsStarted += 1;
+        if (
+          leadMember !== null &&
+          (dir.phase === 'seasonalMigration' ||
+            dir.phase === 'morningWater' ||
+            dir.phase === 'eveningWater') &&
+          this.elapsed - this.lastHerdMigrationNoteTime >= 24
+        ) {
+          this.lastHerdMigrationNoteTime = this.elapsed;
+          this.note(leadMember, 'migration');
+        }
       }
     }
   }
@@ -4649,8 +4686,8 @@ export class FaunaSimulation {
         record.targetX = spot.x;
         record.targetZ = spot.z;
         const wl = this.terrain.getEffectiveWaterLevel();
-        const minSub = spot.groundY + 0.65;
-        const maxSub = Math.max(minSub, wl - 0.7);
+        const minSub = spot.groundY + 0.8;
+        const maxSub = Math.max(minSub, wl - 0.8);
         record.targetY = lerp(minSub, maxSub, 0.5);
       }
     } else if (species.locomotion === 'semiaquatic') {
@@ -5353,12 +5390,12 @@ export class FaunaSimulation {
       });
     }
 
-    // 6. Precompute deep-water navigation waypoints (`swimSpots`, waterDepth >= 1.8m)
-    // across central lake & deep river thalweg reaches (automatically skipping ~0.28m gravel fords).
-    const minSwimSpacingSq = 7.0 * 7.0;
+    // 6. Precompute deep-water navigation waypoints (`swimSpots`, waterDepth >= 2.5m)
+    // across central lagoon (14-18m) & deep river thalweg reaches (8-12m), skipping ~0.30m gravel fords.
+    const minSwimSpacingSq = 8.5 * 8.5;
     const addSwimSpot = (x: number, z: number, groundY: number, basinId: number): boolean => {
       const depth = waterLevel - groundY;
-      if (depth < 1.8 || Math.abs(x) > EDGE_LIMIT - 8 || Math.abs(z) > EDGE_LIMIT - 8) {
+      if (depth < 2.5 || Math.abs(x) > EDGE_LIMIT - 8 || Math.abs(z) > EDGE_LIMIT - 8) {
         return false;
       }
       for (let i = 0; i < this.swimSpots.length; i += 1) {
@@ -5373,12 +5410,12 @@ export class FaunaSimulation {
       return true;
     };
 
-    // 6a. Deep central lake swimming bowl (basinId = 0).
+    // 6a. Deep central lagoon swimming bowl (basinId = 0).
     addSwimSpot(this.lakeX, this.lakeZ, this.terrain.getHeightAt(this.lakeX, this.lakeZ), 0);
-    const lakeRingFracs = [0.26, 0.5, 0.72];
+    const lakeRingFracs = [0.22, 0.44, 0.64, 0.78];
     for (let rIdx = 0; rIdx < lakeRingFracs.length; rIdx += 1) {
       const rad = this.lakeRadius * lakeRingFracs[rIdx];
-      const angCount = rIdx === 0 ? 8 : 16;
+      const angCount = rIdx === 0 ? 8 : rIdx === 1 ? 14 : 18;
       for (let a = 0; a < angCount; a += 1) {
         const ang = (a / angCount) * Math.PI * 2 + rIdx * 0.2;
         const sx = this.lakeX + Math.cos(ang) * rad;
@@ -5387,8 +5424,8 @@ export class FaunaSimulation {
       }
     }
 
-    // 6b. Deep river thalweg reaches (following cut-bank depth offsets, skipping shallow gravel fords).
-    const riverOffsets = [-0.38, -0.2, 0, 0.2, 0.38];
+    // 6b. Deep river thalweg reaches (following wider 45-65m channel, skipping shallow gravel fords).
+    const riverOffsets = [-0.52, -0.28, 0, 0.28, 0.52];
     let currentRiverSeg = 1;
     let inDeepReach = false;
     const lakeConnectedSegments = new Set<number>();
@@ -5415,7 +5452,7 @@ export class FaunaSimulation {
         }
       }
 
-      if (bestDepth < 1.6) {
+      if (bestDepth < 2.5) {
         inDeepReach = false;
         continue;
       }
@@ -5423,7 +5460,7 @@ export class FaunaSimulation {
         currentRiverSeg += 1;
         inDeepReach = true;
       }
-      const nearLake = Math.hypot(bestX - this.lakeX, bestZ - this.lakeZ) <= this.lakeRadius * 1.28;
+      const nearLake = Math.hypot(bestX - this.lakeX, bestZ - this.lakeZ) <= this.lakeRadius * 1.25;
       if (nearLake) {
         lakeConnectedSegments.add(currentRiverSeg);
       }
@@ -5607,9 +5644,9 @@ export class FaunaSimulation {
           x = spot.x;
           z = spot.z;
           for (let attempt = 0; attempt < 12; attempt += 1) {
-            const cx = clamp(spot.x + this.rng.range(-8, 8), -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
-            const cz = clamp(spot.z + this.rng.range(-8, 8), -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
-            if (waterLevel - this.terrain.getHeightAt(cx, cz) >= 1.8) {
+            const cx = clamp(spot.x + this.rng.range(-10, 10), -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+            const cz = clamp(spot.z + this.rng.range(-10, 10), -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+            if (waterLevel - this.terrain.getHeightAt(cx, cz) >= 2.5) {
               x = cx;
               z = cz;
               break;
@@ -5778,9 +5815,9 @@ export class FaunaSimulation {
     if (species.locomotion === 'flying') {
       y = Math.max(groundY, waterLevel) + this.rng.range(15, 30);
     } else if (species.locomotion === 'aquatic') {
-      const minSub = groundY + 0.6;
-      const maxSub = Math.max(minSub, waterLevel - 0.65);
-      y = clamp(lerp(minSub, maxSub, this.rng.range(0.3, 0.78)), minSub, maxSub);
+      const minSub = groundY + 0.8;
+      const maxSub = Math.max(minSub, waterLevel - 0.8);
+      y = clamp(lerp(minSub, maxSub, this.rng.range(0.28, 0.78)), minSub, maxSub);
     } else if (species.locomotion === 'semiaquatic') {
       const depth = Math.max(0, waterLevel - groundY);
       const swimThreshold = this.getSemiSwimDepthThreshold(species);

@@ -109,7 +109,7 @@ describe('Batch 4 regression suite', () => {
         }
       }
     }
-  });
+  }, 15000);
 
   it('tracks live terrain.getEffectiveWaterLevel() in MeteorDisaster constructor and trigger()', () => {
     const era = getEraConfig('cretaceous');

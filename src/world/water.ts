@@ -598,11 +598,13 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float bumpStrength = bumpBase * (1.0 + clamp(uWindStrength, 0.0, 2.0) * 0.16 + uRainIntensity * 0.45);
         vec3 N = normalize(vec3(-rippleGrad.x * bumpStrength, 1.0, -rippleGrad.y * bumpStrength));
 
-        // Beer-Lambert depth-graded water palette: clear olive-aqua shallows (0-2.2m) ->
-        // emerald-jade mid-water (2.2-4.2m) -> deep jade-teal thalweg & lake (4-7m).
-        vec3 shallowColor = vec3(0.16, 0.29, 0.21);
-        vec3 midColor = vec3(0.055, 0.195, 0.175);
-        vec3 deepColor = vec3(0.016, 0.088, 0.105);
+        // Beer-Lambert depth-graded water palette across 0-18m bathymetry:
+        // crystal-clear turquoise-olive shallows (0-2.5m) -> rich emerald-teal mid-water (4-10m)
+        // -> deep abyssal blue-green lagoon & thalweg (12-18m).
+        vec3 shallowColor = vec3(0.16, 0.31, 0.23);
+        vec3 midColor = vec3(0.042, 0.195, 0.185);
+        vec3 deepColor = vec3(0.014, 0.088, 0.112);
+        vec3 abyssColor = vec3(0.006, 0.044, 0.068);
 
         float ambientScale = clamp(0.16 + uSunIntensity * 0.42 + uMoonIntensity * 0.35, 0.16, 1.0);
         vec3 L = normalize(uSunDirection);
@@ -668,31 +670,33 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         if (gl_FrontFacing) {
           // --- ABOVE-WATER VIEW ---
           float ndotv = clamp(dot(N, V), 0.0, 1.0);
-          // Beer-Lambert optical path length: steeper downward angles maximize clarity
-          // into shallow 0-2.2m water so pebbles, kelp, sunken logs, and fauna show through.
-          float opticalDepth = waterDepth * mix(1.42, 1.0, ndotv);
-          vec3 spectralTrans = exp(-vec3(0.48, 0.21, 0.23) * opticalDepth);
-          float absorbFactor = 1.0 - exp(-0.34 * opticalDepth);
+          // Beer-Lambert optical path length tuned for 0-18m bathymetry:
+          // crystal-clear in shallows (0-2.5m), emerald/teal across 4-10m, abyssal blue-green at 12-18m.
+          float opticalDepth = waterDepth * mix(1.38, 1.0, ndotv);
+          vec3 spectralTrans = exp(-vec3(0.32, 0.14, 0.16) * opticalDepth);
+          float absorbFactor = 1.0 - exp(-0.22 * opticalDepth);
 
-          float midBlend = smoothstep(0.25, 2.35, waterDepth);
-          float deepBlend = smoothstep(2.2, 5.8, waterDepth);
+          float midBlend = smoothstep(0.35, 3.8, waterDepth);
+          float deepBlend = smoothstep(4.0, 10.5, waterDepth);
+          float abyssBlend = smoothstep(11.0, 17.5, waterDepth);
           vec3 baseWater = mix(shallowColor, midColor, midBlend);
           baseWater = mix(baseWater, deepColor, deepBlend);
-          baseWater *= mix(vec3(0.86, 0.96, 0.98), vec3(1.12, 1.06, 0.94), spectralTrans.r);
+          baseWater = mix(baseWater, abyssColor, abyssBlend);
+          baseWater *= mix(vec3(0.84, 0.96, 1.0), vec3(1.12, 1.06, 0.94), spectralTrans.r);
           baseWater *= ambientScale;
 
-          // Sunlit subsurface scattering & enhanced dual-layer caustics across 0.1-3.2m depths.
-          float shallowScatter = (1.0 - smoothstep(0.25, 2.6, waterDepth)) * max(L.y, 0.0) * sunStrength;
-          baseWater += vec3(0.042, 0.068, 0.036) * shallowScatter;
+          // Sunlit subsurface scattering & enhanced dual-layer caustics across 0.1-5.5m depths.
+          float shallowScatter = (1.0 - smoothstep(0.3, 4.2, waterDepth)) * max(L.y, 0.0) * sunStrength;
+          baseWater += vec3(0.044, 0.072, 0.042) * shallowScatter;
 
-          float causticDepth = smoothstep(0.05, 0.22, waterDepth) * (1.0 - smoothstep(1.35, 3.35, waterDepth));
+          float causticDepth = smoothstep(0.04, 0.24, waterDepth) * (1.0 - smoothstep(2.6, 5.75, waterDepth));
           float causticSun = smoothstep(0.0, 0.04, L.y) * pow(max(L.y, 1e-4), 0.75);
           float causticMask = causticDepth * causticSun * sunStrength;
           float causticBoost = 0.0;
           if (causticMask > 0.005) {
             float caustics = causticPattern(vWorldPos.xz, vFlow, flowSpeed, uTime);
-            vec3 causticTint = mix(vec3(0.20, 0.36, 0.26), uSunColor * 0.44, 0.58);
-            baseWater += causticTint * caustics * causticMask * 1.15;
+            vec3 causticTint = mix(vec3(0.18, 0.38, 0.30), uSunColor * 0.46, 0.56);
+            baseWater += causticTint * caustics * causticMask * 1.25;
             causticBoost = caustics * causticMask;
           }
 
@@ -705,13 +709,14 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           vec3 skyReflect = mix(uSkyHorizonColor, uSkyTopColor, pow(max(skyElev, 1e-4), 0.6));
           surfaceColor = mix(baseWater, skyReflect, fresnel * 0.74);
 
-          // Solar specular glint across ripples.
+          // Solar specular glint across ripples (softened at steep overhead angles so Bloom never blows out).
           float specMask = smoothstep(-0.02, 0.25, vDepth);
           if (sunStrength > 0.005 && L.y > -0.05) {
             vec3 H = normalize(L + V);
             float ndoth = max(dot(N, H), 0.0);
-            float specTight = pow(ndoth, 220.0) * 1.45;
-            float specBroad = pow(ndoth, 28.0) * 0.14;
+            float glanceWeight = mix(0.42, 1.0, smoothstep(0.08, 0.55, 1.0 - ndotv));
+            float specTight = pow(ndoth, 260.0) * 0.78 * glanceWeight;
+            float specBroad = pow(ndoth, 36.0) * 0.10 * glanceWeight;
             surfaceColor += uSunColor * (specTight + specBroad) * specMask * sunStrength;
           }
 
@@ -727,8 +732,9 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
 
           surfaceColor = mix(surfaceColor, foamColor, totalFoam);
 
-          // Depth-graded translucency via Beer-Lambert absorption + grazing Fresnel reflection.
-          float waterBodyAlpha = mix(0.16, 0.91, absorbFactor);
+          // Depth-graded translucency: crystal-clear in shallows (0-2.5m), emerald-teal in
+          // mid-depths (4-10m), and rich deep blue-green across 12-18m lagoon depths.
+          float waterBodyAlpha = mix(0.14, 0.94, absorbFactor);
           alpha = clamp(
             shoreAlpha * clamp(waterBodyAlpha + fresnel * 0.42, 0.0, 0.95) +
               totalFoam * 0.28 +

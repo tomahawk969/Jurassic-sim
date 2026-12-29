@@ -284,12 +284,12 @@ export class TerrainSystem {
     this.detailNoise = new Noise2D(rng.fork('detail'));
     this.moistureNoise = new Noise2D(rng.fork('moisture'));
 
-    // 1. Seeded central lake placement and basin parameters.
+    // 1. Seeded central lagoon placement and deep bathymetry parameters (diameter 110-145m, depth 14-18m).
     const lakeRng = rng.fork('lake');
-    this.lakeX = lakeRng.range(-22, 22);
-    this.lakeZ = lakeRng.range(-22, 22);
-    this.lakeRadius = lakeRng.range(45, 56);
-    this.lakeMaxDepth = lakeRng.range(5.35, 6.65);
+    this.lakeX = lakeRng.range(-18, 18);
+    this.lakeZ = lakeRng.range(-18, 18);
+    this.lakeRadius = lakeRng.range(55, 72);
+    this.lakeMaxDepth = lakeRng.range(14.0, 18.0);
     this.lakeLobePhase = lakeRng.range(0, Math.PI * 2);
     this.lakeLobePhase2 = lakeRng.range(0, Math.PI * 2);
 
@@ -600,10 +600,10 @@ export class TerrainSystem {
 
     const phase1 = rng.range(0, Math.PI * 2);
     const phase2 = rng.range(0, Math.PI * 2);
-    const amp1 = rng.range(16, 25);
-    const amp2 = rng.range(3.5, 6.5);
-    const baseHalfWidth = rng.range(11.5, 16.5);
-    const baseDepth = rng.range(4.3, 5.65);
+    const amp1 = rng.range(12, 19);
+    const amp2 = rng.range(2.5, 4.5);
+    const baseHalfWidth = rng.range(22.0, 32.0);
+    const baseDepth = rng.range(8.2, 11.8);
 
     const rawPoints: Array<{ x: number; z: number; t: number }> = [];
     for (let i = 0; i <= RIVER_SEGMENTS; i += 1) {
@@ -681,8 +681,9 @@ export class TerrainSystem {
     let maxHalfWidth = baseHalfWidth;
     for (let i = 0; i < nodeCount; i += 1) {
       const curr = rawPoints[i];
+      // Narrower highland headwater gorge (t < 0.22) widening smoothly into a 45-65m valley channel.
       const widthScale =
-        0.64 + 0.36 * smoothstep(0.06, 0.42, curr.t) + 0.12 * smoothstep(0.68, 0.96, curr.t);
+        0.46 + 0.50 * smoothstep(0.08, 0.34, curr.t) + 0.08 * smoothstep(0.68, 0.96, curr.t);
       const halfWidth = baseHalfWidth * widthScale;
       const bedDepth = baseDepth * (0.94 + 0.08 * smoothstep(0.18, 0.86, curr.t));
       const normalizedCurvature = Math.tanh(curvA[i] * 26.0);
@@ -708,7 +709,7 @@ export class TerrainSystem {
       if (curr.z > maxZ) maxZ = curr.z;
     }
 
-    const pad = Math.ceil(maxHalfWidth * 2.85 + 8);
+    const pad = Math.ceil(maxHalfWidth * 2.15 + 8);
     this.riverMinX = minX - pad;
     this.riverMaxX = maxX + pad;
     this.riverMinZ = minZ - pad;
@@ -968,20 +969,25 @@ export class TerrainSystem {
     }
 
     const u = rawDist / effectiveRadius;
-    const microBed = this.detailNoise.sample(x * 0.06, z * 0.06) * 0.15;
+    const microBed = this.detailNoise.sample(x * 0.06, z * 0.06) * 0.18;
 
-    // Two-stage lake basin: broad deep swimming bowl (5.2-6.8m) in the center transitioning
-    // smoothly onto a gentle shallow littoral shelf (0-1.15m) for reeds, lily pads, pebbles,
-    // wading, and shoreline drinking spots.
-    const deepDropT = smoothstep(0.32, 0.72, u);
-    const littoralDepth = 1.12;
-    const bedDepth = lerp(this.lakeMaxDepth, littoralDepth, deepDropT);
-    const targetBedHeight = this.waterLevel - bedDepth + microBed * (1 - smoothstep(0.85, 1.15, u));
+    // 3-tier lagoon bathymetry:
+    // 1. Abyssal central lagoon bowl (14-18m deep, down to y = -12m) for aquatic megafauna
+    // 2. Mid-depth rocky/kelp shelf (2.0-6.0m deep) across u = 0.46..0.78
+    // 3. Gentle shallow littoral shelf (0-1.5m deep) along outer rim for reeds, lily pads,
+    //    basking sandbars, shoreline drinking, and First-Person wading (MAX_WADE_DEPTH = 0.65m).
+    const midShelfDepth = 4.2;
+    const littoralDepth = 1.25;
+    const abyssToMidT = smoothstep(0.24, 0.56, u);
+    const midToShoreShelfT = smoothstep(0.58, 0.84, u);
+    const abyssDepth = lerp(this.lakeMaxDepth, midShelfDepth, abyssToMidT);
+    const bedDepth = lerp(abyssDepth, littoralDepth, midToShoreShelfT);
+    const targetBedHeight = this.waterLevel - bedDepth + microBed * (1 - smoothstep(0.86, 1.15, u));
 
-    const shoreRise = smoothstep(0.70, 1.12, u);
-    const shapedLakeHeight = lerp(targetBedHeight, this.waterLevel + 0.42, shoreRise);
+    const shoreRise = smoothstep(0.80, 1.14, u);
+    const shapedLakeHeight = lerp(targetBedHeight, this.waterLevel + 0.45, shoreRise);
 
-    const carveWeight = 1 - smoothstep(0.88, 1.44, u);
+    const carveWeight = 1 - smoothstep(0.90, 1.42, u);
     if (carveWeight <= 0) {
       return currentHeight;
     }
@@ -991,8 +997,8 @@ export class TerrainSystem {
   }
 
   private evaluateRiverFordFactor(t: number): number {
-    const fordA = 1 - smoothstep(0.016, 0.074, Math.abs(t - 0.48));
-    const fordB = 1 - smoothstep(0.016, 0.074, Math.abs(t - 0.72));
+    const fordA = 1 - smoothstep(0.016, 0.072, Math.abs(t - 0.45));
+    const fordB = 1 - smoothstep(0.016, 0.072, Math.abs(t - 0.72));
     return fordA > fordB ? fordA : fordB;
   }
 
@@ -1072,10 +1078,10 @@ export class TerrainSystem {
     // Cut-bank (outer bend, innerFactor < 0) vs. point-bar (inner bend, innerFactor > 0).
     // Fades out cleanly in the steep upper waterfall gorge, across fords, and at the lake mouth.
     const bendEnvelope = smoothstep(0.19, 0.34, proj.t) * (1 - smoothstep(0.84, 0.96, proj.t));
-    const sideBlend = Math.tanh(proj.signedDist / Math.max(2.6, proj.halfWidth * 0.38));
+    const sideBlend = Math.tanh(proj.signedDist / Math.max(3.2, proj.halfWidth * 0.36));
     const innerFactor = sideBlend * proj.curvature * bendEnvelope * (1 - fordFactor * 0.65);
 
-    const bankOuterWidth = channelHalfWidth * (2.10 + innerFactor * 0.45);
+    const bankOuterWidth = channelHalfWidth * (1.72 + innerFactor * 0.30);
     if (proj.distance >= bankOuterWidth) {
       return currentHeight;
     }
@@ -1083,7 +1089,7 @@ export class TerrainSystem {
     // Shift the deep central thalweg smoothly toward the outer cut-bank on meanders
     // while keeping the shoreline anchored cleanly at |s| = 1.
     const s = proj.signedDist / channelHalfWidth;
-    const bendOffset = -proj.curvature * bendEnvelope * 0.18 * (1 - fordFactor * 0.8);
+    const bendOffset = -proj.curvature * bendEnvelope * 0.16 * (1 - fordFactor * 0.8);
     const shiftMask = 1 - smoothstep(0.0, 1.15, Math.abs(s));
     const rU = Math.abs(s - bendOffset * shiftMask);
 
@@ -1091,30 +1097,38 @@ export class TerrainSystem {
     const plungeT = smoothstep(0.16, 0.25, proj.t);
     const highlandLift = (1 - smoothstep(0.0, 0.21, proj.t)) * 18.5;
 
-    // 3-tier river cross-section:
-    // 1. Deep central thalweg (4.2-5.8m) for large swimming fauna
-    // 2. Smooth underwater drop-off up to a gentle shallow bank shelf (0-1.1m) for drinking,
-    //    basking, and First-Person wading (MAX_WADE_DEPTH = 0.65m)
-    // 3. Smoothly blended shallow gravel fords (~0.28m deep) at t ≈ 0.48 and t ≈ 0.72
-    const fordDepth = 0.28;
+    // 3-tier river bathymetry cross-section:
+    // 1. Deep central thalweg (8.0-12.0m deep, riverbed down to y = -6.0m)
+    // 2. Mid-depth rocky/kelp shelf (2.0-5.8m deep) across rU = 0.44..0.76
+    // 3. Gentle shallow bank shelf (0-1.45m deep) along outer margins for drinking,
+    //    basking sandbars, and First-Person wading (MAX_WADE_DEPTH = 0.65m)
+    // 4. Smoothly blended shallow gravel fords (~0.30m deep) at t ≈ 0.45 and t ≈ 0.72
+    const fordDepth = 0.30;
     const thalwegDepth = lerp(proj.bedDepth, fordDepth, fordFactor);
-    const normalShelfDepth = Math.min(
+    const normalMidShelfDepth = Math.min(
       thalwegDepth,
-      lerp(1.08, 0.62, innerFactor * 0.5 + 0.5),
+      lerp(4.4, 2.8, innerFactor * 0.5 + 0.5),
     );
-    const shelfDepth = lerp(normalShelfDepth, thalwegDepth * 0.82, fordFactor);
+    const midShelfDepth = lerp(normalMidShelfDepth, thalwegDepth * 0.90, fordFactor);
+    const normalBankShelfDepth = Math.min(
+      midShelfDepth,
+      lerp(1.38, 0.72, innerFactor * 0.5 + 0.5),
+    );
+    const bankShelfDepth = lerp(normalBankShelfDepth, thalwegDepth * 0.80, fordFactor);
 
-    const dropT = smoothstep(0.34, 0.68, rU);
-    const submergedDepth = lerp(thalwegDepth, shelfDepth, dropT);
+    const thalwegToMidT = smoothstep(0.28, 0.56, rU);
+    const midToBankT = smoothstep(0.58, 0.82, rU);
+    const midBlendDepth = lerp(thalwegDepth, midShelfDepth, thalwegToMidT);
+    const submergedDepth = lerp(midBlendDepth, bankShelfDepth, midToBankT);
 
-    const shoreLipOffset = lerp(0.50, 0.24, clamp01(innerFactor));
-    const bankRiseT = smoothstep(0.70, 1.18, rU);
-    const microBed = this.detailNoise.sample(x * 0.09, z * 0.09) * lerp(0.11, 0.03, fordFactor);
+    const shoreLipOffset = lerp(0.52, 0.26, clamp01(innerFactor));
+    const bankRiseT = smoothstep(0.78, 1.16, rU);
+    const microBed = this.detailNoise.sample(x * 0.09, z * 0.09) * lerp(0.14, 0.03, fordFactor);
     const channelRelY = lerp(-submergedDepth * plungeT, shoreLipOffset, bankRiseT);
     const channelTarget =
       this.waterLevel + highlandLift + channelRelY + microBed * (1 - bankRiseT * 0.85);
 
-    const carveStart = channelHalfWidth * (0.96 + innerFactor * 0.14);
+    const carveStart = channelHalfWidth * (0.98 + innerFactor * 0.12);
     const rawCarve = 1 - smoothstep(carveStart, bankOuterWidth, proj.distance);
     const cutSharpness = clamp01(-innerFactor);
     const carveWeight = lerp(
@@ -1133,8 +1147,8 @@ export class TerrainSystem {
     const carved = lerp(currentHeight, channelTarget, weight);
     const baseResult = Math.min(currentHeight, carved);
 
-    // Where a gravel ford shoal meets an outer lake lobe, smoothly deposit the cobble bar
-    // so terrestrial crossings around t ≈ 0.48 and t ≈ 0.72 always remain shallow (~0.28m).
+    // Where a gravel ford shoal meets an outer lagoon lobe, smoothly deposit the cobble bar
+    // so terrestrial crossings around t ≈ 0.45 and t ≈ 0.72 always remain shallow (~0.30m).
     if (fordFactor > 0.001 && baseResult < channelTarget) {
       const fordDepositWeight = fordFactor * (1 - smoothstep(0.95, 1.35, rU)) * endFade;
       if (fordDepositWeight > 0) {
