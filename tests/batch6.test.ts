@@ -220,6 +220,21 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
 
         waterfront.update(2.5, weather, atmosphere);
         waterfront.update(5.0, weather, atmosphere);
+
+        // Every waterfront geometry vertex must carry a finite unit normal (cancelled zero
+        // normals generate NaN in PBR shaders and poison HalfFloat UnrealBloomPass on High).
+        for (const child of waterfront.group.children) {
+          if (!(child instanceof THREE.Mesh)) continue;
+          const norm = child.geometry.getAttribute('normal');
+          expect(norm, `${eraId} ${child.name} normal`).toBeDefined();
+          for (let i = 0; i < norm.count; i += 1) {
+            const len = Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i));
+            expect(
+              Number.isFinite(len) && len > 0.9,
+              `${eraId} ${child.name} v${i} normal len=${len}`,
+            ).toBe(true);
+          }
+        }
       } finally {
         waterfront.dispose();
         terrain.dispose();

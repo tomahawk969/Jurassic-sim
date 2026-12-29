@@ -2220,7 +2220,10 @@ function createFishGeometry(eraId: EraId): THREE.BufferGeometry {
     }
   }
 
-  const addDoubleSidedTri = (
+  // Material uses THREE.DoubleSide, so emit a single triangle winding per fin;
+  // sharing vertices with a reversed duplicate winding would cancel computeVertexNormals() to (0,0,0),
+  // causing NaN normals that poison HalfFloat UnrealBloomPass on High quality!
+  const addFinTri = (
     ax: number, ay: number, az: number,
     bx: number, by: number, bz: number,
     cx: number, cy: number, cz: number,
@@ -2229,37 +2232,37 @@ function createFishGeometry(eraId: EraId): THREE.BufferGeometry {
     const base = positions.length / 3;
     positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
     colors.push(cr, cg, cb, cr, cg, cb, cr, cg, cb);
-    indices.push(base, base + 1, base + 2, base, base + 2, base + 1);
+    indices.push(base, base + 1, base + 2);
   };
 
   if (eraId === 'triassic') {
     // Ceratodus lungfish: continuous paddle/leaf-shaped diphycercal tail & low dorsal ridge
-    addDoubleSidedTri(0, 0.08, -0.46, 0, 0.22, -0.78, 0, 0.0, -0.98, 0.78, 0.76, 0.56);
-    addDoubleSidedTri(0, -0.07, -0.46, 0, 0.0, -0.98, 0, -0.18, -0.76, 0.78, 0.76, 0.56);
-    addDoubleSidedTri(0, 0.08, -0.46, 0, 0.0, -0.98, 0, -0.07, -0.46, 0.74, 0.72, 0.54);
+    addFinTri(0, 0.08, -0.46, 0, 0.22, -0.78, 0, 0.0, -0.98, 0.78, 0.76, 0.56);
+    addFinTri(0, -0.07, -0.46, 0, 0.0, -0.98, 0, -0.18, -0.76, 0.78, 0.76, 0.56);
+    addFinTri(0, 0.08, -0.46, 0, 0.0, -0.98, 0, -0.07, -0.46, 0.74, 0.72, 0.54);
     // Low continuous dorsal fin ridge
-    addDoubleSidedTri(0, 0.22, 0.08, 0, 0.30, -0.22, 0, 0.14, -0.52, 0.70, 0.70, 0.50);
+    addFinTri(0, 0.22, 0.08, 0, 0.30, -0.22, 0, 0.14, -0.52, 0.70, 0.70, 0.50);
     // Paired fleshy lobe pectoral fins
-    addDoubleSidedTri(0.16, -0.06, 0.24, 0.38, -0.14, 0.04, 0.15, -0.10, 0.04, 0.78, 0.74, 0.54);
-    addDoubleSidedTri(-0.16, -0.06, 0.24, -0.38, -0.14, 0.04, -0.15, -0.10, 0.04, 0.78, 0.74, 0.54);
+    addFinTri(0.16, -0.06, 0.24, 0.38, -0.14, 0.04, 0.15, -0.10, 0.04, 0.78, 0.74, 0.54);
+    addFinTri(-0.16, -0.06, 0.24, -0.38, -0.14, 0.04, -0.15, -0.10, 0.04, 0.78, 0.74, 0.54);
   } else if (eraId === 'cretaceous') {
     // Lepisosteus gar: rounded heterocercal caudal fin & far-rear dorsal/anal fins
-    addDoubleSidedTri(0, 0.04, -0.72, 0, 0.20, -1.04, 0, -0.02, -1.08, 0.72, 0.80, 0.70);
-    addDoubleSidedTri(0, -0.04, -0.72, 0, -0.02, -1.08, 0, -0.16, -0.98, 0.72, 0.80, 0.70);
-    addDoubleSidedTri(0, 0.04, -0.72, 0, -0.02, -1.08, 0, -0.04, -0.72, 0.70, 0.78, 0.68);
+    addFinTri(0, 0.04, -0.72, 0, 0.20, -1.04, 0, -0.02, -1.08, 0.72, 0.80, 0.70);
+    addFinTri(0, -0.04, -0.72, 0, -0.02, -1.08, 0, -0.16, -0.98, 0.72, 0.80, 0.70);
+    addFinTri(0, 0.04, -0.72, 0, -0.02, -1.08, 0, -0.04, -0.72, 0.70, 0.78, 0.68);
     // Posterior dorsal fin & opposing anal fin characteristic of gars
-    addDoubleSidedTri(0, 0.11, -0.38, 0, 0.26, -0.60, 0, 0.07, -0.68, 0.64, 0.74, 0.62);
-    addDoubleSidedTri(0, -0.10, -0.40, 0, -0.23, -0.60, 0, -0.06, -0.68, 0.72, 0.80, 0.70);
+    addFinTri(0, 0.11, -0.38, 0, 0.26, -0.60, 0, 0.07, -0.68, 0.64, 0.74, 0.62);
+    addFinTri(0, -0.10, -0.40, 0, -0.23, -0.60, 0, -0.06, -0.68, 0.72, 0.80, 0.70);
     // Slender pectoral fins
-    addDoubleSidedTri(0.10, -0.04, 0.28, 0.26, -0.10, 0.08, 0.09, -0.08, 0.10, 0.74, 0.82, 0.74);
-    addDoubleSidedTri(-0.10, -0.04, 0.28, -0.26, -0.10, 0.08, -0.09, -0.08, 0.10, 0.74, 0.82, 0.74);
+    addFinTri(0.10, -0.04, 0.28, 0.26, -0.10, 0.08, 0.09, -0.08, 0.10, 0.74, 0.82, 0.74);
+    addFinTri(-0.10, -0.04, 0.28, -0.26, -0.10, 0.08, -0.09, -0.08, 0.10, 0.74, 0.82, 0.74);
   } else {
     // Jurassic Lepidotes: classic forked caudal fin & prominent dorsal fin
-    addDoubleSidedTri(0, 0.0, -0.50, 0, 0.25, -0.94, 0, 0.0, -0.74, 0.76, 0.84, 0.88);
-    addDoubleSidedTri(0, 0.0, -0.50, 0, 0.0, -0.74, 0, -0.23, -0.92, 0.76, 0.84, 0.88);
-    addDoubleSidedTri(0, 0.21, 0.16, 0, 0.40, -0.06, 0, 0.16, -0.24, 0.68, 0.78, 0.82);
-    addDoubleSidedTri(0.13, -0.06, 0.22, 0.28, -0.14, 0.04, 0.12, -0.10, 0.04, 0.78, 0.86, 0.90);
-    addDoubleSidedTri(-0.13, -0.06, 0.22, -0.28, -0.14, 0.04, -0.12, -0.10, 0.04, 0.78, 0.86, 0.90);
+    addFinTri(0, 0.0, -0.50, 0, 0.25, -0.94, 0, 0.0, -0.74, 0.76, 0.84, 0.88);
+    addFinTri(0, 0.0, -0.50, 0, 0.0, -0.74, 0, -0.23, -0.92, 0.76, 0.84, 0.88);
+    addFinTri(0, 0.21, 0.16, 0, 0.40, -0.06, 0, 0.16, -0.24, 0.68, 0.78, 0.82);
+    addFinTri(0.13, -0.06, 0.22, 0.28, -0.14, 0.04, 0.12, -0.10, 0.04, 0.78, 0.86, 0.90);
+    addFinTri(-0.13, -0.06, 0.22, -0.28, -0.14, 0.04, -0.12, -0.10, 0.04, 0.78, 0.86, 0.90);
   }
 
   const geo = new THREE.BufferGeometry();

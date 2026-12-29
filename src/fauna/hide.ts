@@ -131,8 +131,11 @@ export function dress(
         vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
         vec3 r1 = cross(dy,normal), r2 = cross(normal,dx);
         float det = dot(dx,r1);
-        vec3 grad = (dFdx(relief)*r1 + dFdy(relief)*r2) * sign(det);
-        normal = normalize(normal - grad / max(abs(det),1.e-10));
+        vec3 grad = (dFdx(relief)*r1 + dFdy(relief)*r2) * sign(det) / max(abs(det), 1.e-6);
+        float gLen = length(grad);
+        if (gLen > 1.e-5) {
+          normal = normalize(normal - grad * min(1.0, 0.45 / gLen));
+        }
       `,
         );
   };

@@ -2291,7 +2291,7 @@ function createMistMaterial(era: EraConfig): THREE.ShaderMaterial {
         if (rSq >= 1.0) {
           discard;
         }
-        float radial = pow(1.0 - rSq, 1.9);
+        float radial = pow(max(1.0 - rSq, 1e-4), 1.9);
 
         // Organic scrolling wispy breakup.
         vec2 wispUv = vUv * vec2(3.2, 2.4) + vec2(uTime * 0.032 + vPhase, -uTime * 0.018);

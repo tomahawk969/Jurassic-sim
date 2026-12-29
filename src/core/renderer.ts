@@ -278,6 +278,18 @@ export class RendererManager {
       0.4, // radius
       0.88, // threshold
     );
+    // Defense-in-depth: sanitize non-finite HDR texels (NaN/Inf) before the 5-level
+    // separable bloom blur so an isolated bad fragment can never spread across the viewport.
+    bloomPass.materialHighPassFilter.fragmentShader =
+      bloomPass.materialHighPassFilter.fragmentShader.replace(
+        'vec4 texel = texture2D( tDiffuse, vUv );',
+        `vec4 texel = texture2D( tDiffuse, vUv );
+        texel.r = (texel.r >= 0.0 && texel.r <= 64.0) ? texel.r : 0.0;
+        texel.g = (texel.g >= 0.0 && texel.g <= 64.0) ? texel.g : 0.0;
+        texel.b = (texel.b >= 0.0 && texel.b <= 64.0) ? texel.b : 0.0;
+        texel.a = (texel.a >= 0.0 && texel.a <= 1.0) ? texel.a : 1.0;`,
+      );
+    bloomPass.materialHighPassFilter.needsUpdate = true;
     const outputPass = new OutputPass();
 
     composer.addPass(renderPass);
