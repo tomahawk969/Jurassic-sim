@@ -213,7 +213,11 @@ export class HeadwaterWaterfall {
     atmosphere: SkyAtmosphereOutput,
     sunDirection: THREE.Vector3,
     waterLevelOffset = 0,
+    fogColorOverride?: THREE.Color,
+    fogDensityOverride?: number,
   ): void {
+    const activeFogColor = fogColorOverride ?? atmosphere.fogColor;
+    const activeFogDensity = fogDensityOverride ?? atmosphere.fogDensity;
     const cu = this.cascadeMaterial.uniforms;
     cu.uTime.value = simTimeSeconds;
     cu.uFlowBoost.value = 1.0 + weather.rainIntensity * 0.45 + Math.max(0, waterLevelOffset) * 0.35;
@@ -221,8 +225,8 @@ export class HeadwaterWaterfall {
     (cu.uSunColor.value as THREE.Color).copy(atmosphere.sunColor);
     (cu.uSunDir.value as THREE.Vector3).copy(sunDirection);
     cu.uSunIntensity.value = atmosphere.sunIntensity;
-    (cu.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
-    cu.uFogDensity.value = atmosphere.fogDensity;
+    (cu.uFogColor.value as THREE.Color).copy(activeFogColor);
+    cu.uFogDensity.value = activeFogDensity;
 
     // Animate billowing waterfall mist spray
     const windX = weather.windDirectionX * (0.4 + weather.windStrength * 0.9);
@@ -259,8 +263,8 @@ export class HeadwaterWaterfall {
       .copy(atmosphere.sunColor)
       .multiplyScalar(0.18 + atmosphere.sunIntensity * 0.2);
     (mu.uSkyColor.value as THREE.Color).copy(atmosphere.skyHorizonColor);
-    (mu.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
-    mu.uFogDensity.value = atmosphere.fogDensity;
+    (mu.uFogColor.value as THREE.Color).copy(activeFogColor);
+    mu.uFogDensity.value = activeFogDensity;
   }
 
   dispose(): void {

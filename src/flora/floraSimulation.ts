@@ -1236,6 +1236,9 @@ export class FloraSimulation {
     if (sample.waterDepth > 0 || sample.height < sample.waterLevel + 0.08) {
       return false;
     }
+    if (this.terrain.isInRiverChannel(x, z, 1.5)) {
+      return false;
+    }
     if (sample.slope > species.maxSlope) {
       return false;
     }

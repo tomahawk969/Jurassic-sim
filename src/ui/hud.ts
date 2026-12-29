@@ -254,6 +254,7 @@ export class HudController {
   private flashOverlayEl!: HTMLDivElement;
 
   private leftStackEl!: HTMLDivElement;
+  private rightStackEl!: HTMLDivElement;
   private ecoGraphMountEl!: HTMLDivElement;
   private ecosystemGraph!: EcosystemGraphController;
   private minimap!: MinimapController;
@@ -1492,14 +1493,18 @@ export class HudController {
       i18n: this.i18n,
     });
     this.leftStackEl.append(this.followPanelEl, this.ecoGraphMountEl);
-    this.minimap = new MinimapController(this.leftStackEl, {
+
+    this.rightStackEl = document.createElement('div');
+    this.rightStackEl.className = 'hud-right-stack';
+    this.minimap = new MinimapController(this.rightStackEl, {
       i18n: this.i18n,
     });
     this.ecosystemGraph.setVisible(false);
     this.minimap.setVisible(false);
 
     this.debugPanelEl.append(this.debugHeaderEl, debugGrid);
-    middle.append(this.leftStackEl, this.debugPanelEl);
+    this.rightStackEl.append(this.debugPanelEl);
+    middle.append(this.leftStackEl, this.rightStackEl);
 
     // Footer: Time controls + Sim time + Control hints
     const footer = document.createElement('footer');

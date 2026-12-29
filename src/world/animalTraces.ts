@@ -69,7 +69,14 @@ export class AnimalTraces {
       }
       const site = terrain.sampleSurface(x, z);
       const water = site.h < level;
-      if (!water && (drinking || site.steep || (site.h > level + 0.68 && film < 0.32))) continue;
+      if (water) {
+        // Only emit surface ripples when the animal actually breaks or skims the waterline;
+        // deep-submerged aquatic/diving fauna should not leave phantom surface rings.
+        const topY = a.y + species.bodyHeightM * a.scale;
+        if (!drinking && (topY < level - 0.35 || a.y > level + 0.25)) continue;
+      } else if (drinking || site.steep || (site.h > level + 0.68 && film < 0.32)) {
+        continue;
+      }
       this.tracks.push({ x, z, time, heading: a.heading, size, water });
       if (this.tracks.length > 320) this.tracks.shift();
     }

@@ -179,6 +179,8 @@ export class SkySystem {
   private readonly plumeAlphaAttr: THREE.InstancedBufferAttribute;
   private readonly plumeAlphaArray: Float32Array;
   private readonly plumeWisps: PlumeWispRecord[] = [];
+  private underwaterBlend = 0;
+  private readonly underwaterColor = new THREE.Color('#0d3b3e');
 
   // Baseline era palette colors.
   private readonly eraSkyTop: THREE.Color;
@@ -613,6 +615,8 @@ export class SkySystem {
     // Update sky dome centering and uniforms.
     this.skyDomeMesh.position.set(cameraPosition.x, 0, cameraPosition.z);
     const skyUniforms = this.skyDomeMaterial.uniforms;
+    skyUniforms.uUnderwaterBlend.value = this.underwaterBlend;
+    (skyUniforms.uUnderwaterColor.value as THREE.Color).copy(this.underwaterColor);
     (skyUniforms.uSkyTopColor.value as THREE.Color).copy(out.skyTopColor);
     (skyUniforms.uSkyHorizonColor.value as THREE.Color).copy(out.skyHorizonColor);
     (skyUniforms.uFogColor.value as THREE.Color).copy(out.fogColor);
@@ -764,7 +768,36 @@ export class SkySystem {
       effectiveFlash,
     );
 
+    if (this.underwaterBlend > 0.35) {
+      this.cloudMesh.visible = false;
+      this.mistMesh.visible = false;
+      this.plumeMesh.visible = false;
+      this.starsPoints.visible = false;
+    }
+
     return out;
+  }
+
+  /**
+   * Smoothly transitions the sky dome and above-water atmospheric layers when the
+   * camera dives underwater so horizontal underwater views merge cleanly into aqua murk.
+   */
+  setUnderwaterBlend(blend: number, color: THREE.Color): void {
+    if (this.disposed) {
+      return;
+    }
+    const clamped = THREE.MathUtils.clamp(Number.isFinite(blend) ? blend : 0, 0, 1);
+    this.underwaterBlend = clamped;
+    this.underwaterColor.copy(color);
+    const skyUniforms = this.skyDomeMaterial.uniforms;
+    skyUniforms.uUnderwaterBlend.value = clamped;
+    (skyUniforms.uUnderwaterColor.value as THREE.Color).copy(color);
+    if (clamped > 0.35) {
+      this.cloudMesh.visible = false;
+      this.mistMesh.visible = false;
+      this.plumeMesh.visible = false;
+      this.starsPoints.visible = false;
+    }
   }
 
   /**
@@ -1626,6 +1659,8 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
       uTwilightWeight: { value: 0 },
       uNightWeight: { value: 0 },
       uDuskMix: { value: 0 },
+      uUnderwaterBlend: { value: 0 },
+      uUnderwaterColor: { value: new THREE.Color('#0d3b3e') },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -1654,6 +1689,8 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
       uniform float uTwilightWeight;
       uniform float uNightWeight;
       uniform float uDuskMix;
+      uniform float uUnderwaterBlend;
+      uniform vec3 uUnderwaterColor;
 
       varying vec3 vWorldDir;
 
@@ -1930,6 +1967,12 @@ function createSkyDomeMaterial(era: EraConfig): THREE.ShaderMaterial {
 
         // Brief sheet-lightning glow across storm clouds.
         skyColor += vec3(0.76, 0.85, 1.0) * uLightningFlash * (0.18 + 0.34 * (1.0 - zenithBlend));
+
+        // When submerged, smoothly dissolve distant air sky into deep underwater aqua murk
+        // (while WaterSurface renders bright refracted sky overhead inside Snell's window).
+        if (uUnderwaterBlend > 0.001) {
+          skyColor = mix(skyColor, uUnderwaterColor, clamp(uUnderwaterBlend, 0.0, 1.0));
+        }
 
         gl_FragColor = vec4(skyColor, 1.0);
         #include <tonemapping_fragment>

@@ -57,6 +57,9 @@ export class WaterSystem {
     atmosphere: SkyAtmosphereOutput,
     weather: WeatherState,
     waterLevelOffset: number,
+    underwaterBlend = 0,
+    underwaterFogColor?: THREE.Color,
+    underwaterFogDensity?: number,
   ): void {
     if (this.disposed) {
       return;
@@ -92,6 +95,17 @@ export class WaterSystem {
     );
     (uniforms.uFogColor.value as THREE.Color).copy(atmosphere.fogColor);
     uniforms.uFogDensity.value = atmosphere.fogDensity;
+    uniforms.uUnderwaterBlend.value = THREE.MathUtils.clamp(
+      Number.isFinite(underwaterBlend) ? underwaterBlend : 0,
+      0,
+      1,
+    );
+    if (underwaterFogColor) {
+      (uniforms.uUnderwaterFogColor.value as THREE.Color).copy(underwaterFogColor);
+    }
+    if (underwaterFogDensity !== undefined && Number.isFinite(underwaterFogDensity)) {
+      uniforms.uUnderwaterFogDensity.value = underwaterFogDensity;
+    }
     (uniforms.uMoonDirection.value as THREE.Vector3)
       .copy(atmosphere.moonDirection)
       .normalize();
@@ -199,6 +213,9 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
       },
       uFogColor: { value: new THREE.Color(era.atmosphere.fogColor) },
       uFogDensity: { value: era.atmosphere.fogDensity },
+      uUnderwaterBlend: { value: 0 },
+      uUnderwaterFogColor: { value: new THREE.Color('#0d3b3e') },
+      uUnderwaterFogDensity: { value: 0.048 },
       uMoonDirection: {
         value: new THREE.Vector3(-0.5, 0.65, -0.5).normalize(),
       },
@@ -248,6 +265,9 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
       uniform vec3 uSkyHorizonColor;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform float uUnderwaterBlend;
+      uniform vec3 uUnderwaterFogColor;
+      uniform float uUnderwaterFogDensity;
       uniform vec3 uMoonDirection;
       uniform float uMoonIntensity;
       uniform float uRainIntensity;
@@ -770,17 +790,23 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
             snellRim * (0.28 * ambientScale + 0.18 * sunStrength);
           surfaceColor = mix(surfaceColor, foamColor * 0.82, totalFoam * 0.55);
 
-          // Blend distant underside ceiling smoothly into underwater jade-teal murk.
+          // Blend distant underside ceiling smoothly into scene's underwater aqua fog.
           float dist = max(0.0, vFogDepth);
-          float underFogDensity = max(uFogDensity * 2.2, 0.024);
+          float baseUnderDensity = max(uFogDensity * 2.2, 0.024);
+          float underFogDensity = mix(baseUnderDensity, uUnderwaterFogDensity, uUnderwaterBlend);
           float underFogFactor = 1.0 - exp(-underFogDensity * underFogDensity * dist * dist);
-          vec3 underMurkColor = mix(vec3(0.025, 0.115, 0.125) * ambientScale, uFogColor, 0.22);
+          vec3 fallbackMurk = mix(vec3(0.025, 0.115, 0.125) * ambientScale, uFogColor, 0.22);
+          vec3 underMurkColor = mix(fallbackMurk, uUnderwaterFogColor, uUnderwaterBlend);
           surfaceColor = mix(surfaceColor, underMurkColor, clamp(underFogFactor, 0.0, 1.0));
 
           alpha = clamp(
-            shoreAlpha * mix(0.84, 0.52, snellWindow) + totalFoam * 0.22,
+            mix(
+              shoreAlpha * mix(0.84, 0.52, snellWindow) + totalFoam * 0.22,
+              shoreAlpha * mix(0.96, 0.62, snellWindow) + totalFoam * 0.18,
+              clamp(underFogFactor * 0.75, 0.0, 1.0)
+            ),
             0.0,
-            0.94
+            0.98
           );
         }
 

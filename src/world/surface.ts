@@ -142,7 +142,10 @@ export function groundMaterial(
       float sedimentaryCliff=cliff*(1.-darkVolcanic*.78);
       float above=p.y-uWaterline+.26*(loam.r-.5);
       float film=uRainFilm*(.53+.47*smoothstep(.31,.61,loam.r))*(1.-.58*cliff);
+      float aboveAir=smoothstep(-.10,.08,above);
       float riverbankWet=1.-smoothstep(-.06,.76,above);
+      float shoreWetGloss=riverbankWet*smoothstep(-.26,.05,above);
+      float submergedDepth=max(0.,-above);
       vec2 local=(st-uWindow.xy)*uWindow.z;
       float shade=texture2D(uContact,local+.5).r*(1.-smoothstep(.4,.49,max(abs(local.x),abs(local.y))));
       float beach=1.-smoothstep(.22,2.15,abs(above));
@@ -188,7 +191,8 @@ export function groundMaterial(
       diffuseColor.rgb*=mix(vec3(1.),vec3(.70,.68,.67)+vec3((rockFine.g-.5)*.34+rockFine.b*.22),screeZone*.58);
       diffuseColor.rgb*=max(.30,value)*mix(1.,.58+rock.g*.30+rockFine.g*.16+rock.a*.28+bedding*.14*(1.-darkVolcanic*.65),cliff);
       diffuseColor.rgb*=mix(vec3(1.),vec3(.54,.52,.48),clamp(riverbankWet*(.54+.26*(1.-loam.r)+.18*(1.-chips.g)),0.,1.));
-      diffuseColor.rgb*=(1.-.26*film)*(1.-shade);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.62,.68,.66),smoothstep(.25,4.5,submergedDepth));
+      diffuseColor.rgb*=(1.-.26*film*aboveAir)*(1.-shade);
       diffuseColor.rgb*=mix(vec3(1.),vec3(.82,1.14,.72),shade*damp*1.6);
       float cragWeight=clamp(max(cliff,steepRock)*.85+volcanicFlank*.72,0.,1.25);
       float relief=.006*grit.r+.0052*finePebbles+.018*chips.r+.023*aggregate*(1.+.45*beach)+
@@ -201,7 +205,9 @@ export function groundMaterial(
           '#include <roughnessmap_fragment>',
           `
       #include <roughnessmap_fragment>
-      roughnessFactor=clamp(.94+.04*moss+.03*litter-.52*riverbankWet-.38*film-.21*aggregate-.12*cliff-.10*rockFine.b*screeZone-.05*drySlope*strata,.20,.98);
+      float subMatte=smoothstep(.15,1.2,submergedDepth);
+      float baseRough=clamp(.94+.04*moss+.03*litter-.52*shoreWetGloss-.38*film*aboveAir-.21*aggregate*(1.-subMatte*.65)-.12*cliff-.10*rockFine.b*screeZone-.05*drySlope*strata,.20,.98);
+      roughnessFactor=mix(baseRough,max(baseRough,.88),subMatte);
     `,
         )
         .replace(

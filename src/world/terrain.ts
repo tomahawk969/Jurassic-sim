@@ -489,6 +489,18 @@ export class TerrainSystem {
   }
 
   /**
+   * Returns true if world coordinate (x, z) lies inside the carved river or
+   * upper waterfall cascade channel (including highland headwater reaches above waterLevel).
+   */
+  isInRiverChannel(x: number, z: number, margin = 1.2): boolean {
+    const river = this.projectOntoRiver(x, z);
+    if (river === null || river.t < 0.03) {
+      return false;
+    }
+    return river.distance <= river.halfWidth + margin;
+  }
+
+  /**
    * Returns slow natural water flow velocity in world XZ (m/s):
    * non-zero along the river channel toward the lake, gentle drift inside the lake.
    */

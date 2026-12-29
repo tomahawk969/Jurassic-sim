@@ -1658,8 +1658,10 @@ async function bootstrap(): Promise<void> {
       );
       rendererManager.setExposure(0.94 + lastAtmosphere.sunlightLevel * 0.1);
       const effectiveWaterLevel = terrain.getEffectiveWaterLevel();
+      const camPos = cameraManager.camera.position;
       const isUnderwater =
-        cameraManager.camera.position.y < effectiveWaterLevel - 0.05;
+        camPos.y < effectiveWaterLevel - 0.05 &&
+        terrain.getHeightAt(camPos.x, camPos.z) < effectiveWaterLevel;
       const targetUnderwater = isUnderwater ? 1 : 0;
       const underwaterDamp =
         1 - Math.exp(-Math.max(0, realDeltaSeconds) * (isUnderwater ? 10 : 8));
@@ -1675,6 +1677,7 @@ async function bootstrap(): Promise<void> {
       sceneFog.density =
         lastAtmosphere.fogDensity +
         (UNDERWATER_FOG_DENSITY - lastAtmosphere.fogDensity) * underwaterFogBlend;
+      sky.setUnderwaterBlend(underwaterFogBlend, UNDERWATER_FOG_COLOR);
 
       syncFloraEnvironment(
         floraEnv,
@@ -1694,13 +1697,17 @@ async function bootstrap(): Promise<void> {
       weatherSystem.updateVisuals(
         simTime,
         cameraManager.camera.position,
-        lastAtmosphere.fogColor,
+        fogColor,
+        underwaterFogBlend,
       );
       water.update(
         simTime,
         lastAtmosphere,
         weatherState,
         seasonState.waterLevelOffset,
+        underwaterFogBlend,
+        UNDERWATER_FOG_COLOR,
+        UNDERWATER_FOG_DENSITY,
       );
       skyEnvironment.update(
         lastAtmosphere,
@@ -1722,6 +1729,8 @@ async function bootstrap(): Promise<void> {
         lastAtmosphere,
         sky.sunDirection,
         seasonState.waterLevelOffset,
+        fogColor,
+        sceneFog.density,
       );
       waterfront.update(simTime, weatherState, lastAtmosphere);
       floraAtmosphereScratch.sunDirection = sky.sunDirection;
@@ -1742,7 +1751,8 @@ async function bootstrap(): Promise<void> {
       traces.update(simTime,terrain,faunaSimulation,camera.position);
       forestFloor.update(simTime,camera,plants,floraEnv,lastAtmosphere,sky.sunDirection);
       canopy.update(simTime,camera.position,qualityManager.getLevel(),plants,sky.sunDirection,
-        lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h);
+        lastAtmosphere,weatherState,camera.position.y-terrain.sampleSurface(camera.position.x,camera.position.z).h,
+        underwaterFogBlend);
       const activeSelectedId =
         cameraManager.getMode() === 'follow' &&
         selectedAnimalId !== null &&

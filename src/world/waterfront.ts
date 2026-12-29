@@ -1040,13 +1040,13 @@ export class LivingWaterfront {
       // Root on riverbed & lakebed across 0.8-5.5m (and gracefully down to 6.8m deep basins)
       if (depth < 0.8 || depth > 6.8 || s.slope > 0.56) return false;
 
-      const maxSafeHeight = Math.max(0.36, depth - 0.42);
+      const maxSafeHeight = Math.max(0.32, depth - 0.72);
       const targetHeight = Math.min(
         maxSafeHeight,
-        Math.max(0.45, depth * rng.range(0.42, 0.72)),
+        Math.max(0.38, depth * rng.range(0.30, 0.54)),
       );
-      const scaleY = Math.min(3.35, targetHeight);
-      const scaleX = rng.range(0.72, 1.28) * (0.72 + Math.min(1.0, scaleY * 0.3));
+      const scaleY = Math.min(2.35, targetHeight);
+      const scaleX = rng.range(0.68, 1.12);
       const rotY = rng.range(0, Math.PI * 2);
 
       this.terrain.getRiverFlowAt(x, z, this.flowScratch);
@@ -1756,44 +1756,46 @@ function createUnderwaterKelpGeometry(): THREE.BufferGeometry {
   const sway: number[] = [];
   const indices: number[] = [];
 
-  const frondCount = 6;
-  const segs = 5;
+  const frondCount = 7;
+  const segs = 8;
 
   for (let f = 0; f < frondCount; f += 1) {
-    const ang = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.34;
+    const ang = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.38;
     const dirX = Math.cos(ang);
     const dirZ = Math.sin(ang);
-    const baseOffset = 0.05 + (f % 3) * 0.05;
-    const height = 0.76 + ((f * 41) % 9) * 0.032; // ~0.76..1.02 unit height scaled per water depth
-    const spread = 0.12 + (f % 3) * 0.06;
-    const halfWidthBase = 0.068;
+    const baseOffset = 0.035 + (f % 3) * 0.038;
+    const height = 0.72 + ((f * 41) % 9) * 0.035; // ~0.72..1.00 unit height scaled per water depth
+    const spread = 0.16 + (f % 3) * 0.085;
+    const halfWidthBase = 0.029;
 
     const startIdx = positions.length / 3;
     for (let s = 0; s <= segs; s += 1) {
       const t = s / segs;
       const y = t * height;
-      const ribbonWave = Math.sin(t * Math.PI * 2.1 + f * 1.3) * 0.075 * t;
-      const twist = t * 1.15 + f * 0.7;
+      const arch = Math.pow(t, 1.35);
+      const ribbonWave = Math.sin(t * Math.PI * 2.4 + f * 1.45) * 0.095 * t;
+      const twist = t * 1.55 + f * 0.85;
       const twistCos = Math.cos(twist);
       const twistSin = Math.sin(twist);
 
-      const out = baseOffset + t * spread;
+      const out = baseOffset + arch * spread;
       const cx = dirX * out - dirZ * ribbonWave;
       const cz = dirZ * out + dirX * ribbonWave;
 
-      // Broad undulating aquatic ribbon tapering cleanly near root and tip
-      const w = halfWidthBase * (0.55 + Math.sin(t * Math.PI) * 0.78) * (1 - t * 0.32);
+      // Slender organic aquatic blade tapering smoothly to a fine wispy tip
+      const taper = Math.sin(Math.min(1, t * 0.94 + 0.06) * Math.PI);
+      const w = Math.max(0.004, halfWidthBase * (0.28 + taper * 0.88) * (1 - t * 0.58));
       const perpX = -dirZ * twistCos + dirX * twistSin;
       const perpZ = dirX * twistCos + dirZ * twistSin;
 
-      // Dark holdfast root transitioning to sunlit translucent upper fronds
-      const shade = 0.40 + t * 0.68;
-      const tipLift = t > 0.72 ? 1.08 : 1.0;
+      // Dark holdfast root transitioning to natural olive-emerald translucent tips
+      const shade = 0.34 + t * 0.58;
+      const tipLift = t > 0.72 ? 1.06 : 1.0;
 
       for (const side of [-1, 1]) {
         positions.push(cx + perpX * side * w, y, cz + perpZ * side * w);
         normals.push(dirX * 0.45, 0.89, dirZ * 0.45);
-        colors.push(shade * 0.92 * tipLift, shade * 1.05 * tipLift, shade * 0.84);
+        colors.push(shade * 0.84 * tipLift, shade * 0.96 * tipLift, shade * 0.76);
         sway.push(Math.pow(t, 1.45));
       }
     }

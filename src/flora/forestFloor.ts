@@ -219,7 +219,7 @@ export class ForestFloor {
         z = (j + rng.next()) * tileSize;
       const s = this.terrain.sampleSurface(x, z);
       const above = s.h - this.terrain.waterLevel;
-      if (s.steep || above < 0.05 || above > 32) continue;
+      if (s.steep || above < 0.05 || above > 32 || this.terrain.isInRiverChannel(x, z, 1.0)) continue;
       const suit = fernSuitability(this.era.atmosphere.humidity, s.moisture, above, shade);
       const patch = k < 8;
       if (patch && !rng.chance(suit)) continue;
@@ -231,7 +231,7 @@ export class ForestFloor {
           pz = z + rng.range(-spread, spread);
         if (Math.max(Math.abs(px), Math.abs(pz)) >= WORLD_HALF_SIZE - 1) continue;
         const { h, steep, nx, nz } = this.terrain.sampleSurface(px, pz);
-        if (steep || h < this.terrain.waterLevel + 0.03) continue;
+        if (steep || h < this.terrain.waterLevel + 0.03 || this.terrain.isInRiverChannel(px, pz, 1.2)) continue;
         const kind = patch
           ? k < 5 && l === 0 && rng.chance(0.58)
             ? 'shrub'

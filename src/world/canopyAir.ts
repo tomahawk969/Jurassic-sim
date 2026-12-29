@@ -106,13 +106,17 @@ export class CanopyAir {
     sky: SkyAtmosphereOutput,
     weather: WeatherState,
     heightAbove: number,
+    underwaterBlend = 0,
   ) {
     const dt = Math.max(0, time - this.previous);
     this.previous = time;
     this.flow.x += weather.windDirectionX * weather.windStrength * dt * 0.67;
     this.flow.y += weather.windDirectionZ * weather.windStrength * dt * 0.67;
+    const airMask = Math.max(0, 1 - underwaterBlend * 1.6);
     const visibility =
-      (1 - THREE.MathUtils.smoothstep(heightAbove, 10, 25)) * (1 - weather.rainIntensity);
+      (1 - THREE.MathUtils.smoothstep(heightAbove, 10, 25)) *
+      (1 - weather.rainIntensity) *
+      airMask;
     const strength = sky.sunIntensity * 0.48 * visibility;
     const u = this.motes.material.uniforms;
     u.uTime.value = time;

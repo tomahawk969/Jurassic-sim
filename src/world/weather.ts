@@ -299,9 +299,11 @@ export class WeatherSystem {
     simTimeSeconds: number,
     cameraPosition: THREE.Vector3,
     fogColor: THREE.Color,
+    underwaterBlend = 0,
   ): void {
+    const airVisibility = Math.max(0, 1 - underwaterBlend * 1.8);
     const rain = this.state.rainIntensity;
-    if (rain <= 0.02 || this.rainDropCount === 0) {
+    if (rain <= 0.02 || this.rainDropCount === 0 || airVisibility <= 0.02) {
       this.rainLines.visible = false;
     } else {
       this.rainLines.visible = true;
@@ -317,7 +319,7 @@ export class WeatherSystem {
 
       this.scratchRainColor.copy(fogColor).lerp(RAIN_HIGHLIGHT_COLOR, 0.35);
       this.rainMaterial.color.copy(this.scratchRainColor);
-      this.rainMaterial.opacity = Math.min(0.65, 0.14 + rain * 0.44);
+      this.rainMaterial.opacity = Math.min(0.65, 0.14 + rain * 0.44) * airVisibility;
 
       const minX = cameraPosition.x - RAIN_BOX_HALF_XZ;
       const minY = cameraPosition.y + RAIN_BOX_MIN_Y_OFFSET;
@@ -356,10 +358,11 @@ export class WeatherSystem {
       this.rainPositionAttr.needsUpdate = true;
     }
 
-    if (this.state.lightningFlash > 0.04 && this.state.lastLightning !== null) {
+    if (this.state.lightningFlash > 0.04 && this.state.lastLightning !== null && airVisibility > 0.15) {
       const flicker = 0.82 + 0.18 * Math.sin(simTimeSeconds * 70);
       this.boltLine.visible = true;
-      this.boltMaterial.opacity = Math.min(0.95, this.state.lightningFlash * 0.95 * flicker);
+      this.boltMaterial.opacity =
+        Math.min(0.95, this.state.lightningFlash * 0.95 * flicker) * airVisibility;
     } else {
       this.boltLine.visible = false;
     }

@@ -21,10 +21,13 @@ import { createEmptyRecord, FaunaSimulation } from '../src/fauna/faunaSimulation
 import { FloraSimulation } from '../src/flora/floraSimulation';
 import { I18n } from '../src/ui/i18n';
 import { MinimapController, type MinimapFrame } from '../src/ui/minimap';
-import type { SkyAtmosphereOutput } from '../src/world/sky';
+import { AnimalTraces } from '../src/world/animalTraces';
+import { CanopyAir } from '../src/world/canopyAir';
+import { SkySystem, type SkyAtmosphereOutput } from '../src/world/sky';
 import { TerrainSystem, WORLD_HALF_SIZE, WORLD_SIZE } from '../src/world/terrain';
 import { WaterSystem } from '../src/world/water';
 import { LivingWaterfront } from '../src/world/waterfront';
+import { WeatherSystem } from '../src/world/weather';
 
 function createIdleInputMock(): ExplorationInput {
   return {
@@ -869,6 +872,71 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
     } finally {
       (globalThis as unknown as { document: unknown }).document = origDocument;
       (globalThis as unknown as { window: unknown }).window = origWindow;
+    }
+  });
+
+  it('keeps waterfall/river channels clear of flora, skips surface ripples for deep-submerged fauna, and blends underwater atmosphere layers cleanly', () => {
+    const era = getEraConfig('cretaceous');
+    const seed = 'jurassic-valley-001';
+    const terrain = new TerrainSystem(seed, QUALITY_PRESETS.low, era);
+    const flora = new FloraSimulation(terrain, era, seed, QUALITY_PRESETS.low);
+    const fauna = new FaunaSimulation(terrain, flora, era, seed, QUALITY_PRESETS.low);
+    const traces = new AnimalTraces();
+    const sky = new SkySystem(era, seed, terrain.getVolcanoSummit(), QUALITY_PRESETS.low, terrain.waterLevel);
+    const water = new WaterSystem(terrain, era, QUALITY_PRESETS.low);
+    const weather = new WeatherSystem(era, seed, QUALITY_PRESETS.low);
+    const canopy = new CanopyAir(seed, era.atmosphere.humidity);
+
+    try {
+      // Zero trees or shrubs should ever spawn inside the waterfall cascade or river channel.
+      for (const plant of flora.getPool()) {
+        if (!plant.active) continue;
+        expect(terrain.isInRiverChannel(plant.x, plant.z, 1.0)).toBe(false);
+      }
+
+      // Deep-submerged aquatic fauna (leptocleidus well below waterLevel) must not emit surface water rings.
+      const lepto = fauna.getPool().find((a) => a.active && a.speciesId === 'leptocleidus');
+      expect(lepto).toBeDefined();
+      const deepSpot = terrain.getLakeInfo();
+      const deepGround = terrain.getHeightAt(deepSpot.center.x, deepSpot.center.y);
+      const wl = terrain.getEffectiveWaterLevel();
+      expect(wl - deepGround).toBeGreaterThan(3.5);
+      // Isolate only one deep-submerged leptocleidus moving horizontally at depth.
+      for (const a of fauna.getPool()) {
+        if (a.active && a.id !== lepto!.id) a.active = false;
+      }
+      lepto!.x = deepSpot.center.x;
+      lepto!.z = deepSpot.center.y;
+      lepto!.y = deepGround + 0.8;
+      const camPos = new THREE.Vector3(lepto!.x, lepto!.y + 1, lepto!.z + 6);
+      traces.update(1.0, terrain, fauna, camPos);
+      lepto!.x += 3.0;
+      traces.update(2.0, terrain, fauna, camPos);
+      const rippleMesh = traces.group.children[1] as THREE.InstancedMesh;
+      expect(rippleMesh.count).toBe(0);
+
+      // Underwater atmosphere blending hides above-water sunbeams/rain/clouds cleanly without throwing.
+      const mockWeather = createMockWeather();
+      mockWeather.rainIntensity = 0.85;
+      const mockAtmo = createMockAtmosphere();
+      const underColor = new THREE.Color('#0d3b3e');
+      sky.setUnderwaterBlend(1, underColor);
+      water.update(5.0, mockAtmo, mockWeather, 0, 1, underColor, 0.048);
+      weather.updateVisuals(5.0, camPos, underColor, 1);
+      canopy.update(5.0, camPos, 'medium', flora.getPool(), sky.sunDirection, mockAtmo, mockWeather, 2.0, 1);
+      const beams = canopy.group.getObjectByName('Canopy sunlight')!;
+      const rain = weather.group.getObjectByName('RainStreaks')!;
+      expect(beams.visible).toBe(false);
+      expect(rain.visible).toBe(false);
+    } finally {
+      canopy.dispose();
+      weather.dispose();
+      water.dispose();
+      sky.dispose();
+      traces.dispose();
+      fauna.dispose();
+      flora.dispose();
+      terrain.dispose();
     }
   });
 });
