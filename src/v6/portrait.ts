@@ -6,6 +6,7 @@ import type { Motion } from './motion';
 export type Model = ReturnType<typeof sculpt>;
 export type Frame = {
   brightness?: number;
+  swim?: number;
   yaw: number;
   center: number[];
   span: number;
@@ -36,7 +37,7 @@ export function portrait(
     weights = g.attributes.skinWeight.array;
   const v = new Float32Array(p.length * 2);
   const m = new Float32Array(16);
-  return ({ yaw, center, span, motion, brightness = 1 }) => {
+  return ({ yaw, center, span, motion, brightness = 1, swim = 0 }) => {
     const w = canvas.width,
       h = canvas.height;
     if (w !== layer.width || h !== layer.height) {
@@ -63,14 +64,14 @@ export function portrait(
       ctx.fillRect(-1, -1, 2, 2);
       ctx.restore();
     }
-    shade(0, 0, -0.14 * size, 2.32 * size, 0.32);
+    shade(0, 0, -0.14 * size, 2.32 * size, 0.32 * (1 - swim));
     for (const point of motion.contacts)
       shade(
         point.x + 0.09 * size,
         0,
         point.z,
         0.54 * size,
-        0.62 * Math.max(0, 1.1 - (point.y * 2) / size),
+        0.62 * (1 - swim) * Math.max(0, 1.1 - (point.y * 2) / size),
       );
     raster.clear((512 * frequency) / scale);
     const matrices = rig.boneMatrices!;

@@ -45,21 +45,26 @@ export function poseLegs(
 }
 
 /**
- * Adds a single symmetric up/down hydrofoil stroke morph target for paired
+ * Adds a symmetric stroke and span correction for paired
  * aquatic flippers (`limbsA` = front pair, `limbsB` = rear pair) without
  * applying terrestrial foot-plant deformation.
  */
 export function prepareFlippers(geo: THREE.BufferGeometry): void {
   const p = geo.getAttribute('position');
+  const fold = new THREE.BufferAttribute(new Float32Array(3 * p.count), 3);
   const flap = new THREE.BufferAttribute(new Float32Array(3 * p.count), 3);
   for (let i = 0; i < p.count; i += 1) {
     const absX = Math.abs(p.getX(i));
     const span = Math.max(0, absX - 0.16);
-    flap.setY(i, span * 0.68);
+    // Project the span onto the lateral axis during a power stroke.
+    // A fixed shoulder and inward-travelling tip keep the blade from stretching.
+    const reach = Math.max(0, absX - 0.26);
+    fold.setX(i, -Math.sign(p.getX(i)) * reach * 0.164);
+    flap.setY(i, reach * 0.568);
     flap.setZ(i, -span * 0.12);
   }
   geo.morphTargetsRelative = true;
-  geo.morphAttributes.position = [flap];
+  geo.morphAttributes.position = [flap, fold];
 }
 
 /**
@@ -74,4 +79,5 @@ export function poseFlippers(mesh: THREE.InstancedMesh, slot: number, strokeWeig
   const k = slot * map.image.width;
   data[k] = 1;
   data[k + 1] = strokeWeight;
+  data[k + 2] = strokeWeight * strokeWeight;
 }

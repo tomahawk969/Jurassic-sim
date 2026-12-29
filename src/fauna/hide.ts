@@ -41,7 +41,8 @@ export function makeHide(): THREE.DataTexture {
       const edge = Math.sqrt(second) - Math.sqrt(first);
       const crown = THREE.MathUtils.smoothstep(edge, 0.005, 0.19);
       const grain = noise() - 0.5;
-      const h = crown * (0.69 + 0.18 * tone - 0.27 * first) + 0.07 * grain;
+      const keel = THREE.MathUtils.smoothstep(tone, 0.68, 0.98) * Math.exp(-4.3 * first);
+      const h = crown * (0.63 + 0.142 * tone - 0.275 * first + 0.18 * keel) + 0.073 * grain;
       const mottle =
         0.51 +
         0.18 * Math.sin(u * 2 + Math.sin(v * 3)) +
@@ -49,7 +50,7 @@ export function makeHide(): THREE.DataTexture {
         0.1 * Math.cos(u * 8 + v * 3);
       const k = 4 * (x + y * size);
       pixels[k] = Math.max(0, h * 255);
-      pixels[k + 1] = 255 * (0.1 + 0.36 * crown + 0.4 * tone + 0.16 * grain);
+      pixels[k + 1] = 255 * (0.13 + 0.32 * crown + 0.34 * tone + 0.105 * keel + 0.16 * grain);
       pixels[k + 2] = 255 * mottle;
       pixels[k + 3] = 255;
     }

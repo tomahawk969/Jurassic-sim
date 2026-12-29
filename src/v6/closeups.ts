@@ -17,6 +17,7 @@ interface Instance {
 // Share geometry and maps across the herd, but never the skeleton. Keep a
 // pool per species sized to the peak number seen at close range in this era.
 export class Closeups {
+  private wet?: MeshStandardMaterial;
   private material?: MeshStandardMaterial;
   private readonly templates = new Map<string, SkinnedMesh>();
   private readonly pool = new Map<string, Instance[]>();
@@ -29,7 +30,13 @@ export class Closeups {
     let source = this.templates.get(spec.id);
     if (!source) {
       this.material ??= skinMaterial();
-      source = skinned(dinosaur(spec), true, this.material);
+      const water = spec.locomotion === 'aquatic' || spec.locomotion === 'semiaquatic';
+      if (water && !this.wet) {
+        this.wet = this.material.clone();
+        this.wet.roughness = 0.49;
+        this.wet.normalScale.setScalar(0.68);
+      }
+      source = skinned(dinosaur(spec), true, water ? this.wet : this.material);
       this.templates.set(spec.id, source);
     }
     const mesh = clone(source) as SkinnedMesh;
@@ -38,7 +45,14 @@ export class Closeups {
     this.parent.add(mesh);
     return { mesh, rig: { nodes, rig: mesh.skeleton }, motion: new Motion(), serial: -1, slot: -1 };
   }
-  draw(spec: FaunaSpeciesConfig, a: FaunaRecord, scale: number, dt: number, shadow: boolean) {
+  draw(
+    spec: FaunaSpeciesConfig,
+    a: FaunaRecord,
+    scale: number,
+    dt: number,
+    shadow: boolean,
+    swim: number,
+  ) {
     let instances = this.pool.get(spec.id);
     if (!instances) this.pool.set(spec.id, (instances = []));
     let item =
@@ -61,7 +75,19 @@ export class Closeups {
     mesh.scale.setScalar(scale);
     motion.step(dt, action);
     motion.stride = a.stridePhase;
-    poseSpecies(spec, rig, motion);
+    // Earlier simulation branches expose heading but no steering channels.
+    const steering = a as FaunaRecord & { turnRate?: number; lookTurn?: number; tailTurn?: number };
+    poseSpecies(
+      spec,
+      rig,
+      motion,
+      {
+        turnRate: steering.turnRate ?? 0,
+        lookTurn: steering.lookTurn ?? 0,
+        tailTurn: steering.tailTurn ?? 0,
+      },
+      swim,
+    );
   }
   dispose() {
     for (const instances of this.pool.values())
@@ -76,6 +102,7 @@ export class Closeups {
     this.material?.map?.dispose();
     this.material?.normalMap?.dispose();
     this.material?.dispose();
+    this.wet?.dispose();
     this.pool.clear();
     this.templates.clear();
   }
