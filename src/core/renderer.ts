@@ -291,6 +291,21 @@ export class RendererManager {
       );
     bloomPass.materialHighPassFilter.needsUpdate = true;
     const outputPass = new OutputPass();
+    // Defense-in-depth: sanitize non-finite HDR texels (NaN/Inf) in readBuffer before
+    // tone mapping so an isolated NaN fragment on any GPU can never corrupt OutputPass.
+    outputPass.material.fragmentShader =
+      outputPass.material.fragmentShader.replace(
+        'gl_FragColor = texture2D( tDiffuse, vUv );',
+        `vec4 texel = texture2D( tDiffuse, vUv );
+        bool rgbFinite =
+          (texel.r >= -65504.0 && texel.r <= 65504.0) &&
+          (texel.g >= -65504.0 && texel.g <= 65504.0) &&
+          (texel.b >= -65504.0 && texel.b <= 65504.0);
+        texel.rgb = rgbFinite ? clamp(texel.rgb, vec3(0.0), vec3(64.0)) : vec3(0.0);
+        texel.a = (texel.a >= 0.0 && texel.a <= 1.0) ? texel.a : 1.0;
+        gl_FragColor = texel;`,
+      );
+    outputPass.material.needsUpdate = true;
 
     composer.addPass(renderPass);
     composer.addPass(bloomPass);

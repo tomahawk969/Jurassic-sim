@@ -46,6 +46,12 @@ interface CandidateMatch {
   distSq: number;
 }
 
+interface ExclusionZone {
+  x: number;
+  z: number;
+  radiusSq: number;
+}
+
 /**
  * Spatial grid-accelerated flora ecosystem simulator managing a pre-allocated
  * pool of 8,000 plant records across 5-stage lifecycles and wind/water dispersal.
@@ -109,6 +115,7 @@ export class FloraSimulation {
 
   private readonly spawnPoint: THREE.Vector3;
   private readonly volcanoSummit: THREE.Vector3;
+  private readonly exclusionZones: ExclusionZone[];
   private readonly scratchFlow = new THREE.Vector2();
   private readonly scratchCandidates: CandidateMatch[] = [];
   private readonly scratchTopSlots = new Int32Array(TOP_K_SCRATCH_CAPACITY);
@@ -130,10 +137,32 @@ export class FloraSimulation {
   private countOld = 0;
   private countDead = 0;
 
-  constructor(terrain: TerrainSystem, era: EraConfig, seed: string, quality: QualityPresetConfig) {
+  constructor(
+    terrain: TerrainSystem,
+    era: EraConfig,
+    seed: string,
+    quality: QualityPresetConfig,
+    exclusionZones: ReadonlyArray<{ x: number; z: number; radius: number }> = [],
+  ) {
     this.terrain = terrain;
     this.seed = seed;
     this.quality = quality;
+    this.exclusionZones = [];
+    for (let i = 0; i < exclusionZones.length; i += 1) {
+      const zone = exclusionZones[i];
+      if (
+        zone.radius > 0 &&
+        Number.isFinite(zone.x) &&
+        Number.isFinite(zone.z) &&
+        Number.isFinite(zone.radius)
+      ) {
+        this.exclusionZones.push({
+          x: zone.x,
+          z: zone.z,
+          radiusSq: zone.radius * zone.radius,
+        });
+      }
+    }
     this.speciesList = getFloraSpeciesForEra(era);
     this.layerCounts = [
       this.cellCanopyCounts,
@@ -1195,11 +1224,28 @@ export class FloraSimulation {
     );
   }
 
+  private isInsideExclusionZone(x: number, z: number): boolean {
+    const zones = this.exclusionZones;
+    for (let i = 0; i < zones.length; i += 1) {
+      const zone = zones[i];
+      const dx = x - zone.x;
+      const dz = z - zone.z;
+      if (dx * dx + dz * dz <= zone.radiusSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private passesCheapSiteCheck(
     x: number,
     z: number,
     species: FloraSpeciesConfig,
   ): boolean {
+    if (this.isInsideExclusionZone(x, z)) {
+      return false;
+    }
+
     const vdx = x - this.volcanoSummit.x;
     const vdz = z - this.volcanoSummit.z;
     if (vdx * vdx + vdz * vdz < VOLCANO_CRATER_EXCLUDE_RADIUS_SQ) {
@@ -1233,6 +1279,9 @@ export class FloraSimulation {
     species: FloraSpeciesConfig,
     seasonMoistureMultiplier: number,
   ): boolean {
+    if (this.isInsideExclusionZone(x, z)) {
+      return false;
+    }
     if (sample.waterDepth > 0 || sample.height < sample.waterLevel + 0.08) {
       return false;
     }

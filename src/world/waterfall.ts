@@ -252,7 +252,7 @@ export class HeadwaterWaterfall {
 
       const fadeIn = smoothstep(0.0, 0.2, t);
       const fadeOut = 1.0 - smoothstep(0.38, 1.0, t);
-      this.mistAlphaArray[i] = 0.15 * fadeIn * fadeOut * wetBoost;
+      this.mistAlphaArray[i] = 0.09 * fadeIn * fadeOut * wetBoost;
     }
 
     this.mistMesh.instanceMatrix.needsUpdate = true;
@@ -640,12 +640,13 @@ function createWaterfallMistMaterial(era: EraConfig): THREE.ShaderMaterial {
       varying float vFogDepth;
 
       void main() {
-        float soft = pow(max(dot(normalize(vNormalDir), normalize(vViewDir)), 0.0), 1.55);
+        float soft = pow(max(dot(normalize(vNormalDir), normalize(vViewDir)), 0.0), 2.25);
         float alpha = soft * vAlpha;
         if (alpha < 0.005) discard;
 
-        vec3 col = mix(uSkyColor * 0.78, vec3(0.68, 0.74, 0.78), 0.55) + uSunColor * 0.14;
-        col = min(col, vec3(0.8));
+        vec3 ambientMist = mix(uSkyColor, uFogColor, 0.36) * 0.80;
+        vec3 col = mix(ambientMist, vec3(0.66, 0.73, 0.78), 0.44) + uSunColor * 0.10;
+        col = min(col, vec3(0.74));
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
 

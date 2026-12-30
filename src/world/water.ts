@@ -282,6 +282,12 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
       const float WATER_PI = 3.14159265;
       const float FLOW_TILE_SIZE = 5.5;
 
+      // Fixed rotation matrices (+37 deg, -53 deg) and exact transposes for gradient pull-back.
+      const mat2 ROT_P37 = mat2(0.79863551, 0.60181502, -0.60181502, 0.79863551);
+      const mat2 ROT_P37_T = mat2(0.79863551, -0.60181502, 0.60181502, 0.79863551);
+      const mat2 ROT_M53 = mat2(0.60181502, -0.79863551, 0.79863551, 0.60181502);
+      const mat2 ROT_M53_T = mat2(0.60181502, 0.79863551, -0.79863551, 0.60181502);
+
       float hash21(vec2 p) {
         p = fract(p * vec2(123.34, 456.21));
         p += dot(p, p + 45.32);
@@ -332,26 +338,28 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         vec2 id = floor(p);
         float t = fract(time * timeRate + hash21(id));
         float d = length(cell);
-        float edgeMask = smoothstep(0.0, 0.035, d) * (1.0 - smoothstep(0.32, 0.48, d));
+        float edgeMask = smoothstep(0.0, 0.07, d) * (1.0 - smoothstep(0.24, 0.44, d));
         if (edgeMask <= 0.001) {
           return vec2(0.0);
         }
+        float lifeMask = smoothstep(0.0, 0.12, t) * (1.0 - t);
         float phase = (d - t * 0.45) * freq;
-        float env = exp(-d * 7.5) * (1.0 - t) * edgeMask;
-        float dRingDd = (freq * cos(phase) - 7.5 * sin(phase)) * env;
+        float env = exp(-d * 9.5) * lifeMask * edgeMask;
+        float dRingDd = (freq * cos(phase) - 9.5 * sin(phase)) * env;
         vec2 radialDir = cell / max(d, 1e-4);
         return radialDir * (dRingDd * scale);
       }
 
       // Subtle concentric raindrop ripple interference gradient when raining.
       vec2 rainRippleGrad(vec2 xz, float time) {
-        vec2 gA = rainRingGrad(xz * 0.55, 0.55, 1.45, 36.0, time);
-        vec2 gB = rainRingGrad(xz * 0.78 + vec2(0.37, 0.61), 0.78, 1.72, 34.0, time);
+        vec2 gA = rainRingGrad(xz * 0.55, 0.55, 1.38, 24.0, time);
+        vec2 gB = ROT_P37_T * rainRingGrad(ROT_P37 * xz * 0.78 + vec2(0.37, 0.61), 0.78, 1.64, 22.0, time);
         return (gA + gB) * 0.5;
       }
 
       // Anisotropic flow-aligned ripple gradient inside one local tile cell,
-      // returned in flow-basis coordinates (dH/dalong, dH/dacross).
+      // combining 3 rotated non-harmonic dual-phase advected octaves and pulling
+      // each octave's gradient back into flow-basis coordinates (dH/dalong, dH/dacross).
       vec2 riverCellGrad(
         vec2 rel,
         vec2 cellId,
@@ -367,23 +375,27 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float across = dot(rel, flowPerp);
         vec2 cellSeed = hash22(cellId) * 47.0;
 
-        // Primary elongated current lanes advected strictly downstream.
-        float u0 = along * 0.55 - adv0;
-        float u1 = along * 0.55 - adv1;
-        float vCoord = across * 1.25;
+        // Subtle downstream elongation without creating parallel horizontal stripes.
+        vec2 aniso = vec2(0.85, 1.35);
+        vec2 base0 = vec2(along - adv0, across) * aniso;
+        vec2 base1 = vec2(along - adv1, across) * aniso;
 
-        vec2 p0 = vec2(u0, vCoord) + cellSeed;
-        vec2 p1 = vec2(u1, vCoord) + cellSeed + vec2(17.3, 9.1);
-        vec2 gP = valueNoiseGrad(p0) * w0 + valueNoiseGrad(p1) * w1;
-        vec2 gradPrimary = vec2(gP.x * 0.55, gP.y * 1.25);
+        // Octave 0 (0 deg, scale 0.31): broad advected current swells.
+        vec2 p0 = base0 * 0.31 + cellSeed;
+        vec2 p1 = base1 * 0.31 + cellSeed + vec2(17.3, 9.1);
+        vec2 g0 = (valueNoiseGrad(p0) * w0 + valueNoiseGrad(p1) * w1) * 0.31;
 
-        // Secondary finer downstream wavelets riding at the exact same current velocity.
-        vec2 q0 = vec2(u0 * 2.35 + 4.1, across * 1.95 - 3.7) + cellSeed;
-        vec2 q1 = vec2(u1 * 2.35 + 4.1, across * 1.95 - 3.7) + cellSeed + vec2(17.3, 9.1);
-        vec2 gQ = valueNoiseGrad(q0) * w0 + valueNoiseGrad(q1) * w1;
-        vec2 gradDetail = vec2(gQ.x * 1.2925, gQ.y * 1.95);
+        // Octave 1 (+37 deg, scale 0.67): mid-scale cross-chop pulled back via ROT_P37_T.
+        vec2 q0 = (ROT_P37 * base0) * 0.67 + cellSeed + vec2(5.4, -8.2);
+        vec2 q1 = (ROT_P37 * base1) * 0.67 + cellSeed + vec2(22.7, 0.9);
+        vec2 g1 = (ROT_P37_T * (valueNoiseGrad(q0) * w0 + valueNoiseGrad(q1) * w1)) * 0.67;
 
-        return gradPrimary * 0.62 + gradDetail * (0.30 * detailFade);
+        // Octave 2 (-53 deg, scale 1.43 * detailFade): fine wavelets pulled back via ROT_M53_T.
+        vec2 r0 = (ROT_M53 * base0) * 1.43 + cellSeed + vec2(-11.7, 4.9);
+        vec2 r1 = (ROT_M53 * base1) * 1.43 + cellSeed + vec2(5.6, 14.0);
+        vec2 g2 = (ROT_M53_T * (valueNoiseGrad(r0) * w0 + valueNoiseGrad(r1) * w1)) * (1.43 * detailFade);
+
+        return (g0 * 0.92 + g1 * 0.46 + g2 * 0.20) * aniso;
       }
 
       // Coherent directional river ripple gradient using variance-preserving 2x2 local tiles
@@ -400,8 +412,8 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float phase1 = fract(time * 0.24 + 0.5);
         float w0 = sin(WATER_PI * phase0);
         float w1 = sin(WATER_PI * phase1);
-        float adv0 = flowSpeed * 3.2 * phase0;
-        float adv1 = flowSpeed * 3.2 * phase1;
+        float adv0 = flowSpeed * 5.2 * phase0;
+        float adv1 = flowSpeed * 5.2 * phase1;
 
         vec2 g = xz / FLOW_TILE_SIZE;
         vec2 i0 = floor(g);
@@ -420,71 +432,56 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           riverCellGrad((f - vec2(0.0, 1.0)) * FLOW_TILE_SIZE, i0 + vec2(0.0, 1.0), flowDir, flowPerp, adv0, adv1, w0, w1, detailFade) * w01 +
           riverCellGrad((f - vec2(1.0, 1.0)) * FLOW_TILE_SIZE, i0 + vec2(1.0, 1.0), flowDir, flowPerp, adv0, adv1, w0, w1, detailFade) * w11;
 
-        gradBasis *= tileNorm * 0.72;
+        gradBasis *= tileNorm * 0.82;
         return flowDir * gradBasis.x + flowPerp * gradBasis.y;
       }
 
-      // Single wind-weighted directional lake swell gradient along a fixed world axis
-      // (avoids rotating world-space UVs when wind direction shifts over time).
-      vec2 windAlignedSwellGrad(
-        vec2 xz,
-        vec2 axis,
-        vec2 windDir,
-        float freq,
-        float speed,
-        float amp,
-        float time
-      ) {
-        float proj = dot(axis, windDir);
-        vec2 dir = proj >= 0.0 ? axis : -axis;
-        float weight = proj * proj;
-        float dWave = cos(dot(xz, dir) * freq - time * speed) * (freq * amp * weight);
-        return dir * dWave;
-      }
-
-      // Calm wind-driven lake ripple gradient aligned with prevailing breeze and
-      // gentle lake circulation, with ambient swells suppressed in river currents.
+      // Calm wind-driven lake ripple gradient combining 3 rotated, non-harmonic
+      // dual-phase advected octaves (0 deg, +37 deg, -53 deg) pulled back to world XZ
+      // via exact transpose matrices so lighting stays physically consistent and stripe-free.
       vec2 lakeRippleGrad(
         vec2 xz,
         vec2 flow,
-        float flowSpeed,
         vec2 windDir,
         float windStrength,
         float time,
         float detailFade
       ) {
-        float phase0 = fract(time * 0.14);
-        float phase1 = fract(time * 0.14 + 0.5);
-        float w0 = sin(WATER_PI * phase0);
-        float w1 = sin(WATER_PI * phase1);
-
         float windRate = 0.34 + 0.28 * clamp(windStrength, 0.0, 2.0);
-        vec2 drift = (windDir * windRate + flow * 1.45) * 1.9;
+        vec2 drift = (windDir * windRate + flow * 1.45) * 2.2;
 
-        vec2 p0 = xz * 0.50 - drift * phase0;
-        vec2 p1 = xz * 0.50 - drift * phase1 + vec2(17.3, 9.1);
-        vec2 gP = valueNoiseGrad(p0) * w0 + valueNoiseGrad(p1) * w1;
+        // Staggered dual-phase cycles prevent synchronized cross-fade pulsing.
+        float p0a = fract(time * 0.14);
+        float p1a = fract(time * 0.14 + 0.5);
+        float w0a = sin(WATER_PI * p0a);
+        float w1a = sin(WATER_PI * p1a);
 
-        vec2 q0 = p0 * 2.15 + vec2(3.4, -5.2);
-        vec2 q1 = p1 * 2.15 + vec2(3.4, -5.2);
-        vec2 gQ = valueNoiseGrad(q0) * w0 + valueNoiseGrad(q1) * w1;
+        float p0b = fract(time * 0.17 + 0.33);
+        float p1b = fract(time * 0.17 + 0.83);
+        float w0b = sin(WATER_PI * p0b);
+        float w1b = sin(WATER_PI * p1b);
 
-        vec2 grad = gP * (0.50 * 0.65) + gQ * (0.50 * 2.15 * 0.35 * detailFade);
-        grad *= 0.78;
+        float p0c = fract(time * 0.21 + 0.67);
+        float p1c = fract(time * 0.21 + 0.17);
+        float w0c = sin(WATER_PI * p0c);
+        float w1c = sin(WATER_PI * p1c);
 
-        // Suppress lake ambient swells proportionally to river flowSpeed so currents
-        // never fight the calm lake wave grid.
-        float ambientMask = 1.0 - smoothstep(0.15, 0.55, flowSpeed);
-        if (ambientMask > 0.001) {
-          float swellAmp = 0.36 * (0.85 + 0.25 * clamp(windStrength, 0.0, 2.0));
-          // Three fixed axes spaced 60 deg apart keep sum(proj^2) == 1.5 for any wind angle.
-          vec2 s0 = windAlignedSwellGrad(xz, vec2(0.965926, 0.258819), windDir, 1.08, 0.98, 0.22, time);
-          vec2 s1 = windAlignedSwellGrad(xz, vec2(0.258819, 0.965926), windDir, 1.24, 1.10, 0.19, time);
-          vec2 s2 = windAlignedSwellGrad(xz, vec2(-0.707107, 0.707107), windDir, 0.92, 0.82, 0.18, time);
-          grad += (s0 + s1 + s2) * swellAmp * ambientMask;
-        }
+        // Octave 0 (0 deg, scale 0.31): broad non-periodic wind swell.
+        vec2 a0 = (xz - drift * p0a) * 0.31;
+        vec2 a1 = (xz - drift * p1a) * 0.31 + vec2(17.3, 9.1);
+        vec2 g0 = (valueNoiseGrad(a0) * w0a + valueNoiseGrad(a1) * w1a) * 0.31;
 
-        return grad;
+        // Octave 1 (+37 deg, scale 0.67): mid-scale cross-ripples pulled back via ROT_P37_T.
+        vec2 b0 = (ROT_P37 * (xz - drift * p0b)) * 0.67 + vec2(5.4, -8.2);
+        vec2 b1 = (ROT_P37 * (xz - drift * p1b)) * 0.67 + vec2(22.7, 0.9);
+        vec2 g1 = (ROT_P37_T * (valueNoiseGrad(b0) * w0b + valueNoiseGrad(b1) * w1b)) * 0.67;
+
+        // Octave 2 (-53 deg, scale 1.43 * detailFade): fine surface wavelets pulled back via ROT_M53_T.
+        vec2 c0 = (ROT_M53 * (xz - drift * p0c)) * 1.43 + vec2(-11.7, 4.9);
+        vec2 c1 = (ROT_M53 * (xz - drift * p1c)) * 1.43 + vec2(5.6, 14.0);
+        vec2 g2 = (ROT_M53_T * (valueNoiseGrad(c0) * w0c + valueNoiseGrad(c1) * w1c)) * (1.43 * detailFade);
+
+        return g0 * 0.92 + g1 * 0.46 + g2 * 0.19;
       }
 
       // Flow-aligned rapids whitewater sample inside one local tile cell.
@@ -570,7 +567,6 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           lakeGrad = lakeRippleGrad(
             vWorldPos.xz,
             vFlow,
-            flowSpeed,
             uWindDirection,
             uWindStrength,
             uTime,
@@ -598,11 +594,11 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         vec2 rippleGrad = (lakeGrad * lw + riverGrad * rw) * blendNorm;
 
         if (uRainIntensity > 0.01) {
-          rippleGrad += rainRippleGrad(vWorldPos.xz, uTime) * (uRainIntensity * 0.18);
+          rippleGrad += rainRippleGrad(vWorldPos.xz, uTime) * (uRainIntensity * 0.075);
         }
 
         float bumpBase = mix(0.048, 0.088, clamp(flowSpeed * 0.9, 0.0, 1.0));
-        float bumpStrength = bumpBase * (1.0 + clamp(uWindStrength, 0.0, 2.0) * 0.16 + uRainIntensity * 0.45);
+        float bumpStrength = bumpBase * (1.0 + clamp(uWindStrength, 0.0, 2.0) * 0.16 + uRainIntensity * 0.22);
         vec3 N = normalize(vec3(-rippleGrad.x * bumpStrength, 1.0, -rippleGrad.y * bumpStrength));
 
         // Beer-Lambert depth-graded water palette across 0-18m bathymetry:
@@ -683,9 +679,15 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           vec3 spectralTrans = exp(-vec3(0.32, 0.14, 0.16) * opticalDepth);
           float absorbFactor = 1.0 - exp(-0.22 * opticalDepth);
 
-          float midBlend = smoothstep(0.35, 3.8, waterDepth);
-          float deepBlend = smoothstep(4.0, 10.5, waterDepth);
-          float abyssBlend = smoothstep(11.0, 17.5, waterDepth);
+          // Subtle low-frequency world-space noise breaks up bathymetric contour bands.
+          float depthColorNoise =
+            (valueNoise(vWorldPos.xz * 0.095 + vec2(4.1, -7.3)) - 0.5) * 1.15 +
+            (valueNoise(ROT_P37 * vWorldPos.xz * 0.23 - vec2(2.7, 5.9)) - 0.5) * 0.45;
+          float colorDepth = max(waterDepth + depthColorNoise * smoothstep(0.15, 1.4, waterDepth), 0.0);
+
+          float midBlend = smoothstep(0.4, 4.2, colorDepth);
+          float deepBlend = smoothstep(3.0, 9.8, colorDepth);
+          float abyssBlend = smoothstep(7.5, 15.5, colorDepth);
           vec3 baseWater = mix(shallowColor, midColor, midBlend);
           baseWater = mix(baseWater, deepColor, deepBlend);
           baseWater = mix(baseWater, abyssColor, abyssBlend);
@@ -716,13 +718,14 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           vec3 skyReflect = mix(uSkyHorizonColor, uSkyTopColor, pow(max(skyElev, 1e-4), 0.6));
           surfaceColor = mix(baseWater, skyReflect, fresnel * 0.74);
 
-          // Solar specular glint across ripples (softened at steep overhead angles so Bloom never blows out).
+          // Solar specular glint across ripples (softened at steep overhead angles and during rain).
           float specMask = smoothstep(-0.02, 0.25, vDepth);
           if (sunStrength > 0.005 && L.y > -0.05) {
             vec3 H = normalize(L + V);
             float ndoth = max(dot(N, H), 0.0);
             float glanceWeight = mix(0.42, 1.0, smoothstep(0.08, 0.55, 1.0 - ndotv));
-            float specTight = pow(ndoth, 260.0) * 0.78 * glanceWeight;
+            float rainSpecDamp = 1.0 - clamp(uRainIntensity, 0.0, 1.0) * 0.35;
+            float specTight = pow(ndoth, 260.0) * 0.78 * glanceWeight * rainSpecDamp;
             float specBroad = pow(ndoth, 36.0) * 0.10 * glanceWeight;
             surfaceColor += uSunColor * (specTight + specBroad) * specMask * sunStrength;
           }

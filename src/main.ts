@@ -147,7 +147,12 @@ function createWorld(
   const landmarks = new WorldLandmarks(terrain, era, seed, quality);
   const waterfall = new HeadwaterWaterfall(terrain, era, seed, quality);
   const waterfront = new LivingWaterfront(terrain, era, seed, quality);
-  const forestFloor = new ForestFloor(terrain, era, quality.level);
+  const forestFloor = new ForestFloor(
+    terrain,
+    era,
+    quality.level,
+    landmarks.getExclusionZones(),
+  );
   const traces = new AnimalTraces();
   const canopy = new CanopyAir(seed, era.atmosphere.humidity);
   const water = new WaterSystem(terrain, era, quality);
@@ -163,7 +168,13 @@ function createWorld(
   if (weatherMode !== 'auto') {
     weatherSystem.setMode(weatherMode);
   }
-  const floraSimulation = new FloraSimulation(terrain, era, seed, quality);
+  const floraSimulation = new FloraSimulation(
+    terrain,
+    era,
+    seed,
+    quality,
+    landmarks.getExclusionZones(),
+  );
   const floraRenderer = new FloraRenderer(floraSimulation, era, quality);
   const faunaSimulation = new FaunaSimulation(
     terrain,

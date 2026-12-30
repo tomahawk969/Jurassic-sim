@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { QUALITY_PRESETS } from '../src/core/quality';
 import { getEraConfig } from '../src/data/eras/eraRegistry';
-import type { EraId, WeatherState } from '../src/data/types';
+import type { EraId, FloraEnvironmentState, WeatherState } from '../src/data/types';
+import { FloraSimulation } from '../src/flora/floraSimulation';
 import { HorizonSkirt } from '../src/world/horizonSkirt';
 import { WorldLandmarks } from '../src/world/landmarks';
 import type { SkyAtmosphereOutput } from '../src/world/sky';
@@ -184,5 +185,125 @@ describe('Map Realism & Living Waterfront (A+B)', () => {
 
     cretWaterfront.dispose();
     cretTerrain.dispose();
+  });
+
+  it('enforces hot-spring exclusion zones in FloraSimulation, high-res HotSpringRim normals, and soft WaterfallMist alpha across all eras', () => {
+    const eras: EraId[] = ['triassic', 'jurassic', 'cretaceous'];
+    const sunDir = new THREE.Vector3(0.45, 0.72, 0.4).normalize();
+
+    for (const eraId of eras) {
+      const era = getEraConfig(eraId);
+      expect(era.rules.allowGrass).toBe(false);
+      expect(era.rules.allowFlowers).toBe(eraId === 'cretaceous');
+
+      const seed = `batch8-${eraId}-001`;
+      const terrain = new TerrainSystem(seed, QUALITY_PRESETS.low, era);
+      const landmarks = new WorldLandmarks(terrain, era, seed, QUALITY_PRESETS.medium);
+      const zones = landmarks.getExclusionZones();
+      const hotSpringPos = landmarks.getHotSpringPosition();
+
+      expect(hotSpringPos).not.toBeNull();
+      expect(zones.length).toBeGreaterThanOrEqual(1);
+      expect(
+        zones.some(
+          (z) =>
+            z.radius >= 8 &&
+            hotSpringPos !== null &&
+            Math.hypot(z.x - hotSpringPos.x, z.z - hotSpringPos.z) < 0.01,
+        ),
+      ).toBe(true);
+
+      // HotSpringRim mesh: >= 384 vertices (64 segments x 6 rings) with finite unit normals
+      const rimObj = landmarks.group.getObjectByName('HotSpringRim');
+      expect(rimObj).toBeInstanceOf(THREE.Mesh);
+      const rimMesh = rimObj as THREE.Mesh;
+      const rimPos = rimMesh.geometry.getAttribute('position');
+      const rimNormal = rimMesh.geometry.getAttribute('normal');
+      expect(rimPos.count).toBeGreaterThanOrEqual(384);
+      expect(rimNormal.count).toBe(rimPos.count);
+      for (let i = 0; i < rimNormal.count; i += 1) {
+        const nx = rimNormal.getX(i);
+        const ny = rimNormal.getY(i);
+        const nz = rimNormal.getZ(i);
+        expect(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)).toBe(true);
+        const len = Math.hypot(nx, ny, nz);
+        expect(len).toBeGreaterThan(0.9);
+        expect(len).toBeLessThan(1.1);
+      }
+
+      // FloraSimulation with exclusion zones: zero active plants inside any zone initially & after stepping
+      const flora = new FloraSimulation(terrain, era, seed, QUALITY_PRESETS.low, zones);
+      expect(flora.getStats().totalActive).toBeGreaterThan(0);
+
+      const countPlantsInZones = (): number => {
+        let inside = 0;
+        const pool = flora.getPool();
+        for (let i = 0; i < pool.length; i += 1) {
+          const plant = pool[i];
+          if (!plant.active) {
+            continue;
+          }
+          for (let zIdx = 0; zIdx < zones.length; zIdx += 1) {
+            const zone = zones[zIdx];
+            const dx = plant.x - zone.x;
+            const dz = plant.z - zone.z;
+            if (dx * dx + dz * dz <= zone.radius * zone.radius) {
+              inside += 1;
+              break;
+            }
+          }
+        }
+        return inside;
+      };
+
+      expect(countPlantsInZones()).toBe(0);
+
+      const floraEnv: FloraEnvironmentState = {
+        seasonMoistureMultiplier: 1.0,
+        seasonGrowthMultiplier: 1.2,
+        seasonFoliageDryness: 0.1,
+        rainIntensity: 0.25,
+        sunlightLevel: 0.9,
+        windDirectionX: 0.8,
+        windDirectionZ: 0.6,
+        windStrength: 0.65,
+        waterLevel: terrain.getEffectiveWaterLevel(),
+      };
+      for (let tick = 0; tick < 12; tick += 1) {
+        flora.step(0.5, floraEnv);
+      }
+      expect(countPlantsInZones()).toBe(0);
+
+      // WaterfallMist peak aAlpha attribute <= 0.12 across clear and rainy updates
+      const waterfall = new HeadwaterWaterfall(terrain, era, seed, QUALITY_PRESETS.high);
+      const mistObj = waterfall.group.getObjectByName('WaterfallMist');
+      expect(mistObj).toBeInstanceOf(THREE.InstancedMesh);
+      const mistMesh = mistObj as THREE.InstancedMesh;
+      const alphaAttr = mistMesh.geometry.getAttribute('aAlpha');
+      expect(alphaAttr).toBeDefined();
+
+      let peakAlpha = 0;
+      for (const rain of [0, 0.5, 1.0]) {
+        const weather = createMockWeather(rain);
+        const atmo = createMockAtmosphere(0.85);
+        for (const t of [0.5, 1.4, 2.3, 3.7, 5.2]) {
+          waterfall.update(t, weather, atmo, sunDir, 0.15);
+          for (let i = 0; i < mistMesh.count; i += 1) {
+            const a = alphaAttr.getX(i);
+            expect(Number.isFinite(a)).toBe(true);
+            if (a > peakAlpha) {
+              peakAlpha = a;
+            }
+          }
+        }
+      }
+      expect(peakAlpha).toBeGreaterThan(0);
+      expect(peakAlpha).toBeLessThanOrEqual(0.12);
+
+      waterfall.dispose();
+      flora.dispose();
+      landmarks.dispose();
+      terrain.dispose();
+    }
   });
 });

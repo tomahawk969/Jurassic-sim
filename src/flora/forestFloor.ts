@@ -153,12 +153,31 @@ export class ForestFloor {
   private level: QualityLevel;
   private readonly shade = new Float32Array(50 * 50);
   private nextSurvey = -1;
+  private readonly exclusionZones: { x: number; z: number; radius: number; radiusSq: number }[];
   constructor(
     private terrain: TerrainSystem,
     private era: EraConfig,
     level: QualityLevel,
+    exclusionZones: ReadonlyArray<{ x: number; z: number; radius: number }> = [],
   ) {
     this.level = level;
+    this.exclusionZones = [];
+    for (let i = 0; i < exclusionZones.length; i += 1) {
+      const zone = exclusionZones[i];
+      if (
+        zone.radius > 0 &&
+        Number.isFinite(zone.x) &&
+        Number.isFinite(zone.z) &&
+        Number.isFinite(zone.radius)
+      ) {
+        this.exclusionZones.push({
+          x: zone.x,
+          z: zone.z,
+          radius: zone.radius,
+          radiusSq: zone.radius * zone.radius,
+        });
+      }
+    }
     this.bark.onBeforeCompile = (shader) => {
       shader.vertexShader =
         'varying vec3 vWood;\n' +
@@ -206,6 +225,22 @@ export class ForestFloor {
     this.nextSurvey = -1;
   }
 
+  private isInsideExclusionZone(x: number, z: number, extraPad = 0): boolean {
+    const zones = this.exclusionZones;
+    for (let i = 0; i < zones.length; i += 1) {
+      const zone = zones[i];
+      const dx = x - zone.x;
+      const dz = z - zone.z;
+      if (extraPad <= 0) {
+        if (dx * dx + dz * dz <= zone.radiusSq) return true;
+      } else {
+        const r = zone.radius + extraPad;
+        if (dx * dx + dz * dz <= r * r) return true;
+      }
+    }
+    return false;
+  }
+
   private tile(i: number, j: number) {
     const key = i + 25 + (j + 25) * 50;
     const cached = this.tiles.get(key);
@@ -230,6 +265,7 @@ export class ForestFloor {
         const px = x + rng.range(-spread, spread),
           pz = z + rng.range(-spread, spread);
         if (Math.max(Math.abs(px), Math.abs(pz)) >= WORLD_HALF_SIZE - 1) continue;
+        if (this.isInsideExclusionZone(px, pz)) continue;
         const { h, steep, nx, nz } = this.terrain.sampleSurface(px, pz);
         if (steep || h < this.terrain.waterLevel + 0.03 || this.terrain.isInRiverChannel(px, pz, 1.2)) continue;
         const kind = patch
@@ -247,7 +283,15 @@ export class ForestFloor {
               : kind === 'wood'
                 ? rng.range(1.6, 4.8)
                 : rng.range(0.8, 1.55);
-        sites.push({ x: px, z: pz, y: h, nx, nz, yaw: rng.range(0, tau), size, hue: rng.next(), kind });
+        const yaw = rng.range(0, tau);
+        if (kind === 'wood') {
+          const mx = px + Math.sin(yaw) * size * 0.5;
+          const mz = pz + Math.cos(yaw) * size * 0.5;
+          const ex = px + Math.sin(yaw) * size;
+          const ez = pz + Math.cos(yaw) * size;
+          if (this.isInsideExclusionZone(mx, mz) || this.isInsideExclusionZone(ex, ez)) continue;
+        }
+        sites.push({ x: px, z: pz, y: h, nx, nz, yaw, size, hue: rng.next(), kind });
       }
     }
     this.tiles.set(key, sites);
@@ -369,6 +413,14 @@ export class ForestFloor {
     if (m.count >= m.instanceMatrix.count || radius < 0.005) return;
     const tx = x + Math.sin(yaw) * length,
       tz = z + Math.cos(yaw) * length;
+    if (
+      this.exclusionZones.length > 0 &&
+      (this.isInsideExclusionZone(x, z) ||
+        this.isInsideExclusionZone((x + tx) * 0.5, (z + tz) * 0.5) ||
+        this.isInsideExclusionZone(tx, tz))
+    ) {
+      return;
+    }
     const y = this.terrain.sampleSurface(x, z).h,
       dy = this.terrain.sampleSurface(tx, tz).h - y;
     if (Math.abs(dy) > length * 0.47 || (!root && y + dy < this.terrain.getEffectiveWaterLevel()))

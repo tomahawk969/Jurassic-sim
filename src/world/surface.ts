@@ -83,7 +83,7 @@ export function groundMaterial(
   humidity: number,
 ) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94 });
-  material.customProgramCacheKey = () => 'erosion-v4';
+  material.customProgramCacheKey = () => 'erosion-v5';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSoil = { value: tile };
     shader.uniforms.uWaterline = water;
@@ -143,8 +143,10 @@ export function groundMaterial(
       float above=p.y-uWaterline+.26*(loam.r-.5);
       float film=uRainFilm*(.53+.47*smoothstep(.31,.61,loam.r))*(1.-.58*cliff);
       float aboveAir=smoothstep(-.10,.08,above);
-      float riverbankWet=1.-smoothstep(-.06,.76,above);
-      float shoreWetGloss=riverbankWet*smoothstep(-.26,.05,above);
+      float wetBreakup=(broad.r-.5)*.22+(patchTex.r-.5)*.16+(loam.r-.5)*.18+(chips.r-.5)*.08;
+      float wetAbove=p.y-uWaterline+wetBreakup;
+      float riverbankWet=1.-smoothstep(-.04,.58,wetAbove);
+      float shoreWetGloss=riverbankWet*smoothstep(-.24,.06,wetAbove);
       float submergedDepth=max(0.,-above);
       vec2 local=(st-uWindow.xy)*uWindow.z;
       float shade=texture2D(uContact,local+.5).r*(1.-smoothstep(.4,.49,max(abs(local.x),abs(local.y))));
@@ -189,12 +191,12 @@ export function groundMaterial(
       diffuseColor.rgb*=mix(vec3(1.),litterTint,litter*.72);
       diffuseColor.rgb*=mix(vec3(1.),mossTint,moss);
       diffuseColor.rgb*=mix(vec3(1.),pebbleTint,clamp(aggregate*.86*gritMask+drySlope*strata*.32+beach*gravel*.24,0.,.88));
-      diffuseColor.rgb*=mix(vec3(1.),vec3(1.20,1.09,.94),beach*(1.-riverbankWet*.65));
+      diffuseColor.rgb*=mix(vec3(1.),vec3(1.20,1.09,.94),beach*(1.-riverbankWet*.75));
       diffuseColor.rgb*=mix(vec3(1.),strataTint,sedimentaryCliff*.46);
       diffuseColor.rgb*=(1.-bedSeam*.26*sedimentaryCliff);
       diffuseColor.rgb*=mix(vec3(1.),vec3(.72,.70,.69)+vec3(((rockFine.g-.5)*.22+rockFine.b*.14)*rockFineDistFade),screeZone*.48);
       diffuseColor.rgb*=max(.30,value)*mix(1.,.60+rock.g*.28+rockFine.g*(.12*rockFineDistFade)+rock.a*.26+bedding*.14*(1.-darkVolcanic*.72),cliff);
-      diffuseColor.rgb*=mix(vec3(1.),vec3(.54,.52,.48),clamp(riverbankWet*(.54+.26*(1.-loam.r)+.18*(1.-chips.g)),0.,1.));
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.45,.43,.39),clamp(riverbankWet*(.62+.24*(1.-loam.r)+.18*(1.-chips.g)),0.,1.));
       diffuseColor.rgb*=mix(vec3(1.),vec3(.62,.68,.66),smoothstep(.25,4.5,submergedDepth));
       diffuseColor.rgb*=(1.-.26*film*aboveAir)*(1.-shade);
       diffuseColor.rgb*=mix(vec3(1.),vec3(.82,1.14,.72),shade*damp*1.6);
