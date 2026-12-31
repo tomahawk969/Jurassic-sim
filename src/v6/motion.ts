@@ -92,7 +92,13 @@ export class Motion {
       this.weights[key] = damp(this.weights[key], Number(action === key), dt, 4.2);
     this.stride = (this.stride + dt * (this.weights.walk * 0.79 + this.weights.run * 1.59)) % 1;
   }
-  pose({ nodes: b, rig }: Rig, ground: Ground = flat, strideLength?: number) {
+  pose(
+    { nodes: b, rig }: Rig,
+    ground: Ground = flat,
+    strideLength?: number,
+    articulate?: () => void,
+    arc = 0,
+  ) {
     const { walk, run, watch, feed, drink, sleep } = this.weights;
     const t = this.time,
       v = walk + run,
@@ -100,7 +106,7 @@ export class Motion {
       down = feed + drink;
     const breathe = sin(t * 2.15);
     const lift = (0.037 * walk + 0.09 * run) * -cos(2 * phase + 0.5);
-    const hipY = 2.08 + lift - 0.1 * run - 0.35 * down - 1.191 * sleep;
+    const hipY = 2.08 + lift - 0.1 * run - 0.35 * down - 1.115 * sleep;
     b.hips.position.y = hipY;
     b.hips.position.z = 0.043 * v * sin(phase);
     b.chest.scale.set(1, 1 + 0.009 * breathe, 1 + 0.022 * breathe + 0.018 * run);
@@ -134,8 +140,9 @@ export class Motion {
     );
     b.jaw.rotation.z =
       -(
-        0.004 +
-        0.06 * run +
+        0.054 * walk +
+        0.026 * walk * breathe +
+        0.13 * run +
         0.29 * watch * (0.5 - 0.5 * cos(t * 2.6)) +
         feed * (0.13 + 0.108 * chew) +
         drink * (0.063 + 0.049 * sin(4 * t))
@@ -173,10 +180,7 @@ export class Motion {
       const f = (this.stride + 0.5 * i) % 1;
       const step = clearance(f, duty) * v;
       const x =
-        -0.1 +
-        travel * reach(f, duty) +
-        0.14 * sleep +
-        0.11 * s * (1 - v - sleep);
+        -0.1 + travel * (1 + s * arc) * reach(f, duty) + 0.14 * sleep + 0.11 * s * (1 - v - sleep);
       const z = s * 0.35;
       const angle = atan2(ground(x + 0.26, z) - ground(x - 0.08, z), 0.34);
       const y = ground(x, z) + 0.105 + step * (0.265 + 0.14 * run);
@@ -188,8 +192,16 @@ export class Motion {
       b['shin' + s].rotation.z = r.shin;
       b['ankle' + s].rotation.z = r.ankle;
       b['foot' + s].rotation.z = angle - (hock - meta) - step * 0.3;
-      b['thigh' + s].scale.z = 1 + 0.048 * v * cos(turn * f);
+      const stance = f < duty ? sin((Math.PI * f) / duty) ** 2 : 0;
+      const load = v * stance * (1 + 0.36 * run);
+      const thighWidth = 1 + 0.11 * s * arc * v + 0.084 * load - 0.021 * step;
+      const calfWidth = 1 + 0.052 * load - 0.016 * step;
+      // Cancel inherited lateral scale before the ankle and toes.
+      b['thigh' + s].scale.z = thighWidth;
+      b['shin' + s].scale.z = calfWidth / thighWidth;
+      b['ankle' + s].scale.z = 1 / calfWidth;
     }
+    articulate?.();
     b.hips.updateMatrixWorld(true);
     rig.update();
   }

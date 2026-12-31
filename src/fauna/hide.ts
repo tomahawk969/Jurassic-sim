@@ -1,3 +1,4 @@
+import { wrapLight } from '../v6/sheen';
 import * as THREE from 'three';
 
 // A periodic field of irregular scutes. Red stores relief, green pigment and
@@ -41,7 +42,8 @@ export function makeHide(): THREE.DataTexture {
       const edge = Math.sqrt(second) - Math.sqrt(first);
       const crown = THREE.MathUtils.smoothstep(edge, 0.005, 0.19);
       const grain = noise() - 0.5;
-      const h = crown * (0.69 + 0.18 * tone - 0.27 * first) + 0.07 * grain;
+      const keel = THREE.MathUtils.smoothstep(tone, 0.68, 0.98) * Math.exp(-4.3 * first);
+      const h = crown * (0.63 + 0.142 * tone - 0.275 * first + 0.18 * keel) + 0.073 * grain;
       const mottle =
         0.51 +
         0.18 * Math.sin(u * 2 + Math.sin(v * 3)) +
@@ -49,7 +51,7 @@ export function makeHide(): THREE.DataTexture {
         0.1 * Math.cos(u * 8 + v * 3);
       const k = 4 * (x + y * size);
       pixels[k] = Math.max(0, h * 255);
-      pixels[k + 1] = 255 * (0.1 + 0.36 * crown + 0.4 * tone + 0.16 * grain);
+      pixels[k + 1] = 255 * (0.13 + 0.32 * crown + 0.34 * tone + 0.105 * keel + 0.16 * grain);
       pixels[k + 2] = 255 * mottle;
       pixels[k + 3] = 255;
     }
@@ -108,7 +110,11 @@ export function dress(
         weights /= max(dot(weights,vec3(1.)),0.0001);
         vec3 scales = sampleHide(hp, weights);
         vec3 patina = sampleHide(hp*.231 + vec3(.2,.17,.31), weights);
-        float pigment = hideDepth * (scales.g-.61) * .72 + (patina.b-.5)*.62 + (scales.b-.5)*.31;
+        // Fade relief as the projected diameter drops below a few pixels.
+        vec3 footprint = fwidth(hp);
+        float pixelSpan = max(footprint.x, max(footprint.y, footprint.z));
+        float scaleDetail = 1. - smoothstep(.006, .024, pixelSpan);
+        float pigment = scaleDetail * hideDepth * (scales.g-.61) * .72 + (patina.b-.5)*.62 + (scales.b-.5)*.31;
         diffuseColor.rgb *= 1. + pigment * vec3(1.05,1.,.91);
       `,
         )
@@ -116,7 +122,7 @@ export function dress(
           '#include <roughnessmap_fragment>',
           `
         #include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor + hideDepth*(.05-.3*scales.r),.42,.95);
+        roughnessFactor = clamp(roughnessFactor + hideDepth*scaleDetail*(.05-.3*scales.r),.42,.95);
       `,
         )
         .replace(
@@ -134,10 +140,11 @@ export function dress(
         vec3 grad = (dFdx(relief)*r1 + dFdy(relief)*r2) * sign(det) / max(abs(det), 1.e-6);
         float gLen = length(grad);
         if (gLen > 1.e-5) {
-          normal = normalize(normal - grad * min(1.0, 0.45 / gLen));
+          normal = normalize(normal - grad * scaleDetail * min(1.0, 0.45 / gLen));
         }
       `,
         );
+    shader.fragmentShader = wrapLight(shader.fragmentShader);
   };
-  material.customProgramCacheKey = () => 'jurassic-hide-v2';
+  material.customProgramCacheKey = () => 'jurassic-hide-v13';
 }

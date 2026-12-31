@@ -474,6 +474,10 @@ export interface FaunaRecord {
   vx: number;
   vz: number;
   heading: number;
+  /** Angular velocity (rad/s), anticipatory gaze and delayed tail bend (both signed units). */
+  turnRate: number;
+  lookTurn: number;
+  tailTurn: number;
   pitch: number;
   bank: number;
   scale: number;

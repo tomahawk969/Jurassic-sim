@@ -1,36 +1,93 @@
+import { fly } from './flight';
+import { paddle, waterAnimal } from './freshwater';
 import { Vector3 } from 'three';
 import type { FaunaRecord, FaunaSpeciesConfig } from '../data/types';
 import { clearance, contactFraction, reach, strideMetres } from '../fauna/gait';
 import { Motion, sides, type Rig, type Activity } from './motion';
-import { profiles } from './profiles';
+import { anatomy } from './profiles';
 import { kneeBend } from './species';
 
 const { sin, cos, hypot, atan2, PI } = Math;
 const turn = PI * 2;
 
-export function activity(a: FaunaRecord): Activity {
-  if (a.state === 'die' || a.state === 'sleep') return 'sleep';
+export function activity(a: FaunaRecord, spec?: FaunaSpeciesConfig): Activity {
+  const speed = Math.hypot(a.vx, a.vz);
+  // Roosting and basking include the approach to the resting place.
+  if (a.state === 'die') return 'sleep';
+  if (a.state === 'sleep') {
+    const approaching = spec?.locomotion === 'flying' || spec?.locomotion === 'semiaquatic';
+    return approaching && speed >= 0.03 ? 'walk' : 'sleep';
+  }
   if (a.mind.feeding > 0) {
     if (a.state === 'drink') return 'drink';
     if (a.state === 'graze') return 'feed';
   }
-  if (Math.hypot(a.vx, a.vz) < 0.03) return 'watch';
+  if (speed < 0.03) return 'watch';
+  if (a.state === 'hunt' && spec && speed < 1.25 * spec.walkSpeedMps) return 'walk';
   return a.state === 'hunt' || a.state === 'flee' ? 'run' : 'walk';
 }
 
 // The knee is the intersection of two circles centred on the hip and
 // planted foot. Reverse the bend for an elbow. Anchor the toe pad directly
 // so long strides never pull a planted foot out of contact.
-export function poseSpecies(spec: FaunaSpeciesConfig, rig: Rig, motion: Motion) {
-  const stride = strideMetres(spec.id, spec.bodyHeightM, spec.locomotion === 'biped');
-  if (spec.id === 'allosaurus') {
-    motion.pose(rig, undefined, stride);
+export function poseSpecies(
+  spec: FaunaSpeciesConfig,
+  rig: Rig,
+  motion: Motion,
+  turnState?: { turnRate: number; lookTurn: number; tailTurn: number },
+  swim = spec.locomotion === 'aquatic' ? 1 : 0,
+) {
+  // The outside feet travel a longer arc. Preserve the existing gait cycle and lift.
+  const yaw = turnState ? Math.tanh(turnState.turnRate / spec.turnSpeedRadps) : 0;
+  const arc = 0.215 * yaw;
+  const bend = () => {
+    if (!turnState) return;
+    const b = rig.nodes;
+    const weight = 1 - motion.weights.sleep - 0.72 * (motion.weights.feed + motion.weights.drink);
+    const rate = yaw * weight;
+    const aim = turnState.lookTurn * weight;
+    const shore = spec.locomotion === 'semiaquatic';
+    const turtle = spec.id === 'proganochelys';
+    // Crocodilian skulls stay closer to the spine in a swimming turn.
+    // Keep the turtle's shell rigid and let the neck and paddles do the work.
+    const gaze = shore && !turtle ? aim * (0.8 - 0.28 * swim) : aim;
+    if (!turtle) {
+      b.chest.rotation.y += rate * (shore ? 0.15 + 0.075 * swim : 0.145);
+      b.chest.rotation.x -= rate * 0.061;
+    }
+    b.neck.rotation.y += gaze * 0.245;
+    b.head.rotation.y += gaze * 0.165;
+    // Part of the lateral stroke becomes a sustained arc in a fast turn.
+    // The base follows the hips while the tip follows the delayed yaw.
+    const effort = shore ? Math.abs(rate) * swim : 0;
+    const arcScale = turtle ? 0.005 : shore ? 0.016 + 0.005 * swim : 0.016;
+    for (let j = 1; j <= 6; j++) {
+      const joint = b['tail' + j].rotation;
+      joint.y *= 1 - 0.52 * effort;
+      joint.y -= (rate * (6 - j) + turnState.tailTurn * weight * j) * arcScale;
+    }
+  };
+  if (spec.id === 'pterosaur' || (!spec.isDinosaur && waterAnimal(spec))) {
+    if (spec.id === 'pterosaur') fly(rig, motion);
+    else paddle(spec, rig, motion, swim, yaw);
+    bend();
+    rig.nodes.hips.updateMatrixWorld(true);
+    rig.rig.update();
     return;
   }
-  const p = profiles[spec.id],
+  const stride = strideMetres(
+    spec.id,
+    spec.bodyHeightM,
+    spec.locomotion === 'biped' || spec.id === 'spinosaurus',
+  );
+  if (spec.id === 'allosaurus') {
+    motion.pose(rig, undefined, stride, bend, arc);
+    return;
+  }
+  const p = anatomy[spec.id],
     b = rig.nodes;
   const { walk, run, feed, drink, sleep, watch } = motion.weights;
-  const speed = walk + run,
+  const speed = (walk + run) * (1 - swim),
     down = feed + drink;
   const time = motion.time,
     cycle = motion.stride * turn;
@@ -41,6 +98,8 @@ export function poseSpecies(spec: FaunaSpeciesConfig, rig: Rig, motion: Motion) 
     hip * ((0.018 + 0.022 * run) * speed * (1 + cos(cycle * 2 + 0.24)) + 0.079 * down);
   const sway = hip * (biped ? 0.026 : 0.014) * speed * sin(cycle);
   b.hips.position.set(0, hip - drop, sway);
+  b.hips.rotation.x = 0;
+  b.chest.rotation.set(0, 0, 0);
   b.chest.scale.set(1, 1 + 0.007 * sin(time * 2.1), 1 + 0.019 * sin(time * 2.1));
   const glance = sin(time * 1.52) * (0.039 + 0.198 * watch);
   const dip = p.bow * down + sleep * p.bow * 0.459;
@@ -57,7 +116,9 @@ export function poseSpecies(spec: FaunaSpeciesConfig, rig: Rig, motion: Motion) 
     -breathe + nod - 0.013 * speed * cos(cycle * 2) + dip * 0.65 - 0.056 * watch,
   );
   b.jaw.rotation.z = -(
-    0.026 * run +
+    (p.face === 'hunter' || p.face === 'blade' || p.face === 'long'
+      ? ((p.face === 'long' ? 0.072 : 0.046) + 0.022 * sin(time * 2.1)) * walk + 0.128 * run
+      : 0.026 * run) +
     (0.089 + 0.072 * cos(time * 6)) * feed +
     0.051 * drink +
     watch * (biped ? 0.207 : 0.077) * (0.5 + 0.5 * sin(time * 2.44))
@@ -85,7 +146,9 @@ export function poseSpecies(spec: FaunaSpeciesConfig, rig: Rig, motion: Motion) 
       const k = (front ? 'front' : 'back') + side;
       const phase = (motion.stride + i * 0.5 + (front ? 0.76 - 0.24 * run : 0)) % 1;
       const lift = clearance(phase, duty) * speed;
-      const dx = stride * speed * reach(phase, duty) + sleep * (front ? 0.18 : -0.116) * y;
+      const dx =
+        stride * speed * (1 + side * arc) * reach(phase, duty) +
+        sleep * (front ? 0.18 : -0.116) * y;
       const dy = -0.939 * y + drop + lift * y * (0.114 + 0.057 * run);
       const bend = kneeBend(p, front) * y;
       const len = hypot(dx, dy),
@@ -97,7 +160,10 @@ export function poseSpecies(spec: FaunaSpeciesConfig, rig: Rig, motion: Motion) 
         ky = (dy * along + dx * off) / len;
       b[k].position.z = side * spread - sway * 0.42;
       b[k].rotation.z = atan2(ky, kx) - atan2(-0.399 * y, bend);
-      b[k].scale.z = 1 + 0.047 * speed * cos(phase * turn);
+      const stance = phase < duty ? sin((PI * phase) / duty) ** 2 : 0;
+      const load = speed * stance * (1 + 0.36 * run);
+      b[k].scale.z = 1 + 0.11 * side * arc * speed + 0.084 * load - 0.021 * lift;
+      b[k + 'Knee'].scale.z = 1 + 0.052 * load - 0.016 * lift;
       b[k + 'Knee'].position.set(x + kx, y - hip + ky, side * spread - sway);
       b[k + 'Knee'].rotation.z = atan2(dy - ky, dx - kx) - atan2(-0.54 * y, -bend);
       b[k + 'Foot'].position.set(x + dx, y - hip + dy, side * spread - sway);
@@ -106,6 +172,25 @@ export function poseSpecies(spec: FaunaSpeciesConfig, rig: Rig, motion: Motion) 
       (motion.contacts[index] ??= new Vector3()).set(x + dx, y + dy - drop, side * spread);
     }
   }
+  if (swim > 0) {
+    const stroke = time * 2.94;
+    b.hips.rotation.x = swim * (0.018 + 0.047 * (walk + run)) * sin(stroke - 0.66);
+    for (let j = 1; j <= 6; j++)
+      b['tail' + j].rotation.y += swim * (0.029 + 0.095 * (walk + run)) * sin(stroke - j * 0.58);
+    for (const side of sides) {
+      const k = 'back' + side;
+      const kick = swim * (-1.235 + 0.086 * sin(stroke) * side);
+      for (const key of [k + 'Knee', k + 'Foot']) {
+        const { x, y } = b[key].position;
+        b[key].position.x = x * cos(kick) - y * sin(kick);
+        b[key].position.y = x * sin(kick) + y * cos(kick);
+        b[key].rotation.z += kick * (key.endsWith('Foot') ? 2.18 : 1);
+      }
+      b[k].rotation.z += kick;
+      b['arm' + side].rotation.z -= 0.86 * swim;
+    }
+  }
+  bend();
   b.hips.updateMatrixWorld(true);
   rig.rig.update();
 }

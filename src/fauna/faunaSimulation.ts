@@ -1,3 +1,4 @@
+import { cornerSpeed, immersion, settle, steer, steerShore, wrapAngle } from './steering';
 import {
   computeDiurnalDrives,
   computePackIntercept,
@@ -113,6 +114,9 @@ export class FaunaSimulation {
   private readonly slotDeterredTargetId = new Int16Array(POOL_CAPACITY);
   private readonly slotDeterredTargetGen = new Uint32Array(POOL_CAPACITY);
   private readonly slotDeterredTimer = new Float32Array(POOL_CAPACITY);
+  // Keep the chosen bypass direction briefly, without changing the animal's actual goal.
+  private readonly bypassHeading = new Float32Array(POOL_CAPACITY);
+  private readonly bypassTime = new Float32Array(POOL_CAPACITY);
   private readonly slotStalking = new Uint8Array(POOL_CAPACITY);
   private readonly slotPackRole = new Int8Array(POOL_CAPACITY);
   private readonly slotWaterKind: WaterSpotKind[] = new Array<WaterSpotKind>(POOL_CAPACITY).fill('lake');
@@ -169,7 +173,7 @@ export class FaunaSimulation {
   private fish = 12;
   private readonly routes = new Map<
     number,
-    { x: number; z: number; remaining: number; seconds: number; path: ReturnType<typeof detour> }
+    { x: number; z: number; remaining: number; seconds: number; retries: number; path: ReturnType<typeof detour> }
   >();
   readonly events: {
     id: number;
@@ -838,6 +842,9 @@ export class FaunaSimulation {
 
       // Run state machine update.
       record.stateTimer -= dt;
+      const lastHeading = record.heading;
+      const lastState = record.state;
+      this.bypassTime[slotId] = Math.max(0, this.bypassTime[slotId] - dt);
       const lastX = record.x;
       const lastZ = record.z;
       if (species.locomotion === 'flying') {
@@ -887,6 +894,15 @@ export class FaunaSimulation {
           isNight,
           allowHeavyQuery,
         );
+      }
+
+      if (record.state !== lastState) {
+        this.bypassTime[slotId] = 0;
+        this.routes.delete(slotId);
+      }
+      if (record.heading === lastHeading) {
+        settle(record, dt);
+        if (record.vx === 0 && record.vz === 0) record.bank *= Math.exp(-5 * dt);
       }
 
       if (species.locomotion !== 'flying' && species.locomotion !== 'aquatic') {
@@ -954,6 +970,12 @@ export class FaunaSimulation {
         const dz = record.z - threat.z;
         const dist = Math.hypot(dx, dz);
 
+        // A chase can outlast the initial alarm. Do not briefly resume wandering.
+        if (safe && threat.state === 'hunt' && this.getTargetAnimal(threat) === record &&
+            dist < species.sightRangeM) {
+          safe = false;
+          record.stateTimer = 2;
+        }
         // A healthy herd adult attempts to stand between a nearby calf and the threat.
         if (
           isHerbivore &&
@@ -988,11 +1010,7 @@ export class FaunaSimulation {
               );
             } else {
               record.vx = record.vz = 0;
-              const turn = species.turnSpeedRadps * dt;
-              record.heading = wrapAngle(
-                record.heading +
-                  clamp(wrapAngle(Math.atan2(-dx, -dz) - record.heading), -turn, turn),
-              );
+              steer(record, Math.atan2(-dx, -dz), species.turnSpeedRadps, dt);
             }
             return;
           }
@@ -1012,9 +1030,7 @@ export class FaunaSimulation {
 
           if (this.slotDefenseTimer[record.id] > 0 && dist < 16) {
             const faceHeading = Math.atan2(threat.x - record.x, threat.z - record.z);
-            const faceDiff = wrapAngle(faceHeading - record.heading);
-            const maxTurn = species.turnSpeedRadps * 1.25 * dt;
-            record.heading = wrapAngle(record.heading + clamp(faceDiff, -maxTurn, maxTurn));
+            steer(record, faceHeading, species.turnSpeedRadps * 1.25, dt);
             record.vx = 0;
             record.vz = 0;
             record.bank = lerp(record.bank, 0, Math.min(1, dt * 5));
@@ -1057,10 +1073,13 @@ export class FaunaSimulation {
         if (
           env.rainIntensity < 0.28 ||
           record.thirst > 0.88 ||
-          record.hunger > 0.88 ||
-          record.stateTimer <= 0
+          record.hunger > 0.88
         ) {
           this.enterWander(record, species);
+        } else if (record.stateTimer <= 0) {
+          // Reassess the weather under cover without taking a step back into the storm.
+          if (computeDiurnalDrives(species, env).preferStormShelter) record.stateTimer = 8;
+          else this.enterWander(record, species);
         }
         return;
       }
@@ -1167,6 +1186,7 @@ export class FaunaSimulation {
       if (!atWater && distance > reach) {
         m.feeding = 0;
         const next = this.resourceWaypoint(record, species, env.waterLevel, dt);
+        if (!next) return;
         this.moveTerrestrialToward(
           record,
           species,
@@ -1180,17 +1200,12 @@ export class FaunaSimulation {
       }
       record.vx = record.vz = 0;
       record.y = this.terrain.getHeightAt(record.x, record.z);
-      const turn = species.turnSpeedRadps * dt;
-      record.heading = wrapAngle(
-        record.heading +
-          clamp(
-            wrapAngle(
-              Math.atan2(record.targetX - record.x, record.targetZ - record.z) - record.heading,
-            ),
-            -turn,
-            turn,
-          ),
-      );
+      // Face the resource before lowering the head. Standing in water needs no pivot.
+      if (!atWater && distance > 0.15) {
+        const face = Math.atan2(record.targetX - record.x, record.targetZ - record.z);
+        steer(record, face, species.turnSpeedRadps, dt);
+        if (Math.abs(wrapAngle(face - record.heading)) > 0.45) return;
+      }
       m.feeding += dt;
       if (m.feeding < (drinking ? 2.6 : 3.2)) return;
       if (drinking) {
@@ -1360,7 +1375,9 @@ export class FaunaSimulation {
         target.state === 'flee' &&
         target.targetAnimalId === record.id &&
         target.targetAnimalGen === record.generation;
-      const stalking = isAmbush && packRole === 0 && dist > 22 && !preyFleeingMe;
+      // Separate entry and exit distances prevent gait flicker at striking range.
+      const stalking = isAmbush && packRole === 0 && !preyFleeingMe &&
+        dist > (this.slotStalking[record.id] ? 20 : 24);
       this.slotStalking[record.id] = stalking ? 1 : 0;
 
       const chaseSpeed =
@@ -1376,6 +1393,8 @@ export class FaunaSimulation {
         aimZ = this.packAimScratch.z;
       }
 
+      record.targetX = aimX;
+      record.targetZ = aimZ;
       this.moveTerrestrialToward(record, species, aimX, aimZ, chaseSpeed, dt, env.waterLevel);
       return;
     }
@@ -1398,7 +1417,8 @@ export class FaunaSimulation {
         this.enterSleep(record, false, 'shelter');
         return;
       }
-      if (record.mind.intent === 'shadeRest' && drives.preferShadeRest) {
+      if (record.mind.intent === 'shadeRest' && drives.preferShadeRest &&
+          record.energy < 0.9 && record.hunger < 0.78 && record.thirst < 0.78) {
         this.enterSleep(record, false, 'shadeRest');
         return;
       }
@@ -1425,6 +1445,20 @@ export class FaunaSimulation {
         record.targetZ = canopy.z;
         record.stateTimer = this.travelBudget(record, species);
       }
+    }
+
+    // End a leg within one stride of the waypoint, including on light-query ticks.
+    const arrived = Math.hypot(record.targetX - record.x, record.targetZ - record.z) <=
+      Math.max(1.2, species.bodyRadiusM, species.walkSpeedMps * dt * 1.2);
+    if (arrived) {
+      record.vx = record.vz = 0;
+      if (record.stateTimer > 0 && record.thirst < 0.78 && record.hunger < 0.8) {
+        record.stateTimer = 0;
+        record.mind.scanning = 0.7 + (record.id % 5) * 0.15;
+        return;
+      }
+      record.stateTimer = 0;
+      if (!allowHeavyQuery) return;
     }
 
     // Wander state: evaluate structured diurnal drives and select next purposeful behavior.
@@ -1608,6 +1642,10 @@ export class FaunaSimulation {
       }
       // 7. Purposeful herd migration, seasonal travel, waterfall visit, or predator territory patrol.
       this.pickTerrestrialWanderTarget(record, species, env);
+      if (record.stateTimer <= 0 || (record.mind.scanning > 0 && record.thirst < 0.78 && record.hunger < 0.8)) {
+        record.vx = record.vz = 0;
+        return;
+      }
     }
 
     const travelBoost =
@@ -1617,11 +1655,13 @@ export class FaunaSimulation {
           ? 1.08
           : 1.0;
 
+    const next = this.resourceWaypoint(record, species, env.waterLevel, dt);
+    if (!next) return;
     this.moveTerrestrialToward(
       record,
       species,
-      record.targetX,
-      record.targetZ,
+      next.x,
+      next.z,
       species.walkSpeedMps * travelBoost * rainSlow,
       dt,
       env.waterLevel,
@@ -2303,7 +2343,8 @@ export class FaunaSimulation {
 
       // Abort basking if the target sandbar became flooded or timeout expired while still in water.
       if (
-        (currentDepth > 0.02 && (targetGroundY <= waterLevel + 0.01 || record.stateTimer <= 0)) ||
+        (currentDepth > 0.02 && targetGroundY <= waterLevel + 0.01) ||
+        record.stateTimer <= 0 ||
         record.hunger > 0.86 ||
         env.rainIntensity > 0.65
       ) {
@@ -2314,11 +2355,16 @@ export class FaunaSimulation {
 
       // Walk/swim out onto the dry basking sandbar before settling down.
       if (currentDepth > 0.01 || distToBask > 3.5) {
+        const next = this.resourceWaypoint(record, species, waterLevel, dt);
+        if (!next) {
+          this.slotBaskCooldown[record.id] = 45;
+          return;
+        }
         this.moveSemiaquaticToward(
           record,
           species,
-          record.targetX,
-          record.targetZ,
+          next.x,
+          next.z,
           species.walkSpeedMps * 0.9 * rainSlow,
           dt,
           waterLevel,
@@ -2337,10 +2383,7 @@ export class FaunaSimulation {
       const wz = this.slotBaskWaterZ[record.id] - record.z;
       if (wx * wx + wz * wz > 0.25) {
         const faceH = Math.atan2(wx, wz);
-        const turn = species.turnSpeedRadps * 0.8 * dt;
-        record.heading = wrapAngle(
-          record.heading + clamp(wrapAngle(faceH - record.heading), -turn, turn),
-        );
+        steerShore(record, species, faceH, 0, dt);
       }
 
       if (record.stateTimer <= 0 || record.energy >= 0.95 || record.thirst > 0.82) {
@@ -2414,8 +2457,10 @@ export class FaunaSimulation {
         return;
       }
 
+      record.targetX = target.x;
+      record.targetZ = target.z;
       // Stealth cruise in water until striking range, then explosive ambush lunge.
-      const stalking = dist > 16;
+      const stalking = dist > (this.slotStalking[record.id] ? 14 : 18);
       this.slotStalking[record.id] = stalking ? 1 : 0;
       const chaseSpeed =
         (stalking ? species.walkSpeedMps * 1.2 : species.runSpeedMps) *
@@ -2480,11 +2525,13 @@ export class FaunaSimulation {
         const reach = Math.max(2.4, species.bodyRadiusM * 1.9);
         if (dist > reach) {
           record.mind.feeding = 0;
+          const next = this.resourceWaypoint(record, species, waterLevel, dt);
+          if (!next) return;
           this.moveSemiaquaticToward(
             record,
             species,
-            plant.x,
-            plant.z,
+            next.x,
+            next.z,
             species.walkSpeedMps * rainSlow,
             dt,
             waterLevel,
@@ -2495,6 +2542,11 @@ export class FaunaSimulation {
         record.vx = 0;
         record.vz = 0;
         record.y = this.terrain.getHeightAt(record.x, record.z);
+        if (dist > 0.15) {
+          const face = Math.atan2(plant.x - record.x, plant.z - record.z);
+          steerShore(record, species, face, immersion(species, waterLevel - record.y), dt);
+          if (Math.abs(wrapAngle(face - record.heading)) > 0.45) return;
+        }
         record.mind.feeding += dt;
         if (record.mind.feeding >= 2.6) {
           const meal = this.flora.browse(record.targetPlantId);
@@ -2515,11 +2567,13 @@ export class FaunaSimulation {
       const diving = dist < 9.5;
       if (dist > 5.0) {
         record.mind.feeding = 0;
+        const next = this.resourceWaypoint(record, species, waterLevel, dt);
+        if (!next) return;
         this.moveSemiaquaticToward(
           record,
           species,
-          record.targetX,
-          record.targetZ,
+          next.x,
+          next.z,
           species.walkSpeedMps * (isSpinosaurus ? 1.18 : 1.22) * rainSlow,
           dt,
           waterLevel,
@@ -2757,11 +2811,13 @@ export class FaunaSimulation {
       record.stateTimer = this.rng.range(8, 16);
     }
 
+    const next = this.resourceWaypoint(record, species, waterLevel, dt);
+    if (!next) return;
     this.moveSemiaquaticToward(
       record,
       species,
-      record.targetX,
-      record.targetZ,
+      next.x,
+      next.z,
       species.walkSpeedMps * rainSlow,
       dt,
       waterLevel,
@@ -2855,23 +2911,12 @@ export class FaunaSimulation {
     const stepDist = speed * dt;
     const lookAhead = Math.max(stepDist * 1.5, 4.5);
     const midStep = stepDist * 0.5;
-    let chosenHeading = desiredHeading;
-    let foundDeepDir = false;
-
-    for (let k = 0; k < STEER_OFFSETS.length; k += 1) {
-      const testH = desiredHeading + STEER_OFFSETS[k];
-      const sinH = Math.sin(testH);
-      const cosH = Math.cos(testH);
-      if (
-        this.isDeepWaterNavigable(record.x + sinH * midStep, record.z + cosH * midStep, waterLevel, 2.0) &&
-        this.isDeepWaterNavigable(record.x + sinH * stepDist, record.z + cosH * stepDist, waterLevel, 2.0) &&
-        (k >= 6 || this.isDeepWaterNavigable(record.x + sinH * lookAhead, record.z + cosH * lookAhead, waterLevel, 2.0))
-      ) {
-        chosenHeading = testH;
-        foundDeepDir = true;
-        break;
-      }
-    }
+    const route = this.clearHeading(record, desiredHeading, (sinH, cosH, probe) =>
+      this.isDeepWaterNavigable(record.x + sinH * midStep, record.z + cosH * midStep, waterLevel, 2.0) &&
+      this.isDeepWaterNavigable(record.x + sinH * stepDist, record.z + cosH * stepDist, waterLevel, 2.0) &&
+      (!probe || this.isDeepWaterNavigable(record.x + sinH * lookAhead, record.z + cosH * lookAhead, waterLevel, 2.0)));
+    const foundDeepDir = route !== undefined;
+    let chosenHeading = route ?? desiredHeading;
 
     if (!foundDeepDir) {
       // Steer straight back toward the nearest deep swim waypoint so it never beaches.
@@ -2883,16 +2928,14 @@ export class FaunaSimulation {
       }
     }
 
+    steer(record, chosenHeading, species.turnSpeedRadps, dt);
     const angleDiff = wrapAngle(chosenHeading - record.heading);
-    const maxTurn = species.turnSpeedRadps * dt;
-    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
-    record.heading = wrapAngle(record.heading + appliedTurn);
-    const turnRate = appliedTurn / Math.max(0.001, dt);
+    const turnRate = record.turnRate;
     record.bank = lerp(record.bank, clamp(-turnRate * 0.3, -0.42, 0.42), Math.min(1, dt * 5));
 
     const moveSin = Math.sin(record.heading);
     const moveCos = Math.cos(record.heading);
-    const turnScale = Math.max(0.35, Math.cos(angleDiff));
+    const turnScale = cornerSpeed(angleDiff);
     const fwdStep = stepDist * turnScale;
     const oldX = record.x;
     const oldZ = record.z;
@@ -2920,7 +2963,10 @@ export class FaunaSimulation {
           if (waterLevel - this.terrain.getHeightAt(nx, nz) >= Math.min(2.0, curDepth)) {
             record.x = nx;
             record.z = nz;
-            record.heading = Math.atan2(toDeepX, toDeepZ);
+            if (record.state === 'wander') {
+              record.targetX = deepSpot.x;
+              record.targetZ = deepSpot.z;
+            }
           }
         }
       }
@@ -2970,15 +3016,9 @@ export class FaunaSimulation {
   ): void {
     const curGroundY = this.terrain.getHeightAt(record.x, record.z);
     const curDepth = Math.max(0, waterLevel - curGroundY);
-    const swimThreshold = this.getSemiSwimDepthThreshold(species);
-    const inSwimWater = curDepth > swimThreshold;
-
-    // Faster, sleeker propulsion in deep water; deliberate stride on land.
-    const mediumScale = inSwimWater
-      ? 1.15
-      : species.archetype === 'spinosaurus'
-        ? 1.0
-        : 0.86;
+    const swim = immersion(species, curDepth);
+    const landScale = species.archetype === 'spinosaurus' ? 1 : 0.86;
+    const mediumScale = lerp(landScale, 1.15, swim);
     const speed = baseSpeed * mediumScale * (0.72 + 0.28 * Math.min(1, record.energy / 0.28));
 
     let dx = targetX - record.x;
@@ -3025,70 +3065,35 @@ export class FaunaSimulation {
 
     const desiredHeading = Math.atan2(dx, dz);
     const stepDist = speed * dt;
-    const lookAhead = Math.max(stepDist, Math.min(3.8, species.bodyRadiusM * 1.3));
-    let chosenHeading = desiredHeading;
-    let hasDirection = false;
+    // Look far enough ahead to turn before reaching a steep bank.
+    const lookAhead = Math.max(stepDist, Math.min(5, speed * 1.15 + species.bodyRadiusM * 0.65));
+    const route = this.clearHeading(record, desiredHeading, (sinH, cosH, probe) =>
+      this.isSemiaquaticNavigable(record.x + sinH * stepDist, record.z + cosH * stepDist, species, waterLevel) &&
+      (!probe || this.isSemiaquaticNavigable(record.x + sinH * lookAhead, record.z + cosH * lookAhead,
+        species, waterLevel)));
 
-    for (let k = 0; k < STEER_OFFSETS.length; k += 1) {
-      const testH = desiredHeading + STEER_OFFSETS[k];
-      const sinH = Math.sin(testH);
-      const cosH = Math.cos(testH);
-      const candX = record.x + sinH * stepDist;
-      const candZ = record.z + cosH * stepDist;
-      const probeX = record.x + sinH * lookAhead;
-      const probeZ = record.z + cosH * lookAhead;
-      if (
-        this.isSemiaquaticNavigable(candX, candZ, species, waterLevel) &&
-        (k >= 6 || this.isSemiaquaticNavigable(probeX, probeZ, species, waterLevel))
-      ) {
-        chosenHeading = testH;
-        hasDirection = true;
-        break;
-      }
-    }
-
-    const angleDiff = wrapAngle(chosenHeading - record.heading);
-    const maxTurn = species.turnSpeedRadps * (inSwimWater ? 1.15 : 1.0) * dt;
-    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
-    record.heading = wrapAngle(record.heading + appliedTurn);
-    record.bank = lerp(
-      record.bank,
-      clamp((-appliedTurn / Math.max(0.01, dt)) * (inSwimWater ? 0.16 : 0.08), -0.24, 0.24),
-      Math.min(1, dt * 6),
-    );
+    // When boxed in, face the escape route before moving. Never translate
+    // sideways toward the river independently of the animal's heading.
+    const rescue = route === undefined
+      ? this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 1.4)
+      : null;
+    const chosenHeading = route ?? (rescue
+      ? Math.atan2(rescue.x - record.x, rescue.z - record.z)
+      : desiredHeading);
+    const turnScale = steerShore(record, species, chosenHeading, swim, dt);
 
     const oldX = record.x;
     const oldZ = record.z;
-    if (hasDirection) {
-      const turnScale = Math.max(0.3, Math.cos(angleDiff));
-      const fwdStep = stepDist * turnScale;
-      const moveSin = Math.sin(record.heading);
-      const moveCos = Math.cos(record.heading);
-      const actualX = oldX + moveSin * fwdStep;
-      const actualZ = oldZ + moveCos * fwdStep;
-
-      if (this.isSemiaquaticNavigable(actualX, actualZ, species, waterLevel)) {
-        record.x = actualX;
-        record.z = actualZ;
-      } else {
-        const shortX = oldX + moveSin * (fwdStep * 0.4);
-        const shortZ = oldZ + moveCos * (fwdStep * 0.4);
-        if (this.isSemiaquaticNavigable(shortX, shortZ, species, waterLevel)) {
-          record.x = shortX;
-          record.z = shortZ;
-        }
-      }
-    } else {
-      // Nudge gently toward nearest river/lake swim spot if boxed in on shore.
-      const rescue = this.findNearestSwimSpot(oldX, oldZ, waterLevel, -1, 1.4);
-      if (rescue !== null) {
-        const rx = rescue.x - oldX;
-        const rz = rescue.z - oldZ;
-        const rLen = Math.hypot(rx, rz);
-        if (rLen > 0.05) {
-          record.x = clamp(oldX + (rx / rLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
-          record.z = clamp(oldZ + (rz / rLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
-        }
+    const step = Math.min(dist, stepDist * turnScale);
+    const moveSin = Math.sin(record.heading);
+    const moveCos = Math.cos(record.heading);
+    for (let scale = 1; scale >= 0.125; scale *= 0.5) {
+      const x = oldX + moveSin * step * scale;
+      const z = oldZ + moveCos * step * scale;
+      if (this.isSemiaquaticNavigable(x, z, species, waterLevel)) {
+        record.x = x;
+        record.z = z;
+        break;
       }
     }
 
@@ -3100,33 +3105,20 @@ export class FaunaSimulation {
     const depth = Math.max(0, waterLevel - groundY);
     const prevY = record.y;
 
-    if (depth <= swimThreshold) {
-      record.y = Math.max(groundY, lerp(record.y, groundY, Math.min(1, dt * 6.5)));
-      if (Math.abs(record.y - groundY) < 0.04) {
-        record.y = groundY;
-      }
-      const sampleStep = Math.max(1.2, species.bodyLengthM * 0.25);
-      const aheadY = this.terrain.getHeightAt(
-        record.x + Math.sin(record.heading) * sampleStep,
-        record.z + Math.cos(record.heading) * sampleStep,
-      );
-      const desiredPitch = clamp(-Math.atan2(aheadY - groundY, sampleStep), -0.32, 0.32);
-      record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 5));
-    } else {
-      const targetWaterY = this.getSemiTargetWaterY(species, groundY, waterLevel, depth, diving);
-      record.y = Math.max(groundY, lerp(record.y, targetWaterY, Math.min(1, dt * 2.8)));
-      const vy = (record.y - prevY) / Math.max(0.001, dt);
-      const horizSpeed = Math.hypot(record.vx, record.vz);
-      const desiredPitch = clamp(-Math.atan2(vy, Math.max(0.9, horizSpeed)), -0.34, 0.34);
-      record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 4.5));
-    }
-  }
-
-  private getSemiSwimDepthThreshold(species: FaunaSpeciesConfig): number {
-    if (species.archetype === 'spinosaurus') {
-      return 1.9;
-    }
-    return Math.max(0.35, species.bodyHeightM * 0.55);
+    const afloat = immersion(species, depth);
+    const floatY = this.getSemiTargetWaterY(species, groundY, waterLevel, depth, diving);
+    const targetY = lerp(groundY, floatY, afloat);
+    record.y = Math.max(groundY, lerp(record.y, targetY, 1 - Math.exp(-(9 - 5 * afloat) * dt)));
+    if (afloat === 0 && record.y - groundY < 0.04) record.y = groundY;
+    const sampleStep = Math.max(1.2, species.bodyLengthM * 0.25);
+    const aheadY = this.terrain.getHeightAt(
+      record.x + moveSin * sampleStep,
+      record.z + moveCos * sampleStep,
+    );
+    const landPitch = clamp(-Math.atan2(aheadY - groundY, sampleStep), -0.32, 0.32);
+    const vy = (record.y - prevY) / Math.max(0.001, dt);
+    const waterPitch = clamp(-Math.atan2(vy, Math.max(0.9, Math.hypot(record.vx, record.vz))), -0.34, 0.34);
+    record.pitch = lerp(record.pitch, lerp(landPitch, waterPitch, afloat), 1 - Math.exp(-5 * dt));
   }
 
   private getSemiTargetWaterY(
@@ -3251,8 +3243,11 @@ export class FaunaSimulation {
       const dist = Math.hypot(spot.x - record.x, spot.z - record.z);
       if (dist < 10) continue;
       // Favor smooth 16-85m cruising legs with low perceived risk.
-      const distPref = dist <= 85 ? 1 - Math.abs(dist - 42) / 52 : Math.max(0.1, 1 - (dist - 85) / 140);
-      const score = distPref * 25 + Math.min(3.5, depth) * 2 - risk(record.mind, spot.x, spot.z);
+      const distPref = Math.max(0, 1 - Math.abs(dist - 42) / 52);
+      const forward = ((spot.x - record.x) * Math.sin(record.heading) +
+        (spot.z - record.z) * Math.cos(record.heading)) / dist;
+      const score = distPref * 25 + forward * 7 + Math.min(3.5, depth) * 2 -
+        risk(record.mind, spot.x, spot.z);
       if (score > bestScore) {
         bestScore = score;
         best = spot;
@@ -3366,6 +3361,39 @@ export class FaunaSimulation {
     }
 
     return best;
+  }
+
+  // Search both sides of obstacles. Prefer continuing a viable detour over
+  // reversing at the next tree, but recheck the terrain on every step.
+  private clearHeading(
+    record: FaunaRecord,
+    desired: number,
+    clear: (sin: number, cos: number, probe: boolean) => boolean,
+  ): number | undefined {
+    const id = record.id;
+    const detouring = this.bypassTime[id] > 0;
+    const previous = this.bypassHeading[id];
+    if (detouring && clear(Math.sin(previous), Math.cos(previous), true)) return previous;
+    let best = -Infinity;
+    let chosen: number | undefined;
+    for (const offset of STEER_OFFSETS) {
+      const heading = desired + offset;
+      const score = Math.cos(offset) + 0.7 * Math.cos(heading - record.heading)
+        + (detouring ? 0.45 * Math.cos(heading - previous) : 0);
+      if (score <= best) continue;
+      if (!clear(Math.sin(heading), Math.cos(heading), Math.abs(offset) <= 1.5)) continue;
+      if (offset === 0) {
+        this.bypassTime[id] = 0;
+        return desired;
+      }
+      best = score;
+      chosen = heading;
+    }
+    if (chosen !== undefined) {
+      this.bypassHeading[id] = chosen;
+      this.bypassTime[id] = 0.85;
+    }
+    return chosen;
   }
 
   private moveTerrestrialToward(
@@ -3531,42 +3559,26 @@ export class FaunaSimulation {
 
     const stepDist = speed * dt;
     const lookAhead = Math.max(stepDist, Math.min(3.5, species.bodyRadiusM * 1.15));
-    let hasWalkableDirection = false;
-    let chosenHeading = desiredHeading;
-
-    for (let k = 0; k < STEER_OFFSETS.length; k += 1) {
-      const testHeading = desiredHeading + STEER_OFFSETS[k];
-      const sinH = Math.sin(testHeading);
-      const cosH = Math.cos(testHeading);
-      const candX = record.x + sinH * stepDist;
-      const candZ = record.z + cosH * stepDist;
-      const probeX = record.x + sinH * lookAhead;
-      const probeZ = record.z + cosH * lookAhead;
-
-      if (
-        this.isTerrestrialWalkable(candX, candZ, species, waterLevel, maxWaterAllowed) &&
-        (k >= 6 || this.isTerrestrialWalkable(probeX, probeZ, species, waterLevel, maxWaterAllowed))
-      ) {
-        chosenHeading = testHeading;
-        hasWalkableDirection = true;
-        break;
-      }
-    }
+    const route = this.clearHeading(record, desiredHeading, (sinH, cosH, probe) =>
+      this.isTerrestrialWalkable(record.x + sinH * stepDist, record.z + cosH * stepDist,
+        species, waterLevel, maxWaterAllowed) &&
+      (!probe || this.isTerrestrialWalkable(record.x + sinH * lookAhead, record.z + cosH * lookAhead,
+        species, waterLevel, maxWaterAllowed)));
+    const hasWalkableDirection = route !== undefined;
+    const chosenHeading = route ?? desiredHeading;
 
     // Smoothly turn toward chosen heading and advance along actual heading (no crab-walking).
+    steer(record, chosenHeading, species.turnSpeedRadps, dt);
     const angleDiff = wrapAngle(chosenHeading - record.heading);
-    const maxTurn = species.turnSpeedRadps * dt;
-    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
-    record.heading = wrapAngle(record.heading + appliedTurn);
     record.bank = lerp(
       record.bank,
-      clamp((-appliedTurn / Math.max(0.01, dt)) * 0.08, -0.18, 0.18),
+      clamp(-record.turnRate * 0.08, -0.18, 0.18),
       Math.min(1, dt * 6),
     );
 
     if (hasWalkableDirection) {
-      const turnSpeedScale = Math.max(0.28, Math.cos(angleDiff));
-      const forwardStep = stepDist * turnSpeedScale;
+      const turnSpeedScale = cornerSpeed(angleDiff);
+      const forwardStep = Math.min(dist, stepDist * turnSpeedScale);
       const moveSin = Math.sin(record.heading);
       const moveCos = Math.cos(record.heading);
       const oldX = record.x;
@@ -3589,13 +3601,7 @@ export class FaunaSimulation {
           record.vx = (record.x - oldX) / Math.max(0.001, dt);
           record.vz = (record.z - oldZ) / Math.max(0.001, dt);
         } else {
-          // Pivot briskly in place while turning away from shoreline/trunk/edge obstacles.
-          const extraTurn = clamp(
-            wrapAngle(chosenHeading - record.heading),
-            -maxTurn * 0.35,
-            maxTurn * 0.35,
-          );
-          record.heading = wrapAngle(record.heading + extraTurn);
+          // Hold position while steering clears the obstacle.
           record.vx = 0;
           record.vz = 0;
         }
@@ -3696,12 +3702,9 @@ export class FaunaSimulation {
     dz += sepZ * 14;
 
     const desiredHeading = Math.atan2(dx, dz);
-    const angleDiff = wrapAngle(desiredHeading - record.heading);
-    const maxTurn = species.turnSpeedRadps * dt;
-    const appliedTurn = clamp(angleDiff, -maxTurn, maxTurn);
-    record.heading = wrapAngle(record.heading + appliedTurn);
+    steer(record, desiredHeading, species.turnSpeedRadps, dt);
 
-    const turnRate = appliedTurn / Math.max(0.001, dt);
+    const turnRate = record.turnRate;
     record.bank = lerp(record.bank, clamp(-turnRate * 0.42, -0.58, 0.58), Math.min(1, dt * 4));
 
     // Slightly slower during thermal climbs and slightly faster while gliding downhill.
@@ -3823,23 +3826,21 @@ export class FaunaSimulation {
       if (!predatorSet.has(other.speciesId)) {
         continue;
       }
-      // Relaxed alert when predator is sleeping far away.
+      // A sleeping predator should not repeatedly scatter a passing herd.
+      if (other.state === 'sleep') continue;
       const effectiveRange =
         maxRange *
         Math.min(
           1,
           (0.68 + 0.2 * record.mind.caution + 0.12 * record.mind.stress) *
-            (other.state === 'sleep'
-              ? 0.24
-              : other.state !== 'hunt'
-                ? 0.52
-                : this.slotStalking[other.id]
-                  ? 0.72
-                  : 1),
+            (other.state !== 'hunt' ? 0.52 : this.slotStalking[other.id] ? 0.72 : 1),
         );
       const dx = other.x - record.x;
       const dz = other.z - record.z;
       const distSq = dx * dx + dz * dz;
+      // Recovery from a previous alarm never masks a pursuit or close contact.
+      if (other.state !== 'hunt' && distSq > 14 * 14 &&
+          (this.slotAlertTimer[record.id] > 0 || dx * other.vx + dz * other.vz > 0)) continue;
       if (distSq < effectiveRange * effectiveRange && distSq < bestDistSq) {
         bestDistSq = distSq;
         best = other;
@@ -3984,6 +3985,7 @@ export class FaunaSimulation {
     for (const p of candidates) {
       const spec = getFloraSpecies(p.speciesId);
       if (!spec || p.y < this.terrain.getEffectiveWaterLevel() - 0.12) continue;
+      if (risk(record.mind, p.x, p.z) >= 60) continue;
       const known =
         record.mind.food && Math.hypot(p.x - record.mind.food.x, p.z - record.mind.food.z) < 18;
       const preference = species.preferredFloraLayers.includes(spec.canopyLayer);
@@ -4012,13 +4014,27 @@ export class FaunaSimulation {
     const distance = Math.hypot(x - record.x, z - record.z);
     let route = this.routes.get(record.id);
     if (!route || route.x !== x || route.z !== z) {
-      route = { x, z, remaining: distance, seconds: 0, path: [] };
+      route = { x, z, remaining: distance, seconds: 0, retries: 0, path: [] };
       this.routes.set(record.id, route);
     }
     route.seconds += dt;
-    if (route.seconds > 6) {
-      if (distance > route.remaining - 1.5) {
+    if (route.seconds >= 3.5) {
+      if (distance > route.remaining - Math.min(1.2, species.walkSpeedMps * 1.5)) {
+        // One local detour, then remember the inaccessible patch and seek another.
+        if (route.retries > 0) {
+          record.mind.avoid = { x, z, ttl: 35 };
+          if (record.state === 'drink') record.mind.water = null;
+          this.enterWander(record, species);
+          record.vx = record.vz = 0;
+          record.stateTimer = 0;
+          record.mind.scanning = 1.25;
+          return null;
+        }
+        route.retries++;
+        this.bypassTime[record.id] = 0;
         route.path = detour(record, route, (px, pz) => {
+          if (species.locomotion === 'semiaquatic')
+            return this.isSemiaquaticNavigable(px, pz, species, water);
           const surface = this.terrain.sampleSurface(px, pz);
           return (
             Math.abs(px) < EDGE_LIMIT &&
@@ -4029,7 +4045,7 @@ export class FaunaSimulation {
             !this.flora.isBlockedByTree(px, pz, species.bodyRadiusM * 0.72)
           );
         });
-      }
+      } else route.retries = 0;
       route.remaining = distance;
       route.seconds = 0;
     }
@@ -4164,6 +4180,7 @@ export class FaunaSimulation {
         const ang = toAnimalAng + a * (Math.PI / 2);
         const sx = clamp(p.x + Math.cos(ang) * standDist, -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
         const sz = clamp(p.z + Math.sin(ang) * standDist, -EDGE_LIMIT + 10, EDGE_LIMIT - 10);
+        if (risk(record.mind, sx, sz) >= 60) continue;
         if (this.isTerrestrialWalkable(sx, sz, species, waterLevel, 0.02)) {
           bestScore = score;
           bestX = sx;
@@ -4496,6 +4513,7 @@ export class FaunaSimulation {
     danger(record.mind, threat.x, threat.z);
     record.mind.feeding = 0;
     record.mind.intent = 'none';
+    this.bypassTime[record.id] = 0;
     record.state = 'flee';
     this.setTargetAnimal(record, threat);
     record.targetX = threat.x;
@@ -4519,6 +4537,7 @@ export class FaunaSimulation {
     danger(record.mind, threat.x, threat.z);
     record.mind.feeding = 0;
     record.mind.intent = 'none';
+    this.bypassTime[record.id] = 0;
     record.state = 'flee';
     this.setTargetAnimal(record, threat);
     record.targetX = clamp(record.x + (dx / dist) * 42, -EDGE_LIMIT, EDGE_LIMIT);
@@ -4589,6 +4608,7 @@ export class FaunaSimulation {
     danger(record.mind, hazardX, hazardZ);
     record.mind.feeding = 0;
     record.mind.intent = 'evacuateHazard';
+    this.bypassTime[record.id] = 0;
     record.state = 'flee';
     this.clearTargetAnimal(record);
     record.targetPlantId = -1;
@@ -4641,6 +4661,7 @@ export class FaunaSimulation {
         (other.x - source.x) * (other.x - source.x) + (other.z - source.z) * (other.z - source.z);
       if (distSq <= 32 * 32) {
         const threatDist = Math.hypot(threat.x - other.x, threat.z - other.z);
+        if (this.slotAlertTimer[otherId] > 0 && threat.state !== 'hunt' && threatDist > 14) continue;
         if (
           isDefensiveHerbivore(other) &&
           threatDist < 14 &&
@@ -4656,6 +4677,7 @@ export class FaunaSimulation {
   }
 
   private enterWander(record: FaunaRecord, species: FaunaSpeciesConfig): void {
+    if (record.state === 'flee') this.slotAlertTimer[record.id] = 4;
     this.routes.delete(record.id);
     record.mind.feeding = 0;
     record.mind.roost = null;
@@ -4705,6 +4727,7 @@ export class FaunaSimulation {
     intent: FaunaIntent = 'none',
   ): void {
     record.state = 'sleep';
+    record.vx = record.vz = 0;
     record.mind.intent = intent;
     this.clearTargetAnimal(record);
     record.targetPlantId = -1;
@@ -4889,25 +4912,40 @@ export class FaunaSimulation {
       intent === 'herdMigrate' || intent === 'seasonalMigrate' || intent === 'bedDown'
         ? 16
         : Math.min(42, species.territoryRadiusM * 0.5);
+    // Prefer a clear route ahead within the selected herd/territory destination.
+    const forwardX = Math.sin(record.heading);
+    const forwardZ = Math.cos(record.heading);
+    let bestScore = -Infinity;
+    let travel = 0;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const angle = this.rng.range(0, Math.PI * 2);
       const dist = this.rng.range(4, spreadRadius);
       const tx = clamp(centerX + Math.cos(angle) * dist, -EDGE_LIMIT + 12, EDGE_LIMIT - 12);
       const tz = clamp(centerZ + Math.sin(angle) * dist, -EDGE_LIMIT + 12, EDGE_LIMIT - 12);
-      if (
-        risk(record.mind, tx, tz) < 8 &&
-        this.isTerrestrialWalkable(tx, tz, species, env.waterLevel, species.maxWaterDepthM)
-      ) {
-        record.targetX = tx;
-        record.targetZ = tz;
-        record.stateTimer = this.rng.range(6, 13);
-        return;
-      }
+      const dx = tx - record.x, dz = tz - record.z;
+      const length = Math.hypot(dx, dz);
+      const danger = risk(record.mind, tx, tz);
+      if (length < Math.max(4, species.bodyRadiusM * 2) || danger >= 8) continue;
+      const alignment = (dx * forwardX + dz * forwardZ) / length;
+      const score = alignment - danger * 0.18 - 0.45 * dist / spreadRadius;
+      if (score <= bestScore ||
+          !this.isTerrestrialWalkable(tx, tz, species, env.waterLevel, species.maxWaterDepthM)) continue;
+      const probe = Math.min(1, 4 / length);
+      if (!this.isTerrestrialWalkable(record.x + dx * probe, record.z + dz * probe,
+          species, env.waterLevel, species.maxWaterDepthM)) continue;
+      bestScore = score;
+      travel = length;
+      record.targetX = tx;
+      record.targetZ = tz;
     }
-
-    record.targetX = clamp(centerX, -EDGE_LIMIT + 18, EDGE_LIMIT - 18);
-    record.targetZ = clamp(centerZ, -EDGE_LIMIT + 18, EDGE_LIMIT - 18);
-    record.stateTimer = this.rng.range(4, 9);
+    if (travel === 0) {
+      record.targetX = record.x;
+      record.targetZ = record.z;
+      record.stateTimer = 0;
+      record.mind.scanning = 1.2;
+      return;
+    }
+    record.stateTimer = clamp(travel / species.walkSpeedMps + 1.5, 6, 16);
   }
 
   private pickFlightWanderTarget(record: FaunaRecord, waterLevel: number): void {
@@ -5820,11 +5858,8 @@ export class FaunaSimulation {
       y = clamp(lerp(minSub, maxSub, this.rng.range(0.28, 0.78)), minSub, maxSub);
     } else if (species.locomotion === 'semiaquatic') {
       const depth = Math.max(0, waterLevel - groundY);
-      const swimThreshold = this.getSemiSwimDepthThreshold(species);
-      y =
-        depth > swimThreshold
-          ? this.getSemiTargetWaterY(species, groundY, waterLevel, depth, false)
-          : groundY;
+      const floatY = this.getSemiTargetWaterY(species, groundY, waterLevel, depth, false);
+      y = lerp(groundY, floatY, immersion(species, depth));
     } else {
       y = groundY;
     }
@@ -5848,6 +5883,7 @@ export class FaunaSimulation {
     this.slotTargetGen[slotId] = 0;
     this.slotTargetScale[slotId] = adultScale;
 
+    this.bypassTime[slotId] = 0;
     this.routes.delete(slotId);
     record.mind = newMemory(this.rng.seed, ++this.serial);
     record.generation = nextGen;
@@ -5859,6 +5895,7 @@ export class FaunaSimulation {
     record.z = z;
     record.vx = 0;
     record.vz = 0;
+    record.turnRate = record.lookTurn = record.tailTurn = 0;
     record.heading = this.rng.range(-Math.PI, Math.PI);
     record.pitch = 0;
     record.bank = 0;
@@ -6012,6 +6049,9 @@ export function createEmptyRecord(id: number): FaunaRecord {
     vx: 0,
     vz: 0,
     heading: 0,
+    turnRate: 0,
+    lookTurn: 0,
+    tailTurn: 0,
     pitch: 0,
     bank: 0,
     scale: 1,
@@ -6054,13 +6094,6 @@ function clamp01(value: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
-}
-
-function wrapAngle(angle: number): number {
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
 }
 
 function isAmbushPredator(speciesId: string): boolean {

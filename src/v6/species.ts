@@ -2,7 +2,9 @@ import { Color, MathUtils } from 'three';
 import type { FaunaSpeciesConfig } from '../data/types';
 import { boneTree, sides } from './motion';
 import { sculpt, surface, type Loft, type Oval, type Row, type Tint, type Weights } from './sculpt';
-import { profiles, type Profile, type Socket } from './profiles';
+import { anatomy, type Profile, type Socket } from './profiles';
+import { flyingReptile } from './flight';
+import { freshwater, waterAnimal } from './freshwater';
 import { facialPlan } from './speciesHead';
 const { abs, sin, cos, exp } = Math;
 const smooth = (x: number) => MathUtils.smoothstep(x, 0, 1);
@@ -32,6 +34,20 @@ function pigments(spec: FaunaSpeciesConfig, p: Profile, face: ReturnType<typeof 
       return col
         .lerp(bone, 0.64 + up * 0.14)
         .multiplyScalar(0.82 + 0.24 * cloud + 0.104 * cos(a * 120 + b * 7));
+    if (tint === 'brow' && spec.id === 'spinosaurus' && y > 2.8 && x < 2.82) {
+      const sun = bell((y - 3.96) / 0.45) * bell((x - 0.1) / 1.63);
+      return col
+        .lerp(accent, 0.25 + 0.7 * smooth((y - 2.78) * 1.44))
+        .lerp(bone, 0.39 * sun)
+        .multiplyScalar(0.75 + 0.26 * cloud + 0.21 * cos(21 * x + 1.4 * y));
+    }
+    if (tint === 'brow' && (p.face === 'hunter' || p.face === 'blade' || p.face === 'long')) {
+      const [u, v] = face.local(x, y);
+      const wear = sin(u * 145 - v * 24 + 1.1 * cos(v * 27));
+      return col
+        .lerp(accent, 0.46 * smooth((v - 0.281) * 6.2))
+        .multiplyScalar(0.69 + 0.31 * cloud + 0.17 * wear);
+    }
     if (tint === 'brow')
       return col
         .lerp(accent, 0.73 + 0.25 * sin(8 * a + 3 * b))
@@ -39,19 +55,59 @@ function pigments(spec: FaunaSpeciesConfig, p: Profile, face: ReturnType<typeof 
     if (tint === 'lid') return col.lerp(accent, 0.42).multiplyScalar(0.81);
     if (tint === 'limb')
       return col
-        .lerp(dark, 0.64 * smooth(1 - b * 1.65) + 0.14 * (1 + cos(a * 6 + 9 * b + c)))
+        .lerp(
+          dark,
+          0.58 * smooth(1 - b * 1.65) +
+            0.16 * (1 + cos(a * 6 + 9 * b + c)) +
+            0.094 * sin(23 * b + 7 * a) * cos(14 * a + 9 * c),
+        )
         .multiplyScalar(0.74 + 0.45 * cloud);
     if (tint !== 'hide') {
       const [u, v] = face.local(x, y);
+      const hunterJaw = p.face === 'hunter' || p.face === 'long' || p.face === 'blade';
       const beak = p.face === 'beak' || p.face === 'bill';
       const eye = bell((v - 0.172 + 0.17 * (u - 0.241)) / 0.144) * bell((u - 0.204) / 0.299);
-      col.lerp(dark, 0.89 * eye).lerp(accent, 0.41 * smooth((v - 0.177) * 5));
-      if (tint === 'mandible' || tint === 'chin') col.lerp(belly, 0.39 + 0.31 * cloud);
+      col.lerp(dark, 0.89 * eye).lerp(accent, (hunterJaw ? 0.22 : 0.41) * smooth((v - 0.177) * 5));
+      if (tint === 'mandible' || tint === 'chin')
+        col.lerp(belly, (hunterJaw ? 0.13 : 0.23) + 0.22 * cloud + 0.29 * smooth((-v - 0.23) * 4));
+      const mask = bell((v - 0.169 + 0.45 * (u - 0.26)) / 0.099) * bell((u - 0.27) / 0.335);
+      col.lerp(dark, mask * 0.64);
+      col.lerp(
+        belly,
+        0.24 * bell((v - 0.064 + 0.58 * (u - 0.21)) / 0.058) * bell((u - 0.26) / 0.316),
+      );
       if (beak)
         col
           .lerp(bone, 0.83 * smooth((u - 0.711) * 6))
           .multiplyScalar(1 - 0.525 * smooth((u - 0.83) * 7));
-      return col.multiplyScalar(0.81 + 0.33 * cloud + 0.106 * cos(81 * u + 21 * v) * sin(54 * v));
+      // Orbit to snout markings follow the cheekbone and upper tooth row.
+      const streak = bell(
+        (v -
+          0.202 +
+          (u - 0.27) * (p.face === 'bill' ? 0.68 : hunterJaw ? 0.145 : 0.335) -
+          0.015 * sin(28 * u)) /
+          0.069,
+      );
+      const scaleDots = sin(52 * u + 2.6 * cos(v * 24)) * cos(v * 34 + u * 32);
+      const mottling = smooth((scaleDots - 0.15) * 1.91);
+      col.lerp(dark, streak * 0.82 * bell((u - 0.354) / 0.391));
+      col.lerp(dark, 0.59 * mottling);
+      if (beak) {
+        const sheath = smooth((u - (p.face === 'bill' ? 0.755 : 0.714) + 0.05 * v) * 9.2);
+        const striae = sin(u * 186 + 21 * v + 1.5 * cos(v * 14));
+        col.lerp(new Color(0x47382a), sheath * 0.71).multiplyScalar(1 + sheath * striae * 0.181);
+      }
+      if (hunterJaw) {
+        const throat = bell((v + 0.16 + u * 0.155) / 0.114);
+        col.lerp(bone, throat * 0.19 * (1 - mottling));
+        col.lerp(accent, 0.24 * bell((u - 0.399) / 0.18) * smooth((v - 0.25) * 7));
+      }
+      const socket = bell((u - 0.27) / 0.105) * bell((v - 0.192) / 0.108);
+      const temple = bell((u - 0.111) / 0.063) * bell((v - 0.158) / 0.159);
+      const flecks = cos(69 * u + 14 * v + 2 * sin(17 * v)) * sin(49 * v + 4 * u);
+      return col.multiplyScalar(
+        (1 - 0.48 * socket - 0.26 * temple) * (0.81 + 0.33 * cloud + 0.179 * flecks),
+      );
     }
     const phase = 8 * a + 2.8 * c + 1.28 * sin(a * 4 + 3 * b) + 0.6 * cos(12 * b + sin(7 * c));
     const back = smooth((up + 0.33 + 0.129 * sin(6 * a)) / 1.027);
@@ -75,6 +131,18 @@ function pigments(spec: FaunaSpeciesConfig, p: Profile, face: ReturnType<typeof 
         break;
     }
     col.lerp(dark, Math.min(1, pattern * (0.24 + 0.731 * back) + 0.22 * back));
+    // Broken flank bands follow the moving surface, not world position.
+    const rail = up - 0.047 - 0.063 * sin(3 * a) - 0.052 * sin(5 * b + 3 * c);
+    const fleck = sin(17 * a + 4 * b + cos(15 * c)) * cos(13 * b - 6 * a);
+    const bars = p.markings === 'bars' || p.markings === 'stripe';
+    col.lerp(
+      belly,
+      (bars ? 0.68 : 0.32) *
+        bell(rail / (bars ? 0.132 : 0.17)) *
+        smooth(0.82 + 0.58 * fleck - 0.44 * pattern),
+    );
+    col.lerp(accent, 0.49 * bell((rail - 0.21) / 0.114) * smooth(0.1 + 1.82 * fleck));
+    col.lerp(dark, 0.64 * bell((rail + 0.135) / 0.093) * smooth(0.74 + 0.56 * spot));
     col.lerp(belly, 0.877 * smooth((-up - 0.266 + 0.085 * sin(a * 15 + b)) / 0.576));
     return col.multiplyScalar(0.82 + 0.31 * cloud + 0.102 * sin(a * 24 + b * 6) * cos(21 * b + c));
   }
@@ -106,18 +174,30 @@ function legs(loft: Loft, oval: Oval, p: Profile, socket: Socket, front: boolean
     ): Row => [x + u * y, v * y, radius * r, width * r, lateral * z, angle];
     loft(
       [
-        row(-0.031, 1.19, 0.21, 0.12, -87, 0.58),
-        row(-0.016, 1.107, 0.76, 0.566, -84, 0.819),
-        row(0, 1, 1, 0.887, -87),
-        row(bend * 0.414, 0.846, 0.948, 0.815, -80),
-        row(bend * 0.891, 0.697, 0.704, 0.604, -86),
-        row(bend, 0.601, 0.487, 0.462, -91),
-        row(bend * 0.69 + heel * 0.31, 0.491, 0.494, 0.407, biped ? -126 : -98),
-        row(heel * 0.771 + bend * 0.229, 0.351, 0.373, 0.329, biped ? -127 : -98),
-        row(heel, 0.254, biped ? 0.283 : 0.41, biped ? 0.272 : 0.386, -97),
-        row(heel * 0.83, 0.172, biped ? 0.261 : 0.389, biped ? 0.25 : 0.363, pillar ? -90 : -73),
-        row(0, 0.066, biped ? 0.234 : 0.381, biped ? 0.267 : 0.351, -75),
-        row(0.008, 0.04, 0.221, 0.26, -83),
+        row(-0.027, 1.24, 0.283, 0.131, -87, 0.607),
+        row(-0.029, 1.124, 0.807, 0.647, -84, 0.841),
+        row(-0.023, 1, 1.034, 0.838, -82),
+        row(bend * 0.319, 0.846, 0.968, 0.771, biped ? -67 : -86),
+        row(bend * 0.816, 0.697, 0.749, 0.584, biped ? -71 : -89),
+        row(bend, 0.601, biped ? 0.429 : 0.493, 0.431, -91),
+        row(bend * 0.69 + heel * 0.31, 0.491, biped ? 0.431 : 0.482, 0.394, biped ? -126 : -98),
+        row(heel * 0.771 + bend * 0.229, 0.351, biped ? 0.32 : 0.372, 0.311, biped ? -127 : -98),
+        row(heel, 0.254, biped ? 0.25 : 0.41, biped ? 0.232 : 0.386, -97),
+        row(
+          heel * 0.83,
+          p.face === 'long' ? 0.192 : 0.172,
+          biped ? 0.199 : 0.389,
+          biped ? 0.199 : 0.363,
+          pillar ? -90 : -73,
+        ),
+        row(
+          0,
+          p.face === 'long' ? 0.082 : 0.066,
+          biped ? 0.234 : 0.381,
+          biped ? 0.267 : 0.351,
+          -75,
+        ),
+        row(0.008, p.face === 'long' ? 0.051 : 0.04, 0.221, 0.26, -83),
       ],
       'limb',
       (_, t) =>
@@ -126,8 +206,8 @@ function legs(loft: Loft, oval: Oval, p: Profile, socket: Socket, front: boolean
           : t < 7
             ? [joint, knee, smooth((t - 4.05) / 1.93)]
             : [knee, foot, smooth((t - 8.63) / 1.74)],
-      18,
-      4,
+      26,
+      5,
     );
     const pad = y * (biped ? 0.043 : 0.062);
     oval(
@@ -147,19 +227,19 @@ function legs(loft: Loft, oval: Oval, p: Profile, socket: Socket, front: boolean
         [
           row(0, 0.165, 0.362, 0.337, -89),
           row(0.016, 0.089, 0.461, 0.429, -81),
-          row(0.026, 0.032, 0.494, 0.436, -87),
-          row(0.027, 0.003, 0.442, 0.39, -90),
+          row(0.026, 0.032, 0.478, 0.42, -87),
+          row(0.027, 0.003, 0.393, 0.373, -90),
         ],
         'limb',
         foot,
         18,
         2,
       );
-    const reach = (biped ? 0.209 : pillar ? 0.097 : 0.128) * y;
+    const reach = (biped ? 0.229 : pillar ? 0.097 : 0.128) * y;
     const toes = pillar && front ? 1 : 3;
     for (let i = 0; i < toes; i++) {
       const k = i - (toes - 1) / 2,
-        dz = k * r * (biped ? 0.371 : 0.281);
+        dz = k * r * (biped ? 0.422 : 0.281);
       const length = reach * (1 - 0.19 * abs(k));
       const tip = x + length;
       const radius = pad * 0.624;
@@ -212,19 +292,19 @@ function hands(loft: Loft, p: Profile, id: string) {
     ];
     loft(
       [
-        row(0, -0.189, 0.29, -89),
-        row(0, 0, 1, -106),
+        row(-0.031, -0.267, 0.285, -89),
+        row(-0.026, 0, 0.977, -106),
         row(-0.091, 0.241, 0.87, -113),
-        row(-0.148, 0.426, 0.62, -85),
-        row(0.013, 0.579, 0.571, -47),
+        row(-0.198, 0.426, 0.604, -85),
+        row(-0.041, 0.579, 0.541, -47),
         row(0.21, 0.707, 0.329, -34),
         row(0.278, 0.829, 0.452, -66),
         row(0.29, 0.88, 0.371, -74),
       ],
       'limb',
       arm,
-      14,
-      4,
+      18,
+      5,
     );
     const count = id === 'tyrannosaurus' ? 2 : id === 'plateosaurus' ? 5 : 3;
     for (let i = 0; i < count; i++) {
@@ -268,25 +348,56 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
       t = (x - a[0]) / (b[0] - a[0]);
     return [1, 2, 3].map((i) => a[i]! + (b[i]! - a[i]!) * t);
   };
+  if (id === 'postosuchus') {
+    // Paired keeled shields follow the narrowing vertebral column.
+    for (let i = 0; i < 28; i++) {
+      const x = -2.188 + 0.131 * i,
+        [y, h, w] = back(x);
+      for (const side of sides) {
+        const z = side * w * 0.279,
+          t = y + h * 0.924,
+          r = Math.min(0.069, h * 0.34);
+        loft(
+          [
+            [x - 0.081, t, r * 0.23, w * 0.109, z],
+            [x - 0.04, t + r * 0.53, r * 0.79, w * 0.249, z],
+            [x + 0.026, t + r * 0.27, r * 0.671, w * 0.238, z],
+            [x + 0.065, t, r * 0.29, w * 0.166, z],
+          ],
+          'brow',
+          bind,
+          10,
+          3,
+        );
+      }
+    }
+  }
   if (id === 'stegosaurus') {
     for (let i = 0; i < 17; i++) {
       const x = -3.966 + 0.399 * i;
       const [y, h] = back(x);
-      const size = 0.213 + 1.153 * bell((x + 0.266) / 1.954);
+      const size = (0.202 + 1.108 * bell((x + 0.23) / 1.82)) * (1 + 0.083 * cos(i * 2.5));
       const base = y + h * 0.792,
         z = (i % 2 ? 1 : -1) * h * 0.142;
       loft(
         [
           [x, base, 0.196 * size, 0.089 * size, z, 90],
-          [x - 0.037 * size, base + 0.266 * size, 0.299 * size, 0.081 * size, z * 1.177, 94],
-          [x - 0.082 * size, base + 0.544 * size, 0.268 * size, 0.061 * size, z * 1.318, 96],
+          [x - 0.037 * size, base + 0.266 * size, 0.292 * size, 0.081 * size, z * 1.177, 94],
+          [x - 0.082 * size, base + 0.537 * size, 0.273 * size, 0.061 * size, z * 1.318, 96],
           [x - 0.118 * size, base + 0.851 * size, 0.118 * size, 0.031 * size, z * 1.418, 96],
-          [x - 0.182 * size, base + size, 0.014 * size, 0.008 * size, z * 1.499, 101],
+          [
+            x - (0.163 - 0.105 * sin(i * 0.58)) * size,
+            base + size,
+            0.014 * size,
+            0.008 * size,
+            z * 1.499,
+            101,
+          ],
         ],
         'brow',
         bind(x),
-        14,
-        3,
+        20,
+        5,
       );
     }
     for (const side of sides)
@@ -296,7 +407,7 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
           [
             [x, y, 0.096, 0.092, side * 0.026, 151],
             [x - 0.117, y + 0.09, 0.081, 0.071, side * 0.201, 141],
-            [x - 0.391, y + 0.353, 0.005, 0.005, side * 0.686, 138],
+            [x - 0.374, y + 0.174, 0.005, 0.005, side * 0.843, 138],
           ],
           'crest',
           bind(x),
@@ -334,17 +445,17 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
           ],
           spike ? 'crest' : 'brow',
           bind(x),
-          10,
-          2,
+          14,
+          3,
         );
       }
     }
     loft(
       [
         [-4.67, 0.772, 0.079, 0.175],
-        [-4.499, 0.77, 0.241, 0.379],
-        [-4.198, 0.76, 0.286, 0.436],
-        [-3.942, 0.755, 0.178, 0.257],
+        [-4.499, 0.77, 0.19, 0.391],
+        [-4.198, 0.76, 0.214, 0.469],
+        [-3.942, 0.755, 0.166, 0.285],
         [-3.809, 0.749, 0.114, 0.102],
       ],
       'brow',
@@ -352,6 +463,33 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
       22,
       4,
     );
+  }
+  if (
+    id === 'brachiosaurus' ||
+    id === 'plateosaurus' ||
+    id === 'edmontosaurus' ||
+    id === 'parasaurolophus'
+  ) {
+    const n = id === 'brachiosaurus' ? 44 : 36;
+    const start = p.spine[3][0],
+      end = p.head[0] * 0.941;
+    for (let j = 0; j < n; j++) {
+      const x = start + ((end - start) * j) / n,
+        [y, h] = back(x);
+      const r = Math.min(h * 0.122, ((end - start) / n) * 0.56);
+      const base = y + h * 1.012;
+      loft(
+        [
+          [x, base, r, r * 0.62, 0, 90],
+          [x - r * 0.16, base + r * 0.694, r * 0.81, r * 0.421, 0, 105],
+          [x - r * 0.54, base + r * 1.28, r * 0.082, r * 0.046, 0, 122],
+        ],
+        'lid',
+        bind(x),
+        8,
+        3,
+      );
+    }
   }
   if (id === 'diplodocus') {
     for (let i = 0; i < 48; i++) {
@@ -374,9 +512,11 @@ function armor(id: string, p: Profile, loft: Loft, bind: (x: number) => Weights)
   }
 }
 export function dinosaur(spec: FaunaSpeciesConfig) {
+  if (spec.id === 'pterosaur') return flyingReptile();
+  if (!spec.isDinosaur && waterAnimal(spec)) return freshwater(spec);
   if (spec.id === 'allosaurus') return sculpt();
-  const p = profiles[spec.id],
-    face = facialPlan(p);
+  const p = anatomy[spec.id],
+    face = facialPlan(p, spec.id);
   const { finish, joint } = boneTree();
   const [hx, hy] = p.hip;
   const [sx, sy] = p.shoulder;
@@ -415,12 +555,51 @@ export function dinosaur(spec: FaunaSpeciesConfig) {
     }
     return 'tail6';
   }
-  const { loft, oval, finish: build } = surface(finish(), pigments(spec, p, face));
-  loft(p.spine, 'hide', bind, 36, 7);
-  face.sculptHead(loft, oval, spec.id);
+  const { loft, oval, jaws, cornea, finish: build } = surface(finish(), pigments(spec, p, face));
+  loft(p.spine, 'hide', bind, 40, 8);
+  face.sculptHead(loft, oval, jaws, cornea, spec.id);
   legs(loft, oval, p, p.hip, false);
   if (p.arm) hands(loft, p, spec.id);
   else legs(loft, oval, p, p.shoulder, true);
+  if (spec.id === 'spinosaurus') {
+    // Separate neural spines join a continuous membrane, bound to the same
+    // vertebrae as the torso. Its lower edge stays inside the trunk.
+    const sail = [
+      [-2.26, 2.59, 2.81],
+      [-1.72, 2.65, 3.15],
+      [-1.13, 2.65, 3.92],
+      [-0.47, 2.65, 4.568],
+      [0.16, 2.65, 4.67],
+      [0.86, 2.62, 4.33],
+      [1.35, 2.53, 4.426],
+      [1.91, 2.47, 4.31],
+      [2.35, 2.49, 3.55],
+      [2.72, 2.61, 2.775],
+    ];
+    loft(
+      sail.map(([x, b, t]) => [x, (b + t) * 0.5, (t - b) * 0.5, 0.098]),
+      'brow',
+      bind,
+      24,
+      7,
+    );
+    for (let i = 0; i < sail.length - 1; i++)
+      for (const t of [0, 0.5]) {
+        const [x, b, top] = sail[i].map((v, j) => v + (sail[i + 1][j] - v) * t);
+        if (top - b < 0.45) continue;
+        loft(
+          [
+            [x, b, 0.073, 0.13, 0, 90],
+            [x, (b + top) / 2, 0.048, 0.116, 0, 90],
+            [x, top - 0.064, 0.011, 0.032, 0, 90],
+          ],
+          'brow',
+          bind,
+          10,
+          4,
+        );
+      }
+  }
   armor(spec.id, p, loft, bind);
   return build();
 }
