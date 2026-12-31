@@ -4857,10 +4857,15 @@ export class FaunaSimulation {
         const patrolWater = this.waterSpots[
           Math.abs(record.id * 17 + Math.floor(this.elapsed / 90)) % this.waterSpots.length
         ];
-        // Patrol an ambush arc ~28m back from a waterhole or river crossing.
+        // Patrol an ambush arc ~28m back from a waterhole or river crossing,
+        // keeping the patrol center on dry walkable ground rather than mid-lake.
         const ang = Math.atan2(record.territoryZ - patrolWater.z, record.territoryX - patrolWater.x);
-        centerX = lerp(record.territoryX, patrolWater.x + Math.cos(ang) * 28, 0.55);
-        centerZ = lerp(record.territoryZ, patrolWater.z + Math.sin(ang) * 28, 0.55);
+        const patrolX = lerp(record.territoryX, patrolWater.x + Math.cos(ang) * 28, 0.55);
+        const patrolZ = lerp(record.territoryZ, patrolWater.z + Math.sin(ang) * 28, 0.55);
+        if (this.isTerrestrialWalkable(patrolX, patrolZ, species, env.waterLevel, species.maxWaterDepthM)) {
+          centerX = patrolX;
+          centerZ = patrolZ;
+        }
       }
     }
 
@@ -4894,9 +4899,17 @@ export class FaunaSimulation {
     }
 
     // Midday shade-seeking bias toward tall forest foliage.
-    if (env.shadeSeekingBias > 0.38 && this.rng.chance(env.shadeSeekingBias * 0.45)) {
+    if (
+      env.dayPhase === 'day' &&
+      env.sunlightLevel > 0.65 &&
+      env.shadeSeekingBias > 0.38 &&
+      this.rng.chance(env.shadeSeekingBias * 0.45)
+    ) {
       const canopy = this.findShelterCanopy(record, species, env.waterLevel);
-      if (canopy !== null) {
+      if (
+        canopy !== null &&
+        Math.hypot(canopy.x - record.x, canopy.z - record.z) >= Math.max(4, species.bodyRadiusM * 2)
+      ) {
         record.mind.intent = 'shadeRest';
         record.targetX = canopy.x;
         record.targetZ = canopy.z;
