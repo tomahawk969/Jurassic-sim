@@ -4,12 +4,14 @@ import type { FaunaRecord, FaunaSpeciesConfig } from '../data/types';
 import { Motion, type Rig } from './motion';
 import { activity, poseSpecies } from './locomotion';
 import { dinosaur } from './species';
-import { skinMaterial, skinned } from './material';
+import { damp } from '../fauna/gait';
+import { skinLighting, skinMaterial, skinned } from './material';
 
 interface Instance {
   mesh: SkinnedMesh;
   rig: Rig;
   motion: Motion;
+  pitch: number;
   serial: number;
   slot: number;
 }
@@ -22,6 +24,11 @@ export class Closeups {
   private readonly templates = new Map<string, SkinnedMesh>();
   private readonly pool = new Map<string, Instance[]>();
   constructor(private readonly parent: Group) {}
+  visibleMesh(slot: number) {
+    for (const instances of this.pool.values())
+      for (const item of instances) if (item.slot === slot && item.mesh.visible) return item.mesh;
+    return undefined;
+  }
   begin() {
     for (const instances of this.pool.values())
       for (const item of instances) item.mesh.visible = false;
@@ -33,7 +40,8 @@ export class Closeups {
       const water = spec.locomotion === 'aquatic' || spec.locomotion === 'semiaquatic';
       if (water && !this.wet) {
         this.wet = this.material.clone();
-        this.wet.roughness = 0.49;
+        skinLighting(this.wet);
+        this.wet.roughness = 0.72;
         this.wet.normalScale.setScalar(0.68);
       }
       source = skinned(dinosaur(spec), true, water ? this.wet : this.material);
@@ -43,7 +51,14 @@ export class Closeups {
     mesh.name = 'detail-' + spec.id;
     const nodes = Object.fromEntries(mesh.skeleton.bones.map((b) => [b.name, b]));
     this.parent.add(mesh);
-    return { mesh, rig: { nodes, rig: mesh.skeleton }, motion: new Motion(), serial: -1, slot: -1 };
+    return {
+      mesh,
+      rig: { nodes, rig: mesh.skeleton },
+      motion: new Motion(),
+      pitch: 0,
+      serial: -1,
+      slot: -1,
+    };
   }
   draw(
     spec: FaunaSpeciesConfig,
@@ -59,10 +74,11 @@ export class Closeups {
       instances.find((i) => i.slot === a.id && !i.mesh.visible) ??
       instances.find((i) => !i.mesh.visible);
     if (!item) instances.push((item = this.create(spec)));
-    const action = activity(a);
+    const action = activity(a, spec);
     if (item.serial !== a.mind.serial || item.slot !== a.id) {
       item.motion = new Motion(action);
       item.motion.time = a.animPhase;
+      item.pitch = a.pitch;
       item.serial = a.mind.serial;
       item.slot = a.id;
     }
@@ -70,24 +86,13 @@ export class Closeups {
     mesh.visible = true;
     mesh.castShadow = mesh.receiveShadow = shadow;
     mesh.position.set(a.x, a.y, a.z);
-    mesh.rotation.set(a.pitch, a.heading, a.bank, 'YXZ');
+    item.pitch = damp(item.pitch, a.pitch, dt, 11);
+    mesh.rotation.set(item.pitch, a.heading, a.bank, 'YXZ');
     mesh.rotateY(-Math.PI / 2);
     mesh.scale.setScalar(scale);
     motion.step(dt, action);
     motion.stride = a.stridePhase;
-    // Earlier simulation branches expose heading but no steering channels.
-    const steering = a as FaunaRecord & { turnRate?: number; lookTurn?: number; tailTurn?: number };
-    poseSpecies(
-      spec,
-      rig,
-      motion,
-      {
-        turnRate: steering.turnRate ?? 0,
-        lookTurn: steering.lookTurn ?? 0,
-        tailTurn: steering.tailTurn ?? 0,
-      },
-      swim,
-    );
+    poseSpecies(spec, rig, motion, a, swim);
   }
   dispose() {
     for (const instances of this.pool.values())
@@ -101,6 +106,7 @@ export class Closeups {
     }
     this.material?.map?.dispose();
     this.material?.normalMap?.dispose();
+    this.material?.roughnessMap?.dispose();
     this.material?.dispose();
     this.wet?.dispose();
     this.pool.clear();

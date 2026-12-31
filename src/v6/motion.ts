@@ -140,8 +140,9 @@ export class Motion {
     );
     b.jaw.rotation.z =
       -(
-        0.004 +
-        0.06 * run +
+        0.054 * walk +
+        0.026 * walk * breathe +
+        0.13 * run +
         0.29 * watch * (0.5 - 0.5 * cos(t * 2.6)) +
         feed * (0.13 + 0.108 * chew) +
         drink * (0.063 + 0.049 * sin(4 * t))
@@ -191,7 +192,14 @@ export class Motion {
       b['shin' + s].rotation.z = r.shin;
       b['ankle' + s].rotation.z = r.ankle;
       b['foot' + s].rotation.z = angle - (hock - meta) - step * 0.3;
-      b['thigh' + s].scale.z = 1 + 0.13 * s * arc * v + 0.048 * v * cos(turn * f);
+      const stance = f < duty ? sin((Math.PI * f) / duty) ** 2 : 0;
+      const load = v * stance * (1 + 0.36 * run);
+      const thighWidth = 1 + 0.11 * s * arc * v + 0.084 * load - 0.021 * step;
+      const calfWidth = 1 + 0.052 * load - 0.016 * step;
+      // Cancel inherited lateral scale before the ankle and toes.
+      b['thigh' + s].scale.z = thighWidth;
+      b['shin' + s].scale.z = calfWidth / thighWidth;
+      b['ankle' + s].scale.z = 1 / calfWidth;
     }
     articulate?.();
     b.hips.updateMatrixWorld(true);

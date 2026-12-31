@@ -47,7 +47,7 @@ export function freshwater(s: FaunaSpeciesConfig) {
   const shoulder = plesio ? 0.243 : turtle ? 0.306 : long ? 0.18 : 0.222;
   const length = snoutLength(s),
     x0 = (1 - tail) * L - length,
-    y0 = H * (plesio ? 0.777 : turtle ? 0.55 : 0.584);
+    y0 = H * (plesio ? 0.777 : turtle ? 0.52 : 0.584);
   const { joint, finish } = boneTree();
   const hip = H * (plesio ? 0.51 : 0.45);
   joint('hips', '', 0, hip);
@@ -63,13 +63,13 @@ export function freshwater(s: FaunaSpeciesConfig) {
         [-0.17, 0.485, 0.099, 0.096],
         [-0.081, 0.51, 0.197, 0.259],
         [0.02, 0.518, 0.294, 0.413],
-        [0.115, 0.515, 0.312, 0.465],
+        [0.115, 0.515, 0.284, 0.498],
         [0.198, 0.502, 0.267, 0.363],
         [0.259, 0.498, 0.195, 0.252],
-        [0.3, 0.54, 0.151, 0.168],
-        [0.369, 0.626, 0.132, 0.125],
-        [0.437, 0.71, 0.111, 0.114],
-        [0.487, 0.762, 0.102, 0.105],
+        [0.3, 0.54, 0.14, 0.152],
+        [0.369, 0.613, 0.107, 0.111],
+        [0.437, 0.683, 0.093, 0.104],
+        [0.487, 0.736, 0.09, 0.091],
         [0.538, 0.767, 0.094, 0.092],
         [0.584, 0.775, 0.099, 0.103],
         [0.612, 0.777, 0.061, 0.064],
@@ -84,9 +84,9 @@ export function freshwater(s: FaunaSpeciesConfig) {
           [-0.101, 0.408, 0.118, 0.154],
           [0, 0.45, 0.205, 0.314],
           [0.136, 0.45, 0.259, 0.54],
-          [0.278, 0.439, 0.209, 0.411],
+          [0.278, 0.439, 0.218, 0.453],
           [0.342, 0.44, 0.161, 0.196],
-          [0.399, 0.527, 0.135, 0.137],
+          [0.399, 0.507, 0.149, 0.159],
           [0.475, 0.55, 0.104, 0.102],
         ]
       : [
@@ -97,8 +97,8 @@ export function freshwater(s: FaunaSpeciesConfig) {
           [-0.172, 0.346, 0.202, 0.169],
           [-0.08, 0.404, 0.245, 0.247],
           [0, 0.45, 0.286, 0.371],
-          [0.105, 0.471, 0.349, 0.46],
-          [0.181, 0.462, 0.332, 0.426],
+          [0.105, 0.471, 0.319, 0.471],
+          [0.181, 0.462, 0.293, 0.419],
           [0.227, 0.481, 0.266, 0.332],
           [0.269, 0.545, 0.217, 0.273],
           [0.311, 0.574, 0.193, 0.242],
@@ -107,8 +107,9 @@ export function freshwater(s: FaunaSpeciesConfig) {
   const spine: Row[] = stations.map(([x, y, h, w]) => {
     // A low broad trunk in Deinosuchus. Keep the narrow phytosaur neck
     // behind its high nasal mound, clear of the long rostrum.
-    if (broad) return [x * L, (y - 0.026) * H, h * H * 1.086, w * H * 1.218];
-    if (long) return [x * L * (x > 0 ? 0.845 : 1), y * H, h * H * 0.91, w * H * 0.819];
+    if (broad) return [x * L, (y - 0.026) * H, h * H * (x > 0.23 ? 1.21 : 1.054), w * H * 1.259];
+    if (long)
+      return [x * L * (x > 0 ? 0.79 : 1), y * H, h * H * (x < 0 ? 1.08 : 0.891), w * H * 0.821];
     return [x * L, y * H, h * H, w * H];
   });
   const step = (tail * L) / 7;
@@ -129,7 +130,7 @@ export function freshwater(s: FaunaSpeciesConfig) {
     return j >= 6 ? 'tail6' : [j ? 'tail' + j : 'hips', 'tail' + (j + 1), f - j];
   };
   const eyeX = x0 + length * (turtle ? 0.55 : plesio ? 0.275 : 0.276),
-    eyeY = y0 + H * (turtle ? 0.063 : plesio ? 0.054 : 0.132);
+    eyeY = y0 + H * (turtle ? 0.052 : plesio ? 0.046 : 0.132);
   for (const side of sides) {
     joint('eye' + side, 'head', eyeX, eyeY);
     for (const front of [false, true])
@@ -208,49 +209,64 @@ export function freshwater(s: FaunaSpeciesConfig) {
   const {
     loft,
     oval,
+    jaws,
+    cornea,
     finish: build,
   } = surface(finish(), { frequency: (plesio ? 3.3 : 1.92) / H, paint, cheek: () => 0 });
-  loft(spine, 'hide', bind, 32, 7);
+  loft(spine, 'hide', bind, 40, 7);
   // A broad cranial table, upturned premaxilla and a separately hinged jaw.
-  const width = H * (turtle ? 0.176 : plesio ? 0.147 : broad ? 0.462 : long ? 0.214 : 0.284);
-  const noseWidth = long ? 0.202 : broad ? 0.904 : 0.62;
+  const width = H * (turtle ? 0.165 : plesio ? 0.128 : broad ? 0.462 : long ? 0.214 : 0.284);
+  const noseWidth = long ? 0.172 : broad ? 0.945 : 0.549;
   const face = plesio
     ? [
         [-0.061, 0.086, -0.034, -0.102, 0.57],
-        [0.142, 0.141, -0.062, -0.148, 0.94],
-        [0.275, 0.148, -0.051, -0.145, 0.998],
-        [0.426, 0.107, -0.059, -0.133, 0.858],
-        [0.632, 0.071, -0.053, -0.125, 0.658],
-        [0.822, 0.035, -0.051, -0.106, 0.463],
+        [0.142, 0.117, -0.062, -0.123, 0.94],
+        [0.275, 0.124, -0.051, -0.116, 0.998],
+        [0.426, 0.084, -0.059, -0.119, 0.858],
+        [0.632, 0.057, -0.053, -0.125, 0.658],
+        [0.822, 0.024, -0.051, -0.106, 0.463],
         [0.95, 0.017, -0.062, -0.098, 0.372],
         [1, -0.041, -0.062, -0.075, 0.142],
       ]
     : turtle
       ? [
           [0, 0.125, -0.054, -0.114, 0.65],
-          [0.29, 0.204, -0.047, -0.176, 0.981],
-          [0.63, 0.162, -0.039, -0.164, 0.924],
-          [0.89, 0.064, -0.02, -0.107, 0.678],
-          [1, -0.027, -0.066, -0.078, 0.091],
+          [0.29, 0.148, -0.058, -0.133, 0.981],
+          [0.63, 0.128, -0.041, -0.138, 0.924],
+          [0.87, 0.091, -0.007, -0.079, 0.678],
+          [0.967, 0.048, -0.032, -0.066, 0.445],
+          [1, -0.041, -0.084, -0.086, 0.091],
         ]
       : [
           [-0.052, 0.109, -0.062, -0.128, 0.49],
           [0.021, 0.158, -0.071, -0.155, 0.781],
-          [0.117, 0.193, -0.062, -0.186, 1],
-          [0.265, 0.207, -0.078, -0.194, 0.968],
+          [0.117, 0.164, -0.062, -0.158, 1],
+          [0.265, 0.181, -0.078, -0.164, 0.968],
           [
             0.39,
-            long ? 0.252 : broad ? 0.138 : 0.098,
+            long ? 0.247 : broad ? 0.109 : 0.074,
             -0.082,
             -0.165,
             broad ? 0.906 : long ? 0.586 : 0.741,
           ],
-          [0.498, long ? 0.053 : 0.087, -0.069, -0.151, long ? 0.289 : broad ? 0.843 : 0.668],
-          [0.635, broad ? 0.072 : long ? 0.028 : 0.049, -0.061, -0.136, noseWidth],
-          [0.778, long ? 0.028 : 0.046, -0.043, -0.115, noseWidth * (broad ? 1 : 0.91)],
+          [
+            0.498,
+            long ? 0.042 : broad ? 0.083 : 0.046,
+            -0.069,
+            -0.151,
+            long ? 0.289 : broad ? 0.843 : 0.668,
+          ],
+          [0.635, broad ? 0.071 : long ? 0.024 : 0.032, broad ? -0.097 : -0.061, -0.136, noseWidth],
+          [
+            0.778,
+            long ? 0.026 : 0.046,
+            broad ? -0.058 : -0.038,
+            -0.115,
+            noseWidth * (broad ? 1 : 0.91),
+          ],
           [
             0.913,
-            long ? 0.082 : broad ? 0.107 : 0.065,
+            long ? 0.082 : broad ? 0.129 : 0.065,
             -0.067,
             -0.134,
             noseWidth * (long ? 1.62 : broad ? 1.044 : 1.023),
@@ -264,21 +280,12 @@ export function freshwater(s: FaunaSpeciesConfig) {
     d * H,
     w * width,
   ];
-  loft(
+  jaws(
     face.map(([u, top, seam, , w]) => row(u, (top + seam) / 2, (top - seam) / 2, w)),
-    'skull',
-    'head',
-    32,
-    5,
-  );
-  loft(
     face.map(([u, , seam, b, w]) =>
       row(u * 0.985, (seam + b) * 0.5 - 0.008, (seam - b) * 0.5, w * 0.933),
     ),
-    'mandible',
-    'jaw',
-    24,
-    4,
+    turtle ? 0.49 : plesio ? 0.332 : 0.27,
   );
   loft(
     face.map(([u, , seam, , w]) => row(u * 0.991, seam - 0.005, 0.019, w * 0.765)),
@@ -295,8 +302,8 @@ export function freshwater(s: FaunaSpeciesConfig) {
   };
   for (const side of sides) {
     const eye = 'eye' + side,
-      r = H * (turtle ? 0.032 : plesio ? 0.035 : broad ? 0.034 : 0.038),
-      z = side * width * (turtle ? 0.94 : plesio ? 0.964 : 0.88);
+      r = H * (turtle ? 0.029 : plesio ? 0.031 : broad ? 0.029 : 0.032),
+      z = side * width * (turtle ? 0.92 : plesio ? 0.963 : 0.89);
     oval(
       eyeX,
       eyeY + r * 0.99,
@@ -308,38 +315,30 @@ export function freshwater(s: FaunaSpeciesConfig) {
       'head',
       -9,
     );
-    oval(eyeX, eyeY, z, r * 1.58, r * 1.16, r * 0.77, 0x1b1911, 'head');
-    oval(
+    oval(eyeX, eyeY, z, r * 1.49, r * 0.915, r * 0.77, 0x1b1911, eye);
+    // A shallow orbital ridge blends the eyelid into the cranial table.
+    const ridge: Row[] = [];
+    for (let j = 0; j <= 12; j++) {
+      const u = j / 12,
+        a = sin(PI * u);
+      ridge.push([
+        eyeX + r * (u - 0.53) * 5.27,
+        eyeY + r * (0.79 + 0.47 * a - 0.29 * u),
+        r * (0.15 + 0.48 * a),
+        r * (0.41 + 0.58 * a),
+        z * (0.68 + 0.24 * a),
+      ]);
+    }
+    loft(ridge, 'brow', 'head', 10, 2);
+    cornea(
       eyeX,
       eyeY,
-      z + side * r * 0.4,
-      r,
-      r * 0.911,
-      r * 0.614,
-      plesio ? 0x8c6c40 : turtle ? 0x89602d : 0xc68a32,
+      z + side * r * 1.039,
+      r * 0.937,
+      plesio ? 0x817243 : turtle ? 0xa36127 : 0xc1963e,
       eye,
-    );
-    oval(
-      eyeX,
-      eyeY,
-      z + side * r * 0.915,
-      r * (plesio || turtle ? 0.625 : 0.268),
-      r * 0.765,
-      r * 0.164,
-      0x0b0b08,
-      eye,
-    );
-    oval(
-      eyeX + r * 0.204,
-      eyeY + r * 0.377,
-      z + side * r * 1.046,
-      r * 0.163,
-      r * 0.132,
-      r * 0.083,
-      0xfffbea,
-      eye,
-      0,
-      7,
+      turtle ? 0.36 : 0.193,
+      !plesio && !turtle,
     );
     for (const sign of sides) {
       const rim: Row[] = [];
@@ -348,7 +347,7 @@ export function freshwater(s: FaunaSpeciesConfig) {
           q = sin(t * PI);
         rim.push([
           eyeX + (t - 0.5) * r * 3.27,
-          eyeY + r * (sign * (0.335 + 0.496 * q) - 0.182 * t),
+          eyeY + r * (sign * (0.182 + 0.536 * q) - 0.182 * t),
           0.282 * r,
           0.349 * r,
           z + r * side * (0.849 * q - 0.095),
@@ -356,28 +355,49 @@ export function freshwater(s: FaunaSpeciesConfig) {
       }
       loft(rim, 'limb', [eye, 'head', 0.41], 9, 2);
     }
-    const nostril = turtle ? 0.817 : long ? 0.361 : plesio ? 0.546 : 0.924;
+    const nostril = turtle ? 0.874 : long ? 0.38 : plesio ? 0.546 : 0.923;
     const nx = x0 + length * nostril,
       ny = y0 + feature(nostril, 1) * H,
       nz = side * feature(nostril, 4) * width * 0.44;
-    oval(nx, ny - (long ? 0 : 0.024) * H, nz, 0.048 * H, 0.027 * H, 0.031 * H, 'brow', 'head');
+    const nr = H * (turtle ? 0.021 : long ? 0.031 : plesio ? 0.017 : 0.039);
+    // The nostril sits flush in an elongated low rim on the cranial roof.
+    const level = ny - (long ? 0.005 : 0.019) * H;
+    oval(nx, level, nz, nr * 1.59, nr * 0.581, nr * 0.928, 'brow', 'head', turtle ? -21 : 0);
     oval(
-      nx,
-      ny + (long ? 0.024 : 0.001) * H,
+      nx + 0.071 * nr,
+      level + 0.428 * nr,
       nz,
-      0.025 * H,
-      0.008 * H,
-      0.015 * H,
-      0x151910,
+      nr * 0.933,
+      nr * 0.206,
+      nr * 0.53,
+      0x13140e,
       'head',
+      turtle ? -21 : 0,
     );
+    if (!turtle && !plesio) {
+      const rows: Row[] = [];
+      for (let j = 0; j <= 16; j++) {
+        const t = j / 16,
+          u = 0.122 + 0.72 * t;
+        const ridge = sin(t * PI) ** 0.45;
+        const w = feature(u, 4);
+        rows.push([
+          x0 + length * u,
+          y0 + H * (feature(u, 1) - 0.034),
+          H * (0.007 + 0.045 * ridge),
+          width * w * (0.111 + 0.124 * ridge),
+          side * w * width * (0.617 - 0.34 * t),
+        ]);
+      }
+      loft(rows, 'brow', 'head', 14, 3);
+    }
     if (!turtle)
       for (let i = 0; i < 15; i++) {
         const u = 0.365 + i * 0.042,
           dir = i % 3 === 0 ? 1 : -1;
         const x = x0 + length * u,
           y = y0 + (feature(u, 2) - 0.005) * H,
-          z = side * width * feature(u, 4) * 0.694;
+          z = side * width * feature(u, 4) * (broad ? 0.754 : 0.716);
         const size =
           H * (0.022 + 0.016 * cos(i * 2.8) ** 2 + (i === 12 ? 0.023 : 0)) * (plesio ? 0.648 : 1);
         loft(
@@ -417,7 +437,7 @@ export function freshwater(s: FaunaSpeciesConfig) {
             [0.634, 0.051, 0.044, 0.138, 0.085],
             [0.704, 0.046, 0.017, 0.104, 0.123],
           ];
-      const size = plesio && !front ? 0.864 : turtle ? 1.251 : 1;
+      const size = plesio && !front ? 0.864 : turtle ? 1.172 : broad ? 1.129 : 1;
       loft(
         limb.map(([d, y, h, w, dx = 0]) => [
           d * H * size,
@@ -428,8 +448,8 @@ export function freshwater(s: FaunaSpeciesConfig) {
         ]),
         'limb',
         (_, t) => [front ? 'chest' : 'hips', k, MathUtils.smoothstep(t, 0, 1.52)],
-        16,
-        4,
+        24,
+        5,
         side,
       );
       if (!plesio) {
@@ -478,18 +498,18 @@ export function freshwater(s: FaunaSpeciesConfig) {
   }
   if (turtle) {
     // Pale plastron and a compact terminal club beneath the paired spikes.
-    oval(0.139 * L, 0.31 * H, 0, 0.238 * L, 0.132 * H, 0.709 * H, 0xb79969, 'hips');
+    oval(0.139 * L, 0.324 * H, 0, 0.246 * L, 0.097 * H, 0.737 * H, 'mandible', 'hips');
     oval(-0.377 * L, 0.322 * H, 0, 0.048 * L, 0.127 * H, 0.151 * H, 'crest', 'tail6');
     const shell: Row[] = [],
       lip: Row[] = [];
     for (let i = -20; i <= 20; i++) {
       const u = i / 20,
         r = Math.sqrt(Math.max(0, 1 - u * u));
-      shell.push([(0.139 + u * 0.266) * L, H * (0.436 + 0.139 * r), H * 0.331 * r, H * 0.805 * r]);
+      shell.push([(0.139 + u * 0.266) * L, H * (0.428 + 0.112 * r), H * 0.305 * r, H * 0.805 * r]);
       lip.push([(0.139 + u * 0.27) * L, H * (0.41 + 0.042 * r), H * 0.048 * r, H * 0.85 * r]);
     }
     loft(shell, 'shell', 'hips', 76, 3);
-    loft(lip, 'crest', 'hips', 34, 2);
+    loft(lip, 'crest', 'hips', 40, 4);
     for (const side of sides)
       for (let i = 0; i < 12; i++) {
         const a = ((i + 0.5) * PI) / 12,

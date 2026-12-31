@@ -1,3 +1,8 @@
+import { wingSpan, flightHead } from './v6/flight';
+import { detailed } from './ui/specimen';
+import { hasDetail, waterAnimal, snoutLength, tailFraction } from './v6/freshwater';
+import { activity, poseSpecies } from './v6/locomotion';
+import { settle, steer, cornerSpeed, wrapAngle } from './fauna/steering';
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { QUALITY_PRESETS } from './core/quality';
@@ -6,7 +11,7 @@ import { getAllFaunaSpecies } from './fauna/faunaRegistry';
 import { FaunaRenderer } from './fauna/faunaRenderer';
 import { createEmptyRecord } from './fauna/faunaSimulation';
 import { strideMetres } from './fauna/gait';
-import { profiles } from './v6/profiles';
+import { anatomy as profiles } from './v6/profiles';
 import './modelViewer.css';
 
 export function showModels() {
@@ -14,23 +19,36 @@ export function showModels() {
   document.title = 'Jurassic Sim · ดูโมเดล 3D';
   const app = document.querySelector<HTMLElement>('#app')!;
   app.className = 'studio';
-  app.innerHTML = `<header><div><small>JURASSIC SIM &nbsp; / &nbsp; FAUNA</small>
+  app.innerHTML = `<header><div><small>JURASSIC SIM &nbsp; / &nbsp; V13.1 · FAUNA</small>
     <h1></h1><span id="period"></span></div><button id="forest">เปิดระบบจำลอง</button></header>
     <section><p>ลากเพื่อหมุน · เลื่อนหรือจีบเพื่อซูม</p>
     <nav><button id="prev" aria-label="ตัวก่อนหน้า">‹</button>
     <select id="species" aria-label="เลือกชนิดสัตว์"></select><button id="next" aria-label="ตัวถัดไป">›</button>
     <select id="action" aria-label="ท่าทาง">
       <option value="walk">เดิน</option><option value="run">วิ่ง</option>
+      <option value="fly">บิน</option><option value="glide">ร่อน</option>
+      <option value="swim">ว่ายน้ำ</option>
+      <option value="bend">เลี้ยวซ้าย–ขวา</option><option value="reverse">กลับตัว</option>
       <option value="watch">มองรอบตัว</option><option value="feed">กินอาหาร</option>
       <option value="drink">ดื่มน้ำ</option><option value="sleep">นอน</option>
     </select>
+    <button id="map">แผนที่</button>
     <button id="face" aria-pressed="false">ใบหน้า</button>
     <button id="play">หยุด</button><button id="reset">คืนมุมกล้อง</button></nav></section>`;
   const el = (id: string) => document.getElementById(id)!;
   const picker = el('species') as HTMLSelectElement;
   const action = el('action') as HTMLSelectElement;
-  const list = [...getAllFaunaSpecies()];
-  const featured = ['allosaurus', 'stegosaurus', 'brachiosaurus'];
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
+  const list = getAllFaunaSpecies().filter((spec) => gl || hasDetail(spec));
+  const featured = [
+    'allosaurus',
+    'pterosaur',
+    'postosuchus',
+    'triceratops',
+    'tyrannosaurus',
+    'proganochelys',
+  ];
   list.sort(
     (a, b) =>
       (featured.includes(a.id) ? featured.indexOf(a.id) : 9) -
@@ -38,21 +56,26 @@ export function showModels() {
   );
   const title = (name: string) => name[0].toUpperCase() + name.slice(1);
   list.forEach((sp) => picker.add(new Option(title(sp.id), sp.id)));
-  const canvas = document.createElement('canvas');
-  if (!canvas.getContext('webgl2', { antialias: true, alpha: true })) {
-    app.textContent =
-      'อุปกรณ์นี้เปิด WebGL 2 ไม่ได้ ลองเปิดไฟล์ใน Chrome หรือ Safari ที่เปิดใช้กราฟิก 3D';
-    return;
+  const renderer = gl
+    ? new T.WebGLRenderer({ canvas, context: gl, alpha: true, antialias: true })
+    : undefined;
+  let software: ReturnType<typeof detailed> | undefined;
+  let initialDistance = 1;
+  if (renderer) {
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFShadowMap;
   }
-  const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = T.PCFShadowMap;
   app.prepend(canvas);
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(32, 1, 0.01, 400);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
-  controls.maxPolarAngle = Math.PI * 0.51;
+  if (!renderer) {
+    controls.enablePan = false;
+    controls.minPolarAngle = Math.PI * 0.465;
+    controls.maxPolarAngle = controls.minPolarAngle;
+  }
+  if (renderer) controls.maxPolarAngle = Math.PI * 0.51;
   const key = new T.DirectionalLight(0xffe3b9, 2.93);
   key.position.set(-9, 15, 6);
   key.castShadow = true;
@@ -88,7 +111,13 @@ export function showModels() {
     const skull = animal?.getObjectByName('head');
     if (!skull) return;
     const h = profiles[species.id]?.head;
-    const length = h?.[2] ?? 1.08;
+    const length =
+      h?.[2] ??
+      (species.id === 'pterosaur'
+        ? flightHead
+        : waterAnimal(species)
+          ? snoutLength(species)
+          : 1.08);
     const frill = species.id === 'triceratops',
       crest = species.id === 'parasaurolophus';
     const angle = ((h?.[5] ?? 0) * Math.PI) / 180;
@@ -111,21 +140,28 @@ export function showModels() {
   }
   function frame() {
     const flying = species.locomotion === 'flying';
-    const len = flying ? 7.6 : species.id === 'postosuchus' ? 7.3 : species.bodyLengthM,
+    const len = flying ? wingSpan * 1.055 : species.bodyLengthM,
       h = species.bodyHeightM;
     const p = profiles[species.id];
-    const offset = p
-      ? (p.spine[0][0] + p.head[0] + p.head[2]) * 0.5
-      : species.id === 'allosaurus'
-        ? -1.16
-        : -0.06 * len;
+    const offset = flying
+      ? 0
+      : p
+        ? (p.spine[0][0] + p.head[0] + p.head[2]) * 0.5
+        : species.id === 'allosaurus'
+          ? -1.16
+          : waterAnimal(species)
+            ? (0.5 - tailFraction(species)) * len
+            : -0.06 * len;
     const d =
-      (Math.max(h * 1.63, (len * 1.25) / camera.aspect) * 0.5) /
+      (Math.max(h * (flying ? 3.15 : 1.63), (len * 1.25) / camera.aspect) * 0.5) /
       Math.tan((camera.fov * Math.PI) / 360);
     controls.target.set(0, flying ? record.y : h * 0.5, offset);
     camera.position
       .copy(controls.target)
-      .add(new T.Vector3(-1, flying ? 0.45 : 0.12, 0.23).normalize().multiplyScalar(d));
+      .add(
+        new T.Vector3(-1, flying ? 0.83 : 0.12, flying ? 1.48 : 0.23).normalize().multiplyScalar(d),
+      );
+    initialDistance = d;
     controls.minDistance = len * 0.07;
     controls.maxDistance = d * 2.4;
     controls.update();
@@ -134,8 +170,16 @@ export function showModels() {
   function resize() {
     const w = app.clientWidth,
       h = app.clientHeight;
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2.25));
-    renderer.setSize(w, h);
+    if (renderer) {
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2.25));
+      renderer.setSize(w, h);
+    } else {
+      const scale = Math.min(1.5, 1040 / Math.max(w, h));
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+    }
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     frame();
@@ -143,7 +187,11 @@ export function showModels() {
   function choose() {
     species = list[picker.selectedIndex];
     const era = species.eras[0];
-    if (period !== era) {
+    if (!renderer) {
+      software?.mesh.geometry.dispose();
+      software?.mesh.rig.dispose();
+      software = detailed(species, canvas);
+    } else if (period !== era) {
       if (layer) {
         scene.remove(layer.group);
         layer.dispose();
@@ -152,10 +200,30 @@ export function showModels() {
       scene.add(layer.group);
       period = era;
     }
+    record.heading = record.turnRate = record.lookTurn = record.tailTurn = record.bank = 0;
     record.speciesId = species.id;
     record.stridePhase = 0.12;
-    action.hidden = el('face').hidden = !species.isDinosaur;
-    if (!species.isDinosaur) {
+    action.hidden = el('face').hidden = !hasDetail(species);
+    const flying = species.locomotion === 'flying';
+    for (const opt of Array.from(action.options)) {
+      if (flying || opt.value === 'fly' || opt.value === 'glide') {
+        opt.disabled = !(flying && ['fly', 'glide', 'bend', 'reverse', 'feed', 'sleep'].includes(opt.value));
+        opt.hidden = opt.disabled;
+        continue;
+      }
+      opt.hidden = false;
+      opt.disabled =
+        opt.value === 'swim'
+          ? !waterAnimal(species)
+          : species.locomotion === 'aquatic' && ['walk', 'run', 'drink'].includes(opt.value);
+    }
+    // Keep the selected turn for comparisons across species.
+    if (action.value !== 'bend' && action.value !== 'reverse') {
+      if (flying) action.value = 'fly';
+      else if (waterAnimal(species)) action.value = 'swim';
+      else if (action.selectedOptions[0]?.disabled) action.value = 'walk';
+    }
+    if (!hasDetail(species)) {
       action.value = 'walk';
       focus(false);
     }
@@ -181,7 +249,11 @@ export function showModels() {
     picker.selectedIndex = (picker.selectedIndex + n + list.length) % list.length;
     choose();
   }
+  let turnTime = 0;
+  let startHeading = 0;
   function setPose() {
+    turnTime = 0;
+    startHeading = record.heading;
     const key = action.value;
     record.state =
       key === 'feed'
@@ -195,7 +267,11 @@ export function showModels() {
               : 'wander';
     record.mind.feeding = Number(key === 'feed' || key === 'drink');
     record.vz =
-      key === 'run' ? species.runSpeedMps * 0.73 : key === 'walk' ? species.walkSpeedMps * 0.76 : 0;
+      key === 'run'
+        ? species.runSpeedMps * 0.73
+        : ['walk', 'bend', 'reverse', 'swim', 'fly'].includes(key)
+          ? species.walkSpeedMps * 0.76
+          : 0;
     if (paused) record.mind.serial++;
   }
   action.onchange = setPose;
@@ -214,6 +290,15 @@ export function showModels() {
     paused = !paused;
     el('play').textContent = paused ? 'เล่นต่อ' : 'หยุด';
   };
+  el('map').onclick = () => {
+    location.hash = 'ecology';
+  };
+  const params = new URLSearchParams(location.search);
+  const selected = params.get('animal');
+  if (selected && list.some(s => s.id === selected)) picker.value = selected;
+  if (location.hash.includes('?turn') || params.get('turn') === '1') {
+    action.value = 'bend';
+  }
   el('forest').onclick = () => {
     location.hash = 'forest';
     location.reload();
@@ -223,18 +308,75 @@ export function showModels() {
   resize();
   let last = performance.now();
   function draw(now: number) {
-    const dt = paused ? 0 : Math.min(0.08, (now - last) * 0.001);
+    const dt = paused ? 0 : Math.max(0, Math.min(0.08, (now - last) * 0.001));
     last = now;
     time += dt;
-    const biped = species.locomotion === 'biped';
-    const speed = record.vz;
+    const biped = species.locomotion === 'biped' || species.id === 'spinosaurus';
+    let speed = record.vz;
+    if (action.value === 'bend' || action.value === 'reverse') {
+      turnTime += dt;
+      const rate = species.turnSpeedRadps;
+      const target =
+        action.value === 'bend'
+          ? 1.23 * Math.sin(turnTime * Math.min(rate, 1.27))
+          : (Math.floor(turnTime / (Math.PI / rate + 1.45) + 0.75) % 2) * Math.PI;
+      steer(record, startHeading + target, rate, dt);
+      record.bank = -record.turnRate * 0.028;
+      speed *= cornerSpeed(wrapAngle(startHeading + target - record.heading));
+    } else {
+      settle(record, dt);
+      record.bank *= Math.exp(-6 * dt);
+    }
     const stride = strideMetres(species.id, species.bodyHeightM, biped);
     record.stridePhase = (record.stridePhase + (dt * speed) / stride) % 1;
     record.animPhase += dt * (species.locomotion === 'flying' ? 4.2 : 2);
     controls.update();
-    layer.update(time, dt, camera, null);
-    if (close) trackHead();
-    renderer.render(scene, camera);
+    if (software) {
+      const { mesh, motion, length, height, center } = software;
+      motion.step(dt, activity(record));
+      motion.stride = record.stridePhase;
+      const swim = Number(action.value === 'swim' || species.locomotion === 'aquatic');
+      poseSpecies(species, mesh, motion, record, swim);
+      const angle = controls.getAzimuthalAngle() + Math.PI / 2 - record.heading;
+      const zoom = controls.getDistance() / initialDistance;
+      const airborne = species.locomotion === 'flying';
+      const span = airborne
+        ? Math.max(wingSpan * 1.19, 3.4 * camera.aspect)
+        : Math.max(length * 1.24, height * camera.aspect * 1.95);
+      aim.set(center, airborne ? 0 : height * 0.54, 0);
+      let extent = span;
+      if (close) {
+        const skull = profiles[species.id]?.head;
+        const l =
+          skull?.[2] ??
+          (species.id === 'pterosaur'
+            ? flightHead
+            : waterAnimal(species)
+              ? snoutLength(species)
+              : 1.08);
+        aim.set(l * 0.39, l * (-0.05 + 0.45 * Math.sin(((skull?.[5] ?? 0) * Math.PI) / 180)), 0);
+        mesh.nodes.head.localToWorld(aim);
+        extent = l * Math.max(2.1, 1.75 * camera.aspect);
+      }
+      software.draw({
+        swim: airborne ? 1 : swim,
+        yaw: angle,
+        center: aim.toArray(),
+        span: extent * zoom,
+        motion,
+        rough: false,
+      });
+    } else if (renderer) {
+      layer.update(
+        time,
+        dt,
+        camera,
+        null,
+        action.value === 'swim' ? record.y + species.bodyHeightM : undefined,
+      );
+      if (close) trackHead();
+      renderer.render(scene, camera);
+    }
     requestAnimationFrame(draw);
   }
   requestAnimationFrame(draw);

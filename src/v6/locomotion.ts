@@ -10,13 +10,20 @@ import { kneeBend } from './species';
 const { sin, cos, hypot, atan2, PI } = Math;
 const turn = PI * 2;
 
-export function activity(a: FaunaRecord): Activity {
-  if (a.state === 'die' || a.state === 'sleep') return 'sleep';
+export function activity(a: FaunaRecord, spec?: FaunaSpeciesConfig): Activity {
+  const speed = Math.hypot(a.vx, a.vz);
+  // Roosting and basking include the approach to the resting place.
+  if (a.state === 'die') return 'sleep';
+  if (a.state === 'sleep') {
+    const approaching = spec?.locomotion === 'flying' || spec?.locomotion === 'semiaquatic';
+    return approaching && speed >= 0.03 ? 'walk' : 'sleep';
+  }
   if (a.mind.feeding > 0) {
     if (a.state === 'drink') return 'drink';
     if (a.state === 'graze') return 'feed';
   }
-  if (Math.hypot(a.vx, a.vz) < 0.03) return 'watch';
+  if (speed < 0.03) return 'watch';
+  if (a.state === 'hunt' && spec && speed < 1.25 * spec.walkSpeedMps) return 'walk';
   return a.state === 'hunt' || a.state === 'flee' ? 'run' : 'walk';
 }
 
@@ -35,16 +42,16 @@ export function poseSpecies(
   const bend = () => {
     if (!turnState) return;
     const b = rig.nodes;
-    const weight = 1 - motion.weights.sleep;
+    const weight = 1 - motion.weights.sleep - 0.72 * (motion.weights.feed + motion.weights.drink);
     const rate = Math.tanh(turnState.turnRate / spec.turnSpeedRadps) * weight;
     const aim = turnState.lookTurn * weight;
-    b.chest.rotation.y += rate * 0.115;
+    b.chest.rotation.y += rate * 0.145;
     b.chest.rotation.x -= rate * 0.061;
-    b.neck.rotation.y += aim * 0.204;
-    b.head.rotation.y += aim * 0.141;
+    b.neck.rotation.y += aim * 0.245;
+    b.head.rotation.y += aim * 0.165;
     // Local +X points forward. The tail curves back through the travelled arc.
     for (let j = 1; j <= 6; j++)
-      b['tail' + j].rotation.y -= (rate * (6 - j) + turnState.tailTurn * weight * j) * 0.014;
+      b['tail' + j].rotation.y -= (rate * (6 - j) + turnState.tailTurn * weight * j) * 0.016;
   };
   if (spec.id === 'pterosaur' || (!spec.isDinosaur && waterAnimal(spec))) {
     if (spec.id === 'pterosaur') fly(rig, motion);
@@ -95,7 +102,9 @@ export function poseSpecies(
     -breathe + nod - 0.013 * speed * cos(cycle * 2) + dip * 0.65 - 0.056 * watch,
   );
   b.jaw.rotation.z = -(
-    0.026 * run +
+    (p.face === 'hunter' || p.face === 'blade' || p.face === 'long'
+      ? ((p.face === 'long' ? 0.072 : 0.046) + 0.022 * sin(time * 2.1)) * walk + 0.128 * run
+      : 0.026 * run) +
     (0.089 + 0.072 * cos(time * 6)) * feed +
     0.051 * drink +
     watch * (biped ? 0.207 : 0.077) * (0.5 + 0.5 * sin(time * 2.44))
@@ -137,7 +146,10 @@ export function poseSpecies(
         ky = (dy * along + dx * off) / len;
       b[k].position.z = side * spread - sway * 0.42;
       b[k].rotation.z = atan2(ky, kx) - atan2(-0.399 * y, bend);
-      b[k].scale.z = 1 + 0.13 * side * arc * speed + 0.047 * speed * cos(phase * turn);
+      const stance = phase < duty ? sin((PI * phase) / duty) ** 2 : 0;
+      const load = speed * stance * (1 + 0.36 * run);
+      b[k].scale.z = 1 + 0.11 * side * arc * speed + 0.084 * load - 0.021 * lift;
+      b[k + 'Knee'].scale.z = 1 + 0.052 * load - 0.016 * lift;
       b[k + 'Knee'].position.set(x + kx, y - hip + ky, side * spread - sway);
       b[k + 'Knee'].rotation.z = atan2(dy - ky, dx - kx) - atan2(-0.54 * y, -bend);
       b[k + 'Foot'].position.set(x + dx, y - hip + dy, side * spread - sway);

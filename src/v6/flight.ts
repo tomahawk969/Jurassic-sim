@@ -2,7 +2,7 @@ import { Color, MathUtils } from 'three';
 import { boneTree, sides, type Motion, type Rig } from './motion';
 import { surface, type Row, type Weights, type Tint } from './sculpt';
 
-const { sin, cos, abs } = Math;
+const { sin, cos, abs, PI } = Math;
 export const wingSpan = 4.32;
 export const flightHead = 0.541;
 // Rhamphorhynchus. Span stations run outwards from each shoulder.
@@ -46,7 +46,12 @@ export function flyingReptile() {
       .lerp(cream, MathUtils.smoothstep(-up + noise, -0.42, 0.74))
       .multiplyScalar(0.85 + noise);
   }
-  const { loft, oval, finish: build } = surface(finish(), { frequency: 5, paint, cheek: () => 0 });
+  const {
+    loft,
+    oval,
+    cornea,
+    finish: build,
+  } = surface(finish(), { frequency: 5, paint, cheek: () => 0 });
   function bind(x: number): Weights {
     if (x > 0.38) return ['neck', 'head', MathUtils.smoothstep(x, 0.445, 0.667)];
     if (x >= 0) return ['hips', 'chest', MathUtils.smoothstep(x, 0, 0.27)];
@@ -102,17 +107,17 @@ export function flyingReptile() {
   loft(
     [
       [0.59, 0.046, 0.038, 0.045],
-      [0.684, 0.064, 0.097, 0.093],
-      [0.755, 0.062, 0.096, 0.094],
-      [0.834, 0.045, 0.072, 0.068],
-      [0.924, 0.014, 0.041, 0.036],
-      [1.066, -0.018, 0.017, 0.016],
-      [1.159, -0.041, 0.002, 0.002],
+      [0.684, 0.059, 0.084, 0.086],
+      [0.755, 0.056, 0.082, 0.088],
+      [0.834, 0.043, 0.061, 0.059],
+      [0.924, 0.016, 0.036, 0.031],
+      [1.066, -0.012, 0.019, 0.016],
+      [1.159, -0.009, 0.002, 0.002],
     ],
     'skull',
     'head',
-    28,
-    5,
+    44,
+    6,
   );
   loft(
     [
@@ -124,16 +129,41 @@ export function flyingReptile() {
     ],
     'mandible',
     'jaw',
-    20,
-    4,
+    30,
+    5,
   );
   for (const side of sides) {
     const eye = 'eye' + side;
-    oval(0.749, 0.065, 0.084 * side, 0.048, 0.041, 0.021, 0x29180c, eye);
-    oval(0.75, 0.065, 0.098 * side, 0.031, 0.03, 0.013, 0xb17023, eye);
-    oval(0.75, 0.065, 0.108 * side, 0.021, 0.022, 0.006, 0x090807, eye);
-    oval(0.756, 0.075, 0.114 * side, 0.0045, 0.004, 0.002, 0xffffda, eye, 0, 8);
-    oval(0.889, 0.034, 0.046 * side, 0.023, 0.008, 0.007, 0x251b12, 'head', -19);
+    oval(0.749, 0.065, 0.084 * side, 0.041, 0.033, 0.019, 0x29180c, eye);
+    cornea(0.75, 0.065, side * 0.113, 0.026, 0xb98536, eye, 0.247);
+    for (const sign of sides) {
+      const lid: Row[] = [];
+      for (let i = 0; i <= 12; i++) {
+        const t = i / 12,
+          q = sin(t * PI);
+        lid.push([
+          0.709 + t * 0.079,
+          0.066 + sign * 0.021 * q - 0.005 * t,
+          0.004 + 0.006 * q,
+          0.013,
+          side * (0.077 + 0.021 * q),
+        ]);
+      }
+      loft(lid, 'limb', [eye, 'head', 0.34], 10, 2);
+    }
+    loft(
+      [
+        [0.681, 0.084, 0.006, 0.008, 0.069 * side],
+        [0.727, 0.098, 0.013, 0.016, 0.085 * side],
+        [0.763, 0.092, 0.012, 0.013, 0.092 * side],
+        [0.809, 0.079, 0.006, 0.009, 0.07 * side],
+      ],
+      'muzzle',
+      'head',
+      12,
+      3,
+    );
+    oval(0.889, 0.034, 0.041 * side, 0.023, 0.008, 0.007, 0x251b12, 'head', -19);
     for (let i = 0; i < 8; i++) {
       const x = 0.819 + i * 0.032,
         z = side * (0.042 - 0.004 * i),
@@ -211,8 +241,8 @@ export function flyingReptile() {
       ]);
       spar.push([d, y, r, r * 1.14, -side * (front - 0.58 * r)]);
     }
-    loft(membrane, 'wing', span, 26, 6, side);
-    loft(spar, 'limb', span, 14, 4, side);
+    loft(membrane, 'wing', span, 32, 7, side);
+    loft(spar, 'limb', span, 18, 5, side);
     for (let i = -1; i <= 1; i++) {
       const d = side * (0.926 + 0.022 * i);
       loft(

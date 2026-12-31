@@ -1,12 +1,12 @@
-import type { Loft, Oval, Row } from './sculpt';
+import type { Loft, Oval, Row, Jaws, Cornea } from './sculpt';
 import { sides } from './motion';
 
 const { cos, sin, PI, exp } = Math;
 const bump = (x: number) => exp(-x * x);
 export const mouth = (x: number) =>
   2.416 +
-  0.037 * bump((x - 1.905) / 0.156) -
-  0.022 * bump((x - 2.552) / 0.13) +
+  0.061 * bump((x - 1.905) / 0.156) -
+  0.014 * bump((x - 2.552) / 0.13) +
   0.009 * bump((x - 2.275) / 0.1);
 export const breadth = (x: number) =>
   0.234 -
@@ -25,28 +25,28 @@ export function cheek(x: number, y: number) {
   const nasal = bump((x - 2.58) / 0.067) * bump((y - 2.626) / 0.036);
   const bar = bump((x - 2.125 + 0.28 * (y - 2.67)) / 0.027) * bump((y - 2.665) / 0.107);
   return (
-    0.014 * bar + 0.017 * jugal - 0.024 * orbit - 0.016 * temporal - 0.025 * maxilla - 0.022 * nasal
+    0.023 * bar + 0.023 * jugal - 0.031 * orbit - 0.026 * temporal - 0.035 * maxilla - 0.022 * nasal
   );
 }
 
-export function skull(loft: Loft, oval: Oval) {
+export function skull(loft: Loft, oval: Oval, jaws: Jaws, cornea: Cornea) {
   // Upper jaw sections follow the curved tooth row. The rostrum is
   // narrow in plan view with a high nasal bridge and a blunt premaxilla.
   const upper: Row[] = [],
     lower: Row[] = [];
   for (const [x, top, base, ratio] of [
     [1.64, 2.79, 2.355, 0.47],
-    [1.749, 2.87, 2.293, 0.82],
-    [1.838, 2.896, 2.232, 0.975],
-    [1.914, 2.855, 2.229, 1],
-    [2.014, 2.813, 2.231, 1],
+    [1.749, 2.824, 2.311, 0.82],
+    [1.838, 2.835, 2.264, 0.975],
+    [1.914, 2.829, 2.246, 1],
+    [2.014, 2.822, 2.244, 1],
     [2.106, 2.809, 2.258, 1],
-    [2.2, 2.814, 2.283, 1],
-    [2.306, 2.743, 2.294, 1],
-    [2.43, 2.72, 2.281, 1],
-    [2.531, 2.711, 2.251, 1],
-    [2.61, 2.702, 2.258, 1],
-    [2.671, 2.679, 2.273, 0.91],
+    [2.2, 2.788, 2.261, 1],
+    [2.306, 2.756, 2.273, 1],
+    [2.43, 2.731, 2.272, 1],
+    [2.531, 2.708, 2.262, 1],
+    [2.61, 2.697, 2.265, 1],
+    [2.671, 2.673, 2.287, 0.91],
     [2.709, 2.629, 2.317, 0.71],
     [2.735, 2.552, 2.38, 0.39],
     [2.739, 2.473, 2.41, 0.075],
@@ -56,8 +56,7 @@ export function skull(loft: Loft, oval: Oval) {
     upper.push([x, (top + seam) / 2, (top - seam) / 2, width]);
     lower.push([x - 0.016, (base + seam) / 2, (seam - base) / 2, width * 0.94]);
   }
-  loft(upper, 'skull', 'head', 48, 4);
-  loft(lower, 'mandible', 'jaw', 28, 3);
+  jaws(upper, lower, 0.381);
   // Upper palate, muscular tongue and the membrane at the corner of the gape.
   oval(2.296, 2.445, 0, 0.398, 0.042, 0.131, 0x351818, 'head');
   oval(2.292, 2.391, 0, 0.365, 0.044, 0.113, 0x492222, 'jaw', -4);
@@ -67,7 +66,7 @@ export function skull(loft: Loft, oval: Oval) {
       chin: Row[] = [];
     for (let i = 0; i <= 19; i++) {
       const t = i / 19,
-        x = 1.901 + t * 0.808,
+        x = 1.98 + t * 0.729,
         y = mouth(x);
       const w = breadth(x) * (1 - 0.27 * t ** 15),
         r = 0.45 + 0.55 * sin(PI * t) ** 0.35;
@@ -112,10 +111,10 @@ export function skull(loft: Loft, oval: Oval) {
       [
         [2.035, 2.799, 0.021, 0.023, s * 0.206],
         [2.076, 2.846, 0.074, 0.035, s * 0.199],
-        [2.102, 2.884, 0.079, 0.036, s * 0.192],
-        [2.123, 2.903, 0.078, 0.035, s * 0.186],
-        [2.158, 2.854, 0.069, 0.041, s * 0.169],
-        [2.199, 2.794, 0.034, 0.03, s * 0.152],
+        [2.094, 2.878, 0.078, 0.036, s * 0.192],
+        [2.127, 2.882, 0.078, 0.035, s * 0.186],
+        [2.174, 2.852, 0.066, 0.041, s * 0.169],
+        [2.242, 2.774, 0.034, 0.03, s * 0.152],
       ],
       'crest',
       'head',
@@ -141,11 +140,8 @@ export function skull(loft: Loft, oval: Oval) {
     // blend back into the immobile socket away from the opening.
     const eye = 'eye' + s,
       iris = 'iris' + s;
-    oval(2.025, 2.68, s * 0.218, 0.067, 0.044, 0.03, 0x151209, eye, 0, 16);
-    oval(2.032, 2.68, s * 0.238, 0.032, 0.032, 0.016, 0xe5a035, iris, 0, 18);
-    oval(2.035, 2.681, s * 0.251, 0.018, 0.018, 0.005, 0x090d0b, iris, 0, 16);
-    oval(2.044, 2.692, s * 0.255, 0.005, 0.004, 0.002, 0xfff8d6, iris, 0, 8);
-    oval(2.02, 2.67, s * 0.253, 0.002, 0.0015, 0.0015, 0xb99861, iris, 0, 6);
+    oval(2.025, 2.68, s * 0.218, 0.056, 0.034, 0.03, 0x151209, eye, 0, 16);
+    cornea(2.028, 2.68, s * 0.26, 0.025, 0xc78b2e, iris, 0.34);
     for (const dir of [-1, 1]) {
       const margin: Row[] = [],
         pad: Row[] = [],
@@ -153,9 +149,9 @@ export function skull(loft: Loft, oval: Oval) {
       for (let k = 0; k <= 10; k++) {
         const t = k / 10,
           curve = sin(PI * t),
-          x = 1.951 + 0.141 * t;
-        const y = 2.676 - 0.008 * (t - 0.5) + dir * (dir > 0 ? 0.027 : 0.023) * curve;
-        const z = 0.223 + 0.014 * curve + 0.01 * (1 - t);
+          x = 1.966 + 0.114 * t;
+        const y = 2.679 - 0.015 * (t - 0.5) + dir * (dir > 0 ? 0.02 : 0.018) * curve;
+        const z = 0.223 + 0.02 * curve + 0.01 * (1 - t);
         margin.push([x, y, 0.005, 0.009, z * s]);
         pad.push([
           x,
@@ -177,14 +173,14 @@ export function skull(loft: Loft, oval: Oval) {
     // Short, closely set premaxillary teeth continue around the tip.
     for (let j = 0; j < 3; j++) {
       const x = 2.706 - 0.009 * j * j,
-        z = s * (0.014 + 0.027 * j);
+        z = s * (0.016 + 0.029 * j);
       loft(
         [
           [x, 2.441, 0.015, 0.012, z, -90],
           [x + 0.003, 2.405, 0.012, 0.01, z, -94],
-          [x - 0.008, 2.364 - 0.006 * j, 0.001, 0.001, z, -110],
+          [x - 0.008, 2.374 - 0.008 * j, 0.001, 0.001, z, -110],
         ],
-        0xdcca9f,
+        0xc3ae89,
         'head',
         7,
         2,
@@ -208,16 +204,18 @@ export function skull(loft: Loft, oval: Oval) {
         0,
         6,
       );
-      const size = 0.055 + 0.043 * sin(PI * u) + 0.012 * sin(i * 1.74);
-      const z = s * (0.614 * w - 0.004);
+      // Short replacement crowns interrupt the row of recurved blades.
+      const wear = i === 4 || i === 10 ? 0.59 : 1;
+      const size = wear * (0.038 + 0.034 * sin(PI * u) + 0.009 * sin(i * 1.74));
+      const z = s * (0.702 * w - 0.004);
       loft(
         [
           [x, y + 0.033, 0.018, 0.012, z, -90],
-          [x + 0.002, y - 0.008, 0.016, 0.011, z, -89],
-          [x - 0.005, y - size * 0.51, 0.011, 0.008, z, -101],
-          [x - 0.019, y - size, 0.001, 0.001, z, -117],
+          [x + 0.002, y - 0.003, 0.014, 0.01, z, -89],
+          [x - 0.005, y - size * 0.51, 0.008, 0.006, z, -101],
+          [x - 0.016, y - size, 0.001, 0.001, z, -117],
         ],
-        0xd9c69b,
+        0xbda881,
         'head',
         8,
         2,
@@ -226,10 +224,10 @@ export function skull(loft: Loft, oval: Oval) {
         loft(
           [
             [x - 0.021, y - 0.026, 0.014, 0.01, z * 0.83, 90],
-            [x - 0.021, y + 0.004, 0.011, 0.007, z * 0.83, 95],
-            [x - 0.032, y + 0.037, 0.001, 0.001, z * 0.83, 107],
+            [x - 0.021, y + 0.004, 0.008, 0.006, z * 0.81, 95],
+            [x - 0.032, y + 0.025, 0.001, 0.001, z * 0.81, 107],
           ],
-          0xc7b28b,
+          0x957954,
           'jaw',
           7,
           2,

@@ -26,7 +26,7 @@ export function portrait(
 ): Render {
   const ctx = canvas.getContext('2d')!;
   const { geometry: g, rig } = model;
-  const raster = new SkinRaster((shadedScales ??= integument().shading));
+  const raster = new SkinRaster((shadedScales ??= integument(512).shading));
   const layer = document.createElement('canvas');
   const p = g.attributes.position.array,
     n = g.attributes.normal.array,

@@ -27,6 +27,17 @@ export type Row = [x: number, y: number, depth: number, width: number, z?: numbe
 export type Weights = string | [string, string, number];
 type Binding = Weights | ((x: number, t: number) => Weights);
 
+export type Cornea = (
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  hue: number,
+  bind: string,
+  convergence: number,
+  slit?: boolean,
+) => void;
+export type Jaws = (upper: Row[], lower: Row[], corner: number) => void;
 export type Loft = (rows: Row[], tint: Tint, bind: Binding, n?: number, steps?: number) => void;
 export type Oval = (
   x: number,
@@ -61,11 +72,11 @@ function paint(tint: Tint, x: number, y: number, z: number, up: number) {
     0.1 * cos(38 * y + x * 23);
   if (tint === 'lid') return new Color(0x4a3926).lerp(new Color(0xa28a50), m * 0.62);
   if (tint === 'brow' || tint === 'crest') {
-    const wear = Math.max(0, sin(128 * x + 11 * y + sin(64 * z) * 0.7));
-    const ridge = new Color(0x384331).lerp(new Color(0x8b4224), smooth((y - 2.773) / 0.115));
+    const wear = Math.max(0, sin(154 * x - 56 * y + sin(64 * z) * 0.7));
+    const ridge = new Color(0x384331).lerp(new Color(0x924328), smooth((y - 2.782) / 0.126));
     return ridge
       .lerp(new Color(0xc19259), 0.43 * smooth((y - 2.84) / 0.14))
-      .multiplyScalar(0.65 + m * 0.6 + 0.14 * wear);
+      .multiplyScalar(0.65 + m * 0.6 + 0.29 * wear);
   }
   const skin = new Color(0x192e29).lerp(new Color(0x8a965f), m);
   if (tint === 'limb') {
@@ -85,15 +96,23 @@ function paint(tint: Tint, x: number, y: number, z: number, up: number) {
 
   if (tint === 'mandible' || tint === 'chin') {
     return skin
-      .lerp(belly, 0.35 + 0.45 * smooth((2.41 - y) / 0.16))
+      .lerp(belly, 0.16 + 0.49 * smooth((2.41 - y) / 0.16))
       .multiplyScalar(0.61 + 0.35 * m);
   }
   if (tint === 'skull' || tint === 'muzzle') {
     const arc = mouth(x);
     const shadow = band((y - 2.672 - 0.025 * cos((x - 2) * 9)) / 0.075);
     skin.lerp(new Color(0x20211b), shadow * smooth((2.47 - x) / 0.33) * 0.91);
-    skin.lerp(new Color(0x746137), 0.7 * smooth((x - 2.17) / 0.6));
-    skin.lerp(new Color(0xb19060), 0.62 * smooth((arc + 0.11 - y) / 0.11));
+    const mask = band((y - 2.69 + (x - 2.07) * 0.19 + 0.008 * sin(45 * x)) / 0.043);
+    const flecks = sin(46 * x + 8 * sin(9 * y)) * cos(78 * y + 18 * x);
+    skin.lerp(new Color(0x0c1611), 0.81 * mask);
+    skin.lerp(
+      new Color(0xc2ad60),
+      0.47 * band((y - 2.578 + 0.084 * (x - 2)) / 0.031) * smooth((2.32 - x) * 4),
+    );
+    skin.lerp(new Color(0x989054), 0.47 * smooth((x - 2.17) / 0.6));
+    skin.lerp(new Color(0x17251d), 0.55 * smooth((flecks - 0.12) * 2.3));
+    skin.lerp(new Color(0xb19060), 0.41 * smooth((arc + 0.11 - y) / 0.11));
     const fleck = sin(62 * x + 22 * y) * sin(51 * y + 22 * z + sin(33 * x));
     return skin.multiplyScalar(0.9 + 0.26 * fleck + 0.13 * m + 0.12 * up);
   }
@@ -122,7 +141,7 @@ function paint(tint: Tint, x: number, y: number, z: number, up: number) {
 // Interpolated radii give the neck, knees and toes a continuous profile.
 export function sculpt() {
   const rig = skeleton();
-  const { loft, oval, finish } = surface(rig);
+  const { loft, oval, jaws, cornea, finish } = surface(rig);
   loft(
     [
       [-5.14, 1.77, 0.004, 0.004],
@@ -136,13 +155,13 @@ export function sculpt() {
       [-0.523, 2.09, 0.581, 0.474],
       [-0.22, 2.047, 0.641, 0.508],
       [0.075, 2.028, 0.682, 0.542],
-      [0.425, 1.934, 0.754, 0.627],
-      [0.741, 1.915, 0.722, 0.578],
-      [0.996, 1.966, 0.595, 0.425, 0, 4],
-      [1.182, 2.033, 0.494, 0.363, 0, 17],
-      [1.315, 2.159, 0.431, 0.314, 0, 30],
-      [1.437, 2.344, 0.391, 0.287, 0, 39],
-      [1.546, 2.493, 0.315, 0.242, 0, 29],
+      [0.425, 1.97, 0.686, 0.571],
+      [0.741, 1.94, 0.627, 0.51],
+      [0.996, 1.948, 0.54, 0.425, 0, 4],
+      [1.182, 2.003, 0.442, 0.363, 0, 17],
+      [1.315, 2.157, 0.383, 0.314, 0, 30],
+      [1.437, 2.339, 0.331, 0.266, 0, 39],
+      [1.546, 2.486, 0.284, 0.242, 0, 29],
       [1.681, 2.555, 0.282, 0.226, 0, 14],
       [1.797, 2.59, 0.236, 0.207],
       [1.919, 2.604, 0.135, 0.13],
@@ -152,7 +171,7 @@ export function sculpt() {
     40,
     7,
   );
-  skull(loft, oval);
+  skull(loft, oval, jaws, cornea);
   for (const s of sides) {
     const a = 'arm' + s,
       f = 'forearm' + s,
@@ -168,16 +187,16 @@ export function sculpt() {
         [0.952, 2.23, 0.068, 0.044, s * 0.314, -82],
         [1.075, 1.915, 0.159, 0.146, s * 0.4, -83],
         [1, 1.675, 0.136, 0.106, s * 0.418, -108],
-        [0.876, 1.467, 0.091, 0.082, s * 0.425, -87],
-        [1.029, 1.354, 0.075, 0.061, s * 0.423, -42],
+        [0.876, 1.467, 0.109, 0.092, s * 0.425, -87],
+        [1.029, 1.354, 0.089, 0.069, s * 0.423, -42],
         [1.24, 1.22, 0.049, 0.041, s * 0.412, -42],
         [1.29, 1.124, 0.08, 0.041, s * 0.397, -65],
         [1.307, 1.061, 0.064, 0.032, s * 0.383, -77],
       ],
       'limb',
       (_, t) => (t < 3.8 ? [a, f, smooth((t - 2.42) / 1.14)] : [f, h, smooth(t - 4.48)]),
-      14,
-      4,
+      18,
+      5,
     );
     for (let i = -1; i <= 1; i++) {
       const x = 1.303 + i * 0.058,
@@ -211,9 +230,9 @@ export function sculpt() {
       [
         [-0.116, 2.504, 0.117, 0.039, z * 0.5, -87],
         [-0.081, 2.314, 0.389, 0.155, z * 0.81, -82],
-        [-0.014, 2.052, 0.476, 0.299, z, -77],
-        [0.158, 1.749, 0.437, 0.285, z, -66],
-        [0.341, 1.502, 0.312, 0.235, z, -65],
+        [-0.014, 2.052, 0.539, 0.307, z, -77],
+        [0.158, 1.749, 0.466, 0.292, z, -66],
+        [0.341, 1.502, 0.335, 0.219, z, -65],
         [0.458, 1.26, 0.191, 0.161, z, -90],
         [0.326, 1.078, 0.188, 0.144, z, -129],
         [0.099, 0.898, 0.161, 0.122, z, -132],
@@ -232,8 +251,8 @@ export function sculpt() {
             : t < 10
               ? [shin, ankle, smooth((t - 8.36) / 1.2)]
               : [ankle, foot, smooth((t - 10.4) / 1.25)],
-      22,
-      4,
+      26,
+      5,
     );
     oval(-0.057, 0.083, z, 0.148, 0.079, 0.115, 'limb', foot);
     for (let i = -1; i <= 1; i++) {
@@ -291,6 +310,10 @@ interface SurfaceStyle {
 export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) {
   const names = rig.rig.bones.map((b) => b.name);
   const seams: number[] = [];
+  // Sample the actual trunk in the bind pose, including its folds and stripes.
+  // Limb roots and the nape need to meet those normals even while animated.
+  const trunkRings: { x: number; start: number; count: number; radius: number }[] = [];
+  const insertions: { vertex: number; fade: number }[] = [];
   const positions: number[] = [],
     indices: number[] = [],
     colors: number[] = [],
@@ -319,7 +342,16 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
     // Measure distance along the centre line. Continuous cylindrical UVs
     // prevent the snout, throat and inner legs stretching on a frontal view.
     const trunk = tint === 'hide';
-    const longLimb = tint === 'limb' && rows.length >= 8;
+    const longLimb =
+      tint === 'limb' &&
+      rows.length >= 8 &&
+      !lateralAxis &&
+      rows[0][1] > rows[rows.length - 1][1] + rows[0][3] * 2;
+    // Include the upper flipper and wing spars. Their local X coordinate
+    // runs across the body, so blend after rotation into the torso frame.
+    const shoulder =
+      lateralAxis !== 0 && typeof bind === 'function' && (tint === 'limb' || tint === 'wing');
+    const leg = longLimb && rows.length >= 12;
     const face = tint === 'skull' || tint === 'mandible';
     let wraps = 0;
     if (style && (trunk || longLimb || face)) {
@@ -338,6 +370,7 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
             ? 1.55
             : 2.07;
     const stride = n + Number(wraps > 0);
+    const paths = face ? new Float32Array(stride) : null;
     let distance = 0,
       prevX = rows[0][0],
       prevY = rows[0][1];
@@ -362,6 +395,14 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
       distance += Math.hypot(x - prevX, y - prevY);
       prevX = x;
       prevY = y;
+      if (trunk) trunkRings.push({ x, start: positions.length / 3, count: n, radius: w });
+      const rootBlend = shoulder
+        ? smooth((0.31 - i / count) / 0.27)
+        : longLimb || (tint === 'limb' && typeof bind === 'function' && rows.length >= 7)
+          ? smooth((0.45 - i / count) / 0.36)
+          : face
+            ? smooth((0.24 - i / count) / 0.18)
+            : 0;
       if (wraps) seams.push(positions.length / 3, positions.length / 3 + n);
       for (let j = 0; j < stride; j++) {
         const a = (2 * j * PI) / n + (wraps ? PI : 0),
@@ -374,7 +415,7 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
         const pleat = sin(53 * x - 3.6 * up + sin(7 * up + 8 * x));
         const longitudinal = trunk
           ? w *
-            (0.055 * band((up - 0.76) / 0.095) -
+            (0.044 * band((up - 0.76) / 0.095) -
               0.027 * band((up - 0.617) / 0.081) +
               0.029 * band((up + 0.29 + 0.12 * sin(distance * scale * 3)) / 0.113))
           : 0;
@@ -396,14 +437,24 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
               cos(angle) *
               (trunk
                 ? 1 +
-                  0.052 * band(side / 0.149) * Math.max(0, up) +
+                  0.025 * band(side / 0.205) * Math.max(0, up) +
                   0.014 * band((up + 0.89) / 0.081) * sin(23 * distance * scale)
                 : 1);
         // Flatten the lips and keep a tall, shallow-sided maxilla.
         const lateral = face ? Math.sign(side) * abs(side) ** 0.48 : side;
         const contour = tint === 'skull' ? (style?.cheek ?? cheek)(px, py) : 0;
-        const muscle =
-          style && longLimb
+        // Separate knee extensors from the posterior thigh and taper
+        // the calf into the Achilles. The grooves track the local limb.
+        const along = i / count;
+        const muscle = leg
+          ? (0.139 * band((up - 0.53) / 0.35) +
+              0.115 * band((up + 0.46) / 0.37) -
+              0.114 * band((up - 0.18 + 0.78 * (along - 0.17)) / 0.149)) *
+              band((along - 0.257) / 0.154) +
+            (0.124 * band((up + 0.27) / 0.413) - 0.088 * band((up - 0.31) / 0.145)) *
+              band((along - 0.567) / 0.135) -
+            0.063 * band((along - 0.78) / 0.043)
+          : style && longLimb
             ? 0.074 * cos(3 * a + 2 * y * style.frequency)
             : longLimb
               ? 0.065 * cos(3 * a + 0.8 * y) * band((y - 1.8) / 0.42) +
@@ -420,11 +471,23 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
           : 0;
         const pz = z + lateral * (w * (1 + muscle + rib - 0.055 * tendon) + fold + contour);
 
+        if (rootBlend > 0) insertions.push({ vertex: positions.length / 3, fade: rootBlend });
         const col = (style?.paint ?? paint)(tint, px, py, pz, up);
-        if (longLimb) col.multiplyScalar(1 + 0.65 * muscle - 0.11 * tendon);
+        if (longLimb) col.multiplyScalar(1 + 1.22 * muscle - 0.105 * tendon);
         if (trunk) col.multiplyScalar(1 + rib + fold * (style ? 2.5 / w : 5));
         const textured = typeof tint !== 'number';
-        const u = wraps ? distance + 0.012 * sin(4 * a + 10 * distance) : px + 0.44 * pz;
+        if (paths && i > 0) {
+          const prev = positions.length - 3 * stride;
+          paths[j] += Math.hypot(
+            px - positions[prev],
+            py - positions[prev + 1],
+            pz - positions[prev + 2],
+          );
+        }
+        const u = wraps
+          ? (paths ? paths[j] * 0.76 + distance * 0.24 : distance) +
+            0.012 * sin(4 * a + 10 * distance)
+          : px + 0.44 * pz;
         const v = wraps
           ? (wraps * j) / n + 0.046 * sin(3 * a + 6 * distance)
           : scale * (py + 0.28 * pz);
@@ -441,6 +504,66 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
     const end = first + count * stride;
     for (let i = 1; i < n - 1; i++)
       indices.push(first, first + i + 1, first + i, end, end + i, end + i + 1);
+  }
+  // Both jaw surfaces use matching stations. Join them behind the mouth
+  // corner with pliable skin, following the lower jaw at one edge only.
+  function jaws(upper: Row[], lower: Row[], corner: number) {
+    const n = 44,
+      stride = n + 1,
+      steps = 7;
+    const max = (upper.length - 1) * steps;
+    const skullBase = positions.length / 3;
+    loft(upper, 'skull', 'head', n, steps);
+    const jawBase = positions.length / 3;
+    loft(lower, 'mandible', 'jaw', n, steps);
+    const x0 = upper[0][0],
+      length = upper[upper.length - 1][0] - x0;
+    // Keep the seam just below the widest part of the skull.
+    const edge = Math.round(n * 0.225);
+    const heightSteps = 10;
+    for (const side of sides) {
+      for (let i = 0; i <= max; i++) {
+        const top = skullBase + stride * i + (side < 0 ? edge : n - edge);
+        const bottom = jawBase + stride * i + (side < 0 ? n / 2 - edge : n / 2 + edge);
+        const u = (positions[3 * top] - x0) / length;
+        if (u > corner) break;
+        const width = abs(positions[top * 3 + 2]);
+        const fade = smooth((corner - u) / 0.105);
+        // Pull the interior surfaces beneath the cheek. Keep the last
+        // ring intact where the fold turns into the open mouth.
+        const sign = side < 0 ? -1 : 1;
+        for (let k = 1; k < edge; k++) {
+          const recess = 1 - (0.05 + 0.21 * smooth(k / 7)) * smooth((corner - u) / 0.047);
+          positions[3 * (top + sign * k) + 2] *= recess;
+          positions[3 * (bottom - sign * k) + 2] *= recess;
+        }
+        for (let j = 0; j <= heightSteps; j++) {
+          const t = j / heightSteps,
+            bend = sin(PI * t);
+          const mix = (a: number[], k: number) => a[3 * bottom + k] * (1 - t) + a[3 * top + k] * t;
+          const x = mix(positions, 0) + length * 0.022 * bend * (1 - fade);
+          const y = mix(positions, 1);
+          const mass = 0.083 + 0.025 * cos(9 * u - t * 2.2);
+          const z = mix(positions, 2) + side * width * bend * (mass * fade - 0.146 * (1 - fade));
+          const index = positions.length / 3;
+          const col = new Color(mix(colors, 0), mix(colors, 1), mix(colors, 2));
+          const fold = sin(54 * u - 4 * t + sin(6 * t));
+          col.multiplyScalar(1 + bend * (0.09 * fold - 0.31 * (1 - fade)));
+          const scale = (style?.frequency ?? 1.45) * 1.54;
+          vertex(x, y, z, (x + 0.17 * z) * scale, (y - 0.22 * z) * scale, col, [
+            'head',
+            'jaw',
+            1 - smooth(t),
+          ]);
+          if (!j || j === heightSteps) seams.push(index, j ? top : bottom);
+          if (i && j) {
+            const prev = index - heightSteps - 1;
+            if (side < 0) indices.push(prev - 1, prev, index - 1, prev, index, index - 1);
+            else indices.push(prev - 1, index - 1, prev, prev, index - 1, index);
+          }
+        }
+      }
+    }
   }
   function oval(
     x: number,
@@ -469,6 +592,55 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
     }
     loft(rings, color, bind, n, 1);
   }
+  // One convex corneal cap, with a radial iris and a narrow dark limbus.
+  // 'z' is the apex. Rotate around a point behind the pupil so a predator's
+  // eyes remain visible at three-quarter angles without moving the sockets.
+  function cornea(
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    hue: number,
+    bind: string,
+    convergence: number,
+    slit = false,
+  ) {
+    const side = Math.sign(z),
+      c = cos(convergence),
+      s = sin(convergence);
+    const n = 28;
+    const first = positions.length / 3;
+    const point = (u: number, v: number, depth: number) =>
+      [
+        x + r * (c * u + s * (depth + 0.48)),
+        y + r * v,
+        z + side * r * (c * (depth + 0.48) - s * u - 0.48),
+      ] as const;
+    const dark = new Color(0x090d0c);
+    vertex(...point(0, 0, 0), 0, 0, dark, bind);
+    const rings = [0.51, 0.574, 0.66, 0.82, 0.93, 1.03];
+    for (let j = 0; j < rings.length; j++) {
+      const radius = rings[j];
+      for (let i = 0; i < n; i++) {
+        const a = (i * 2 * PI) / n;
+        const ellipse = slit ? 1 - smooth((radius - 0.51) / 0.49) : 0;
+        const u = radius * cos(a) * (1 - 0.54 * ellipse);
+        const v = radius * sin(a) * (1 + 0.41 * ellipse);
+        const rays = 0.96 + 0.29 * sin(i * 11.9) + 0.16 * cos(i * 4.7);
+        const col = new Color(hue).multiplyScalar(rays * (1 - 0.53 * v));
+        col.lerp(dark, [1, 0.53, 0, 0.16, 0.54, 1][j]);
+        vertex(...point(u, v, -0.405 * (u * u + v * v)), 0, 0, col, bind);
+        const k = first + 1 + j * n,
+          a0 = k + i,
+          a1 = k + ((i + 1) % n);
+        if (j === 0) indices.push(first, side > 0 ? a0 : a1, side > 0 ? a1 : a0);
+        else if (side > 0) indices.push(a0 - n, a0, a1, a0 - n, a1, a1 - n);
+        else indices.push(a0 - n, a1, a0, a0 - n, a1 - n, a1);
+      }
+    }
+    oval(...point(0.25, 0.31, -0.046), r * 0.131, r * 0.091, r * 0.046, 0xfff4d6, bind, 12, 8);
+    oval(...point(-0.39, -0.26, -0.075), r * 0.059, r * 0.04, r * 0.029, 0x829ca0, bind, 0, 6);
+  }
   function finish() {
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
@@ -479,26 +651,53 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
     geometry.setIndex(indices);
     geometry.computeVertexNormals();
     const normal = geometry.getAttribute('normal');
-    // Soften the shoulder and hip insertions with the underlying ribcage
-    // normal. Keep the sharply defined muscle bellies and mobile joints.
-    if (!style)
-      for (let i = 0; i < normal.count; i++) {
-        const joint = names[skin[i * 4]];
-        const x = positions[i * 3],
-          y = positions[i * 3 + 1],
-          z = positions[i * 3 + 2];
-        const thigh = joint === 'hips' && names[skin[i * 4 + 1]].startsWith('thigh');
-        const shoulder = joint.startsWith('arm');
-        if (!thigh && !shoulder) continue;
-        const fade = thigh ? smooth((y - 1.82) / 0.5) : smooth((y - 1.77) / 0.36);
-        const dx = thigh ? (x - 0.1) * 0.31 : (x - 0.7) * 1.05,
-          dy = (y - 1.99) * 1.15;
-        const nx = normal.getX(i) * (1 - fade) + dx * fade;
-        const ny = normal.getY(i) * (1 - fade) + dy * fade;
-        const nz = normal.getZ(i) * (1 - fade) + z * 1.74 * fade;
-        const len = Math.hypot(nx, ny, nz) || 1;
-        normal.setXYZ(i, nx / len, ny / len, nz / len);
+    // Smooth only at the intersection. Keep the outside of each muscle
+    // and the distal joints distinct. Once per template, no per-frame work.
+    for (const { vertex: i, fade } of insertions) {
+      const x = positions[3 * i],
+        y = positions[3 * i + 1],
+        z = positions[3 * i + 2];
+      let total = 0,
+        nx = 0,
+        ny = 0,
+        nz = 0,
+        r = 0,
+        g = 0,
+        b = 0;
+      for (const ring of trunkRings) {
+        const reach = ring.radius * 0.61;
+        if (abs(ring.x - x) > reach) continue;
+        for (let j = ring.start; j < ring.start + ring.count; j++) {
+          const dx = x - positions[3 * j],
+            dy = y - positions[3 * j + 1],
+            dz = z - positions[3 * j + 2];
+          const weight = 1 - (dx * dx + dy * dy + dz * dz) / (reach * reach);
+          if (weight <= 0) continue;
+          const f = weight * weight * weight;
+          total += f;
+          nx += f * normal.getX(j);
+          ny += f * normal.getY(j);
+          nz += f * normal.getZ(j);
+          r += f * colors[3 * j];
+          g += f * colors[3 * j + 1];
+          b += f * colors[3 * j + 2];
+        }
       }
+      if (total < 0.001) continue;
+      const blend = fade * (1 - 1 / (1 + total * 1.6));
+      const dx = normal.getX(i) * (1 - blend) + (nx * blend) / total;
+      const dy = normal.getY(i) * (1 - blend) + (ny * blend) / total;
+      const dz = normal.getZ(i) * (1 - blend) + (nz * blend) / total;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      normal.setXYZ(i, dx / len, dy / len, dz / len);
+      const f = blend * 0.87;
+      geometry.attributes.color.setXYZ(
+        i,
+        colors[3 * i] * (1 - f) + (r * f) / total,
+        colors[3 * i + 1] * (1 - f) + (g * f) / total,
+        colors[3 * i + 2] * (1 - f) + (b * f) / total,
+      );
+    }
     // The two seam vertices have different UVs but share a shading normal.
     for (let i = 0; i < seams.length; i += 2) {
       const a = seams[i],
@@ -512,5 +711,5 @@ export function surface(rig: ReturnType<typeof skeleton>, style?: SurfaceStyle) 
     }
     return { geometry, ...rig };
   }
-  return { loft, oval, finish };
+  return { loft, oval, jaws, cornea, finish };
 }

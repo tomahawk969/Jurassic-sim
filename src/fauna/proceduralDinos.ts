@@ -94,11 +94,11 @@ function refineProfile(source: readonly TubeRing[], steps: number): TubeRing[] {
 
 /**
  * Lightweight indexed vertex-color BufferGeometry builder supporting smooth
- * elliptical loft tubes, flat-shaded plates/spikes, and sculpted wing sheets.
+ * elliptical loft tubes, rounded plates/spikes, and sculpted wing sheets.
  */
 class PartGeometryBuilder {
   private hasMuzzle = false;
-  constructor(private readonly head = false) {}
+  constructor(private readonly part: 'body' | 'head' | 'tail' | 'limb' | 'beak' = 'body') {}
   private readonly positions: number[] = [];
   private readonly normals: number[] = [];
   private readonly colors: number[] = [];
@@ -224,8 +224,8 @@ class PartGeometryBuilder {
     const foot = leg && last.z - rings[rings.length - 2].z > last.rx;
     if (leg) {
       // Thigh, knee and ankle, with a rounded cap over the shoulder/hip pivot.
-      const cap = { ...first, y: first.y + first.ry * .58, rx: first.rx * .36, ry: first.ry * .37 };
-      const mid = { ...first, y: first.y + first.ry * .36, rx: first.rx * .82, ry: first.ry * .84 };
+      const cap = { ...first, y: first.y + first.ry * .86, rx: first.rx * .22, ry: first.ry * .24 };
+      const mid = { ...first, y: first.y + first.ry * .48, rx: first.rx * .84, ry: first.ry * .86 };
       const muscle = { ...first, y: first.y * .56 + rings[1].y * .44,
         z: first.z * .56 + rings[1].z * .44, rx: first.rx * 1.06, ry: first.ry * 1.13 };
       rings = [cap, mid, first, muscle, ...rings.slice(1)];
@@ -238,7 +238,24 @@ class PartGeometryBuilder {
           rx: ankle.rx * .9, ry: ankle.ry * .9, colorTop: defaultTop, colorBottom: defaultBottom }, last];
       }
     }
-    if (rings.length >= 3) rings = refineProfile(rings, axial ? 4 : 2);
+    const limb = this.part === 'limb' && rings.length >= 3;
+    const socket = !leg && capStart && (limb || (legStart === 0 && this.part !== 'body'));
+    if (rings.length >= 3) rings = refineProfile(rings, axial ? 5 : 2);
+    // Place a rounded root inside the torso using the local tangent. Only
+    // the primary shaft gets this overlap, never toes, nostrils or teeth.
+    if (socket) {
+      const next = rings[1];
+      const dir = new THREE.Vector3(first.x-next.x, first.y-next.y, first.z-next.z).normalize();
+      const reach = Math.sqrt(first.rx * first.ry) * .91;
+      const cap = (angle: number): TubeRing => ({
+        ...first,
+        x: first.x + dir.x * reach * Math.sin(angle),
+        y: first.y + dir.y * reach * Math.sin(angle),
+        z: first.z + dir.z * reach * Math.sin(angle),
+        rx: first.rx * Math.cos(angle), ry: first.ry * Math.cos(angle),
+      });
+      rings = [cap(1.42), cap(1.04), cap(.68), cap(.34), ...rings];
+    }
     // Taper the exposed end of the muzzle or tail instead of cutting it flat.
     if (axial) {
       const dir = Math.sign(last.z - first.z);
@@ -246,7 +263,7 @@ class PartGeometryBuilder {
         rx: last.rx * .74, ry: last.ry * .76 },
         { ...last, z: last.z + dir * last.ry * .4, rx: last.rx * .4, ry: last.ry * .44 }];
     }
-    radialSegments = axial ? 16 : Math.max(leg ? 10 : 6, radialSegments);
+    radialSegments = Math.max(axial ? 20 : leg || limb ? 14 : 10, radialSegments);
     const ringStarts: number[] = [];
 
     for (let r = 0; r < rings.length; r += 1) {
@@ -302,7 +319,8 @@ class PartGeometryBuilder {
         // Broken dark bands across the back and a warm, light underside.
         let mult = shade * ambientLift;
         if (axial) {
-          const phase = r * 1.42 + Math.sin(3 * sinA + r * .38) + .32 * Math.cos(5 * cosA + r);
+          const t = Math.max(0, r - (socket ? 4 : 0)) * .8;
+          const phase = t * 1.42 + Math.sin(3 * sinA + t * .38) + .32 * Math.cos(5 * cosA + t);
           const dorsal = THREE.MathUtils.smoothstep(ny, -.48, .55);
           const band = THREE.MathUtils.smoothstep(Math.sin(phase), .08, .92);
           mult *= 1 - dorsal * (.09 + .32 * band);
@@ -323,16 +341,7 @@ class PartGeometryBuilder {
       }
     }
 
-    // Connect adjacent rings with outward-facing CCW winding.
-    for (let r = 0; r < rings.length - 1; r += 1) {
-      const a0 = ringStarts[r];
-      const b0 = ringStarts[r + 1];
-      for (let s = 0; s < radialSegments; s += 1) {
-        const sn = (s + 1) % radialSegments;
-        this.addTri(a0 + s, b0 + s, b0 + sn);
-        this.addTri(a0 + s, b0 + sn, a0 + sn);
-      }
-    }
+    this.joinRings(ringStarts, radialSegments);
 
     if (capStart) {
       const first = rings[0];
@@ -387,7 +396,7 @@ class PartGeometryBuilder {
         this.addTri(centerIdx, end + sn, end + s);
       }
     }
-    if (axial && last.z > first.z && first.z <= 0 && this.head && !this.hasMuzzle) {
+    if (axial && last.z > first.z && first.z <= 0 && this.part === 'head' && !this.hasMuzzle) {
       this.hasMuzzle = true;
       const nz = last.z - last.ry * .54, ny = last.y + last.ry * .32;
       const nx = this.skullWidth(ny, nz, 0);
@@ -424,9 +433,24 @@ class PartGeometryBuilder {
     }
   }
 
-  /**
-   * Adds a tapered flat-shaded spike or horn from `base` to `tip`.
-   */
+  // The wrap reuses vertex zero so computeVertexNormals averages both sides.
+  private joinRings(starts: number[], n: number) {
+    for (let r = 1; r < starts.length; r++) {
+      const a = starts[r-1], b = starts[r];
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        this.addTri(a+i, b+i, b+j);
+        this.addTri(a+i, b+j, a+j);
+      }
+    }
+  }
+
+  private capRing(start: number, n: number, reverse = false) {
+    for (let i = 1; i < n - 1; i++)
+      this.addTri(start, start+i+Number(reverse), start+i+Number(!reverse));
+  }
+
+  // Rounded keratin base and a single sharp apex.
   addCone(
     bx: number,
     by: number,
@@ -450,23 +474,29 @@ class PartGeometryBuilder {
     TEMP_RIGHT.crossVectors(TEMP_TANGENT, refUp).normalize();
     TEMP_UP.crossVectors(TEMP_RIGHT, TEMP_TANGENT).normalize();
 
-    for (let s = 0; s < segments; s += 1) {
-      const a0 = (s / segments) * Math.PI * 2;
-      const a1 = ((s + 1) / segments) * Math.PI * 2;
-      const p0x = bx + (TEMP_RIGHT.x * Math.cos(a0) + TEMP_UP.x * Math.sin(a0)) * radius;
-      const p0y = by + (TEMP_RIGHT.y * Math.cos(a0) + TEMP_UP.y * Math.sin(a0)) * radius;
-      const p0z = bz + (TEMP_RIGHT.z * Math.cos(a0) + TEMP_UP.z * Math.sin(a0)) * radius;
-      const p1x = bx + (TEMP_RIGHT.x * Math.cos(a1) + TEMP_UP.x * Math.sin(a1)) * radius;
-      const p1y = by + (TEMP_RIGHT.y * Math.cos(a1) + TEMP_UP.y * Math.sin(a1)) * radius;
-      const p1z = bz + (TEMP_RIGHT.z * Math.cos(a1) + TEMP_UP.z * Math.sin(a1)) * radius;
-
-      this.addFlatTriangle(p1x, p1y, p1z, p0x, p0y, p0z, tx, ty, tz, color, 1.0);
+    const n = Math.max(10, segments);
+    const starts: number[] = [];
+    for (const [t, width] of [[0,.79],[.06,.98],[.19,.91],[.55,.49],[.86,.135]]) {
+      starts.push(this.positions.length/3);
+      for (let i = 0; i < n; i++) {
+        const angle = 2*Math.PI*i/n;
+        const x = Math.cos(angle)*radius*width, y = Math.sin(angle)*radius*width;
+        const shade = .78 + .22 * Math.sqrt(t);
+        this.addVertex(
+          bx + t*(tx-bx) + TEMP_RIGHT.x*x + TEMP_UP.x*y,
+          by + t*(ty-by) + TEMP_RIGHT.y*x + TEMP_UP.y*y,
+          bz + t*(tz-bz) + TEMP_RIGHT.z*x + TEMP_UP.z*y,
+          0,1,0,color.r*shade,color.g*shade,color.b*shade,
+        );
+      }
     }
+    this.joinRings(starts,n);
+    this.capRing(starts[0],n);
+    const tip = this.addVertex(tx,ty,tz,0,1,0,color.r,color.g,color.b);
+    const last = starts[starts.length-1];
+    for (let i=0;i<n;i++) this.addTri(last+i,tip,last+(i+1)%n);
   }
 
-  /**
-   * Adds a low-poly dorsal diamond/pentagon plate (used for Stegosaurus).
-   */
   addDorsalPlate(
     cx: number,
     baseY: number,
@@ -478,26 +508,44 @@ class PartGeometryBuilder {
     color: THREE.Color,
     baseColor: THREE.Color,
   ): void {
-    const halfW = widthZ * 0.5;
-    const midY = baseY + height * 0.52;
-    const topY = baseY + height;
-    const baseFrontZ = cz + halfW * 0.55;
-    const baseBackZ = cz - halfW * 0.55;
-    const midFrontZ = cz + halfW * 1.02;
-    const midBackZ = cz - halfW * 0.95;
-    const tipZ = cz - halfW * 0.1;
-    const tipX = cx + Math.sin(tiltX) * height * 0.35;
-    const midX = cx + Math.sin(tiltX) * height * 0.18;
+    // A flattened cross-section leaves broad faces with a soft bevel.
+    const starts: number[] = [], n = 16;
+    for (const [t,w,d] of [[0,.55,1],[.31,.89,.87],[.51,1,.69],[.59,.98,.65],
+                           [.76,.68,.47],[.95,.21,.29],[1,.039,.085]]) {
+      starts.push(this.positions.length/3);
+      TEMP_COLOR.copy(baseColor).lerp(color,Math.sqrt(t));
+      for (let i=0;i<n;i++) {
+        const a = 2*Math.PI*i/n, c = Math.cos(a);
+        this.addVertex(
+          cx + Math.sin(tiltX)*height*.35*t + thickness*.5*d*Math.sign(c)*Math.sqrt(Math.abs(c)),
+          baseY + height*t, cz + widthZ*.5*(w*Math.sin(a)-.1*t*t),
+          0,1,0,TEMP_COLOR.r,TEMP_COLOR.g,TEMP_COLOR.b,
+        );
+      }
+    }
+    this.joinRings(starts,n);
+    this.capRing(starts[0],n);
+    this.capRing(starts[starts.length-1],n,true);
+  }
 
-    const hl = thickness * 0.5;
-    // Left face
-    this.addFlatTriangle(cx - hl, baseY, baseFrontZ, cx - hl, baseY, baseBackZ, midX - hl * 0.6, midY, midBackZ, baseColor, 0.95);
-    this.addFlatTriangle(cx - hl, baseY, baseFrontZ, midX - hl * 0.6, midY, midBackZ, midX - hl * 0.6, midY, midFrontZ, color, 1.0);
-    this.addFlatTriangle(midX - hl * 0.6, midY, midFrontZ, midX - hl * 0.6, midY, midBackZ, tipX, topY, tipZ, color, 1.06);
-    // Right face
-    this.addFlatTriangle(cx + hl, baseY, baseBackZ, cx + hl, baseY, baseFrontZ, midX + hl * 0.6, midY, midFrontZ, baseColor, 0.95);
-    this.addFlatTriangle(cx + hl, baseY, baseBackZ, midX + hl * 0.6, midY, midFrontZ, midX + hl * 0.6, midY, midBackZ, color, 1.0);
-    this.addFlatTriangle(midX + hl * 0.6, midY, midBackZ, midX + hl * 0.6, midY, midFrontZ, tipX, topY, tipZ, color, 1.06);
+  addSail(stations: readonly [number,number,number,number][], base: THREE.Color,
+          crest: THREE.Color, rim: THREE.Color) {
+    // Traversed from front to back. The last few vertices roll over the rim.
+    const section = [[0,0],[1,0],[.78,.53],[.39,.927],[.28,.984],[0,1],
+                     [-.28,.984],[-.39,.927],[-.78,.53],[-1,0]];
+    const path = refineProfile(stations.map(([z,y,top,w]) =>
+      ({x:0,y,z,rx:w,ry:top-y})),4);
+    const starts: number[] = [];
+    for (const row of path) {
+      starts.push(this.positions.length/3);
+      for (const [dx,t] of section) {
+        TEMP_COLOR.copy(base).lerp(crest,t).lerp(rim,THREE.MathUtils.smoothstep(t,.91,1));
+        this.addVertex(row.rx*dx,row.y+row.ry*t,row.z,0,1,0,TEMP_COLOR.r,TEMP_COLOR.g,TEMP_COLOR.b);
+      }
+    }
+    this.joinRings(starts,section.length);
+    this.capRing(starts[0],section.length);
+    this.capRing(starts[starts.length-1],section.length,true);
   }
 
   // Sample the existing skull surface so eyes and nostrils sit on the mesh.
@@ -580,10 +628,10 @@ function addTheropodArms(
 
 function buildBrachiosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Sloping sauropod torso: high broad chest sloping down to hips.
   body.addLoftTube(
@@ -685,10 +733,10 @@ function buildBrachiosaurus(pal: Palette): ProceduralRigParts {
 
 function buildDiplodocus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Horizontal suspension-bridge sauropod torso, hips slightly higher than shoulders.
   body.addLoftTube(
@@ -783,10 +831,10 @@ function buildDiplodocus(pal: Palette): ProceduralRigParts {
 
 function buildStegosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Arched barrel torso.
   body.addLoftTube(
@@ -913,10 +961,10 @@ function buildStegosaurus(pal: Palette): ProceduralRigParts {
 
 function buildAllosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Horizontal athletic theropod torso.
   body.addLoftTube(
@@ -1026,10 +1074,10 @@ function buildAllosaurus(pal: Palette): ProceduralRigParts {
 
 function buildCompsognathus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Nimble petite horizontal torso (total ~1.2m long, ~0.55m tall).
   body.addLoftTube(
@@ -1109,10 +1157,10 @@ function buildCompsognathus(pal: Palette): ProceduralRigParts {
 
 function buildPterosaur(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const leftWing = new PartGeometryBuilder();
-  const rightWing = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const leftWing = new PartGeometryBuilder('limb');
+  const rightWing = new PartGeometryBuilder('limb');
 
   // Streamlined flying reptile body centered around y = 0.
   body.addLoftTube(
@@ -1241,10 +1289,10 @@ function buildPterosaur(pal: Palette): ProceduralRigParts {
 
 function buildPlateosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Barrel prosauropod torso, slightly arched over hips (~8.0m total length, ~3.4m tall).
   body.addLoftTube(
@@ -1318,10 +1366,10 @@ function buildPlateosaurus(pal: Palette): ProceduralRigParts {
 
 function buildCoelophysis(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Ultra-sleek slender Triassic theropod torso (~3.0m long, ~1.1m tall).
   body.addLoftTube(
@@ -1400,10 +1448,10 @@ function buildCoelophysis(pal: Palette): ProceduralRigParts {
 
 function buildHerrerasaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Athletic early theropod torso (~5.5m long, ~2.1m tall).
   body.addLoftTube(
@@ -1495,10 +1543,10 @@ function buildHerrerasaurus(pal: Palette): ProceduralRigParts {
 
 function buildPostosuchus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Heavy crocodile-like rauisuchian archosaur torso (~5.0m long, ~1.7m tall; NOT a dinosaur).
   body.addLoftTube(
@@ -1612,10 +1660,10 @@ function buildPostosuchus(pal: Palette): ProceduralRigParts {
 
 function buildTyrannosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Deep powerful apex tyrannosaur torso (~12.5m long, ~4.5m tall).
   body.addLoftTube(
@@ -1713,10 +1761,10 @@ function buildTyrannosaurus(pal: Palette): ProceduralRigParts {
 
 function buildTriceratops(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Heavy low-slung ceratopsian barrel body (~9.0m long, ~3.2m tall).
   body.addLoftTube(
@@ -1838,10 +1886,10 @@ function buildTriceratops(pal: Palette): ProceduralRigParts {
 
 function buildEdmontosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Tall muscular duck-billed hadrosaur body (~11.0m long, ~4.0m tall).
   body.addLoftTube(
@@ -1933,10 +1981,10 @@ function buildEdmontosaurus(pal: Palette): ProceduralRigParts {
 
 function buildAnkylosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Wide low-slung armored carapace tank (~7.5m long, ~2.2m tall).
   body.addLoftTube(
@@ -2037,10 +2085,10 @@ function buildAnkylosaurus(pal: Palette): ProceduralRigParts {
 
 function buildParasaurolophus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Graceful deep-bodied crested hadrosaur torso (~9.5m long, ~3.6m tall).
   body.addLoftTube(
@@ -2141,10 +2189,10 @@ function buildParasaurolophus(pal: Palette): ProceduralRigParts {
 
 function buildPhytosaur(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(false);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('beak');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Low-slung armored Late Triassic phytosaur torso (~5.5m long, ~1.1m tall).
   body.addLoftTube(
@@ -2284,10 +2332,10 @@ function buildPhytosaur(pal: Palette): ProceduralRigParts {
 
 function buildProganochelys(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Broad domed spiky Late Triassic turtle carapace (~1.2m long, ~0.45m tall).
   body.addLoftTube(
@@ -2419,10 +2467,10 @@ function buildProganochelys(pal: Palette): ProceduralRigParts {
 
 function buildGoniopholis(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Sleek armored Late Jurassic freshwater crocodyliform torso (~4.0m long, ~0.85m tall).
   body.addLoftTube(
@@ -2553,10 +2601,10 @@ function buildGoniopholis(pal: Palette): ProceduralRigParts {
 
 function buildDeinosuchus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Massive broad Late Cretaceous giant alligatoroid torso (~9.5m long, ~1.45m tall).
   body.addLoftTube(
@@ -2688,10 +2736,10 @@ function buildDeinosuchus(pal: Palette): ProceduralRigParts {
 
 function buildSpinosaurus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Long muscular semiaquatic theropod torso (~14.0m long, ~4.8m tall including dorsal sail).
   body.addLoftTube(
@@ -2721,39 +2769,7 @@ function buildSpinosaurus(pal: Palette): ProceduralRigParts {
   ];
   const sailMidColor = pal.primary.clone().lerp(pal.accent, 0.58);
   const sailRimColor = pal.accent.clone().lerp(pal.darkPrimary, 0.35);
-  for (let i = 0; i < sailStations.length - 1; i += 1) {
-    const [z0, b0, t0, w0] = sailStations[i];
-    const [z1, b1, t1, w1] = sailStations[i + 1];
-    const m0 = b0 + (t0 - b0) * 0.48;
-    const m1 = b1 + (t1 - b1) * 0.48;
-    const mw0 = w0 * 0.66;
-    const mw1 = w1 * 0.66;
-    const tw0 = w0 * 0.28;
-    const tw1 = w1 * 0.28;
-
-    // Right (+X) faces: lower band (primary->accent) and upper band (vivid terracotta accent).
-    body.addFlatTriangle(w0, b0, z0, w1, b1, z1, mw1, m1, z1, sailMidColor, 0.96);
-    body.addFlatTriangle(w0, b0, z0, mw1, m1, z1, mw0, m0, z0, sailMidColor, 0.98);
-    body.addFlatTriangle(mw0, m0, z0, mw1, m1, z1, tw1, t1, z1, pal.accent, 1.04);
-    body.addFlatTriangle(mw0, m0, z0, tw1, t1, z1, tw0, t0, z0, pal.accent, 1.06);
-
-    // Left (-X) faces (mirrored winding for outward -X normals).
-    body.addFlatTriangle(-w1, b1, z1, -w0, b0, z0, -mw0, m0, z0, sailMidColor, 0.96);
-    body.addFlatTriangle(-w1, b1, z1, -mw0, m0, z0, -mw1, m1, z1, sailMidColor, 0.98);
-    body.addFlatTriangle(-mw1, m1, z1, -mw0, m0, z0, -tw0, t0, z0, pal.accent, 1.04);
-    body.addFlatTriangle(-mw1, m1, z1, -tw0, t0, z0, -tw1, t1, z1, pal.accent, 1.06);
-
-    // Rounded dorsal crest cap along top edge.
-    body.addFlatTriangle(tw0, t0, z0, tw1, t1, z1, -tw1, t1, z1, sailRimColor, 1.02);
-    body.addFlatTriangle(tw0, t0, z0, -tw1, t1, z1, -tw0, t0, z0, sailRimColor, 1.02);
-  }
-  // Close front and rear edges of the sail prism.
-  const [zf, bf, tf, wf] = sailStations[0];
-  body.addFlatTriangle(wf, bf, zf, wf * 0.28, tf, zf, -wf * 0.28, tf, zf, pal.accent, 0.95);
-  body.addFlatTriangle(wf, bf, zf, -wf * 0.28, tf, zf, -wf, bf, zf, pal.primary, 0.92);
-  const [zr, br, tr, wr] = sailStations[sailStations.length - 1];
-  body.addFlatTriangle(-wr, br, zr, -wr * 0.28, tr, zr, wr * 0.28, tr, zr, pal.accent, 0.95);
-  body.addFlatTriangle(-wr, br, zr, wr * 0.28, tr, zr, wr, br, zr, pal.primary, 0.92);
+  body.addSail(sailStations, sailMidColor, pal.accent, sailRimColor);
 
   // Sculpted vertical neural-spine relief ribs embedded along the sail.
   for (let i = 1; i < sailStations.length - 1; i += 1) {
@@ -2869,10 +2885,10 @@ function buildSpinosaurus(pal: Palette): ProceduralRigParts {
 
 function buildLeptocleidus(pal: Palette): ProceduralRigParts {
   const body = new PartGeometryBuilder();
-  const neckHead = new PartGeometryBuilder(true);
-  const tail = new PartGeometryBuilder();
-  const limbsA = new PartGeometryBuilder();
-  const limbsB = new PartGeometryBuilder();
+  const neckHead = new PartGeometryBuilder('head');
+  const tail = new PartGeometryBuilder('tail');
+  const limbsA = new PartGeometryBuilder('limb');
+  const limbsB = new PartGeometryBuilder('limb');
 
   // Compact streamlined teardrop freshwater plesiosaur torso (~3.2m long, ~0.9m tall).
   body.addLoftTube(

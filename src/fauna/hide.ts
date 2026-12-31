@@ -1,3 +1,4 @@
+import { wrapLight } from '../v6/sheen';
 import * as THREE from 'three';
 
 // A periodic field of irregular scutes. Red stores relief, green pigment and
@@ -109,7 +110,11 @@ export function dress(
         weights /= max(dot(weights,vec3(1.)),0.0001);
         vec3 scales = sampleHide(hp, weights);
         vec3 patina = sampleHide(hp*.231 + vec3(.2,.17,.31), weights);
-        float pigment = hideDepth * (scales.g-.61) * .72 + (patina.b-.5)*.62 + (scales.b-.5)*.31;
+        // Fade relief as the projected diameter drops below a few pixels.
+        vec3 footprint = fwidth(hp);
+        float pixelSpan = max(footprint.x, max(footprint.y, footprint.z));
+        float scaleDetail = 1. - smoothstep(.006, .024, pixelSpan);
+        float pigment = scaleDetail * hideDepth * (scales.g-.61) * .72 + (patina.b-.5)*.62 + (scales.b-.5)*.31;
         diffuseColor.rgb *= 1. + pigment * vec3(1.05,1.,.91);
       `,
         )
@@ -117,7 +122,7 @@ export function dress(
           '#include <roughnessmap_fragment>',
           `
         #include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor + hideDepth*(.05-.3*scales.r),.42,.95);
+        roughnessFactor = clamp(roughnessFactor + hideDepth*scaleDetail*(.05-.3*scales.r),.42,.95);
       `,
         )
         .replace(
@@ -135,10 +140,11 @@ export function dress(
         vec3 grad = (dFdx(relief)*r1 + dFdy(relief)*r2) * sign(det) / max(abs(det), 1.e-6);
         float gLen = length(grad);
         if (gLen > 1.e-5) {
-          normal = normalize(normal - grad * min(1.0, 0.45 / gLen));
+          normal = normalize(normal - grad * scaleDetail * min(1.0, 0.45 / gLen));
         }
       `,
         );
+    shader.fragmentShader = wrapLight(shader.fragmentShader);
   };
-  material.customProgramCacheKey = () => 'jurassic-hide-v2';
+  material.customProgramCacheKey = () => 'jurassic-hide-v13';
 }

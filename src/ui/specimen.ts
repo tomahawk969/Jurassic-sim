@@ -1,5 +1,6 @@
+import { hasDetail, immersion, waterAnimal } from '../v6/freshwater';
 import { dinosaur } from '../v6/species';
-import { profiles } from '../v6/profiles';
+import { anatomy as profiles } from '../v6/profiles';
 import { Motion } from '../v6/motion';
 import { activity, poseSpecies } from '../v6/locomotion';
 import { portrait } from '../v6/portrait';
@@ -72,11 +73,12 @@ function model(spec: FaunaSpeciesConfig) {
 }
 
 // Use the forest skin and skeleton for dinosaurs, including on software-only devices.
-function detailed(spec: FaunaSpeciesConfig, canvas: HTMLCanvasElement) {
+export function detailed(spec: FaunaSpeciesConfig, canvas: HTMLCanvasElement) {
   const mesh = dinosaur(spec);
   mesh.geometry.computeBoundingBox();
   const box = mesh.geometry.boundingBox!;
-  const size = (profiles[spec.id]?.hip[1] ?? 2.08) / 2.08;
+  const size =
+    (profiles[spec.id]?.hip[1] ?? (waterAnimal(spec) ? spec.bodyHeightM * 0.79 : 2.08)) / 2.08;
   const draw = portrait(canvas, mesh, size, Math.max(0.71, 1.4 / size));
   return {
     mesh,
@@ -163,7 +165,7 @@ export class Specimen {
     if (!this.dirty) this.yaw = this.targetYaw = this.targetYaw % tau;
     if (!this.current || this.current.spec.id !== a.speciesId) {
       const species = study.fauna.speciesList.find((s) => s.id === a.speciesId)!;
-      this.current = species.isDinosaur ? detailed(species, this.layer) : model(species);
+      this.current = hasDetail(species) ? detailed(species, this.layer) : model(species);
     }
     const { spec } = this.current;
     const flight = spec.locomotion === 'flying',
@@ -174,7 +176,7 @@ export class Specimen {
       this.serial = a.mind.serial;
       this.yaw = this.targetYaw = flight ? 1.01 : 0.24;
     }
-    const resting = a.state === 'sleep';
+    const resting = a.state === 'sleep' && Math.hypot(a.vx, a.vz) < 0.03;
     const speed = resting ? 0 : Math.hypot(a.vx, a.vz);
     const running = a.state === 'hunt' || a.state === 'flee';
     const stride = strideMetres(a.speciesId, spec.bodyHeightM, biped);
@@ -195,26 +197,57 @@ export class Specimen {
     this.habitat.paint(c, study, t);
     if ('mesh' in this.current) {
       const detail = this.current;
-      const action = activity(a);
+      const action = activity(a, spec);
       if (change) detail.motion = new Motion(action);
       detail.motion.step(elapsed, action);
       detail.motion.stride = this.phase;
-      poseSpecies(spec, detail.mesh, detail.motion);
+      const depth = study.terrain.getEffectiveWaterLevel() - a.y;
+      const swim = immersion(spec, depth);
+      poseSpecies(spec, detail.mesh, detail.motion, a, swim);
       const stretch = 1 + 0.28 * (detail.motion.weights.drink + detail.motion.weights.feed);
-      const span = Math.max(
-        detail.length * (0.52 + 0.63 * Math.abs(Math.cos(this.yaw))) * stretch,
-        ((detail.height + 0.11 * detail.length * Math.abs(Math.sin(this.yaw))) * width) /
-          (height * 0.74),
-      );
+      const span = flight
+        ? 7.12
+        : Math.max(
+            detail.length * (0.52 + 0.63 * Math.abs(Math.cos(this.yaw))) * stretch,
+            ((detail.height + 0.11 * detail.length * Math.abs(Math.sin(this.yaw))) * width) /
+              (height * 0.74),
+          );
+      const waterY = height * 0.85 - (Math.min(depth, detail.height * 1.18) * width) / span;
+      if (swim > 0) {
+        c.save();
+        c.globalAlpha = swim;
+        const lake = c.createLinearGradient(0, waterY, 0, height);
+        lake.addColorStop(0, '#6a9991');
+        lake.addColorStop(1, '#173f41');
+        c.fillStyle = lake;
+        c.fillRect(0, waterY, width, height - waterY);
+        c.restore();
+      }
       detail.draw({
+        swim: flight ? 1 : swim,
         motion: detail.motion,
-        center: [detail.center, (span * 0.35 * height) / width, 0],
+        center: [detail.center, flight ? 0 : (span * 0.35 * height) / width, 0],
         yaw: this.yaw,
         span,
         rough: false,
         brightness: this.habitat.brightness,
       });
       c.drawImage(this.layer, 0, 0, width, height);
+      if (swim > 0) {
+        c.save();
+        c.globalAlpha = swim;
+        c.fillStyle = 'rgba(28,90,92,.34)';
+        c.fillRect(0, waterY, width, height - waterY);
+        c.fillStyle = 'rgba(224,247,220,.43)';
+        for (let i = 0; i < 70; i++)
+          c.fillRect(
+            (i * 113 + t * 9) % width,
+            waterY + Math.sin(i + t * 1.6) * 1.5 + (i % 7) ** 2,
+            7 + (i % 21),
+            1.2,
+          );
+        c.restore();
+      }
       this.habitat.foreground(c, study, t);
       return;
     }

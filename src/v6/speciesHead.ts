@@ -1,6 +1,6 @@
 import { sides } from './motion';
 import type { Profile } from './profiles';
-import type { Loft, Oval, Row } from './sculpt';
+import type { Loft, Oval, Row, Jaws, Cornea } from './sculpt';
 const { sin, cos, PI, exp } = Math;
 const bell = (x: number) => exp(-x * x);
 
@@ -102,10 +102,26 @@ export function facialPlan(p: Profile, id: string) {
     blade = long || p.face === 'blade',
     hunter = blade || p.face === 'hunter',
     bill = p.face === 'bill';
-  const eye = blade ? 0.221 : p.face === 'box' ? 0.192 : 0.269,
-    ey = blade ? 0.199 : 0.172;
+  const rex = id === 'tyrannosaurus';
+  const eye = blade ? 0.221 : p.face === 'box' ? 0.192 : rex ? 0.306 : 0.269,
+    ey = blade ? 0.199 : rex ? 0.222 : 0.172;
   const nose = long ? 0.461 : bill ? 0.62 : p.face === 'box' ? 0.718 : 0.839;
-  const shape = sections[p.face].map(([u, top, lip, base, w]) => {
+  // Broad postorbital table, straight upper maxilla, deep rear mandible.
+  // Extra stations at the premaxilla preserve the square front in profile.
+  const tyrant = [
+    [0, 0.33, -0.101, -0.32, 0.78],
+    [0.118, 0.442, -0.096, -0.449, 1.024],
+    [0.228, 0.43, -0.091, -0.506, 1.091],
+    [0.308, 0.417, -0.118, -0.523, 1.01],
+    [0.38, 0.445, -0.153, -0.507, 0.868],
+    [0.483, 0.384, -0.205, -0.478, 0.728],
+    [0.656, 0.342, -0.242, -0.461, 0.644],
+    [0.812, 0.316, -0.258, -0.482, 0.627],
+    [0.919, 0.265, -0.234, -0.455, 0.571],
+    [0.977, 0.163, -0.215, -0.377, 0.441],
+    [1, -0.118, -0.209, -0.242, 0.145],
+  ];
+  const shape = (rex ? tyrant : sections[p.face]).map(([u, top, lip, base, w]) => {
     if (id === 'ankylosaurus')
       return [u, top * 0.77, lip, base * 0.92, w * (1 + 0.63 * bell((u - 0.804) / 0.25))];
     if (id === 'stegosaurus')
@@ -137,18 +153,26 @@ export function facialPlan(p: Profile, id: string) {
     if (bill)
       return [
         u,
-        top + 0.043 * bell((u - 0.5) / 0.11),
+        top + (id === 'edmontosaurus' ? 0.118 : 0.06) * bell((u - 0.55) / 0.19),
         lip,
         base,
-        w * (1 + 0.201 * bell((u - 0.92) / 0.126)),
+        w * (1 + 0.41 * bell((u - 0.92) / 0.126)),
       ];
-    if (p.face === 'hunter' && l > 1)
+    if (p.face === 'box' || p.face === 'peg')
       return [
         u,
-        top + 0.08 * bell((u - 0.271) / 0.108) - 0.076 * bell((u - 0.564) / 0.139),
-        lip - 0.04 * bell((u - 0.694) / 0.155),
-        base - 0.103 * bell((u - 0.312) / 0.186),
-        w * (1 + 0.093 * bell((u - 0.228) / 0.172) - 0.17 * bell((u - 0.493) / 0.118)),
+        top + (p.face === 'box' ? 0.086 : 0.046) * bell((u - 0.39) / 0.18),
+        lip + 0.044 * bell((u - 0.62) / 0.15),
+        base + 0.052 * u,
+        w * (1 + (p.face === 'peg' ? 0.34 : 0.11) * bell((u - 0.88) / 0.17)),
+      ];
+    if (p.face === 'leaf')
+      return [
+        u,
+        top - 0.092 * bell((u - 0.29) / 0.2),
+        lip - 0.041 * u,
+        base + 0.029 * u,
+        w * (1 - 0.23 * u),
       ];
     if (p.face === 'blade' && l > 0.3)
       return [
@@ -167,19 +191,44 @@ export function facialPlan(p: Profile, id: string) {
     );
     const a = shape[j - 1],
       b = shape[j];
-    return a[k] + ((b[k] - a[k]) * (u - a[0])) / (b[0] - a[0]);
+    // Invert the same cubic used by the loft so lids and lips follow
+    // the curved silhouette even between unequally spaced stations.
+    const prev = shape[Math.max(0, j - 2)],
+      next = shape[Math.min(shape.length - 1, j + 1)];
+    const at = (i: number, t: number) =>
+      a[i] +
+      0.5 *
+        t *
+        (b[i] -
+          prev[i] +
+          t *
+            (2 * prev[i] -
+              5 * a[i] +
+              4 * b[i] -
+              next[i] +
+              t * (3 * (a[i] - b[i]) + next[i] - prev[i])));
+    let lo = 0,
+      hi = 1;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      if (at(0, mid) < u) lo = mid;
+      else hi = mid;
+    }
+    return at(k, (lo + hi) / 2);
   }
   const cheek = (a: number, b: number) => {
     const [u, v] = local(a, b);
     return (
       w *
-      (-0.097 * bell((u - eye) / 0.093) * bell((v - ey) / 0.127) +
-        0.067 * bell((u - eye) / 0.173) * bell((v + 0.061) / 0.078) -
-        0.086 * bell((u - 0.52) / 0.124) * bell((v - 0.042) / 0.128) -
+      (-0.124 * bell((u - eye) / 0.073) * bell((v - ey) / 0.078) +
+        0.094 * bell((u - eye - 0.082 + 0.11 * (v - ey)) / 0.035) * bell((v - ey) / 0.155) +
+        0.093 * bell((u - eye + 0.077) / 0.049) * bell((v - ey + 0.012) / 0.129) +
+        0.089 * bell((u - eye) / 0.173) * bell((v + 0.061) / 0.078) -
+        (hunter ? 0.186 : 0.115) * bell((u - 0.54) / 0.129) * bell((v - 0.042) / 0.128) -
         0.049 * bell((u - 0.106) / 0.064) * bell((v - 0.219) / 0.129))
     );
   };
-  function sculptHead(loft: Loft, oval: Oval, id: string) {
+  function sculptHead(loft: Loft, oval: Oval, jaws: Jaws, cornea: Cornea, id: string) {
     const row = (u: number, v: number, r: number, d: number, z = 0, t = 0): Row => [
       ...pos(u, v),
       h * r,
@@ -206,8 +255,8 @@ export function facialPlan(p: Profile, id: string) {
         14,
         4,
       );
-    loft(upper, 'skull', 'head', 36, 5);
-    loft(lower, 'mandible', 'jaw', 24, 4);
+    const gape = hunter ? (blade ? 0.281 : 0.335) : bill ? 0.61 : 0.528;
+    jaws(upper, lower, gape);
     const mouth = shape
       .slice(0, -1)
       .map(([u, , v]) => row(u * 0.963, v, 0.054, 0.447 * section(u, 4)));
@@ -230,18 +279,29 @@ export function facialPlan(p: Profile, id: string) {
         line: Row[] = [],
         chin: Row[] = [];
       for (let k = 0; k <= 26; k++) {
-        const u = 0.166 + (0.814 * k) / 26,
+        const u = gape - 0.066 + ((1.046 - gape) * k) / 26,
           seam = section(u, 2),
           r = section(u, 4);
-        lip.push(row(u, seam + 0.045, 0.041, 0.08, side * r * 0.811));
-        line.push(row(u, seam + 0.001, 0.017, 0.075, side * r * 0.771));
-        chin.push(row(u - 0.009, seam - 0.032, 0.028, 0.061, side * r * 0.737));
+        lip.push(row(u, seam + 0.032, 0.031, 0.074 * r, side * r * 0.808));
+        line.push(row(u, seam + 0.001, 0.01, 0.075 * r, side * r * 0.777));
+        chin.push(row(u - 0.009, seam - 0.021, 0.021, 0.068 * r, side * r * 0.735));
       }
       loft(lip, 'muzzle', 'head', 8, 2);
       loft(line, 0x221915, 'head', 7, 2);
       loft(chin, 'chin', 'jaw', 8, 2);
-      const e = side * widthAt(eye, ey);
-      const size = h * (blade ? 0.096 : hunter ? 0.069 : 0.078);
+      const e = side * (widthAt(eye, ey) + (rex ? 0.092 : 0.053));
+      const size = h * (blade ? 0.083 : rex ? 0.055 : hunter ? 0.058 : bill ? 0.071 : 0.061);
+      // Soft tissue over the orbit runs back into the temple.
+      const brow: Row[] = [];
+      for (let i = 0; i <= 14; i++) {
+        const t = i / 14,
+          u = eye - 0.13 + 0.256 * t;
+        const arc = sin(PI * t);
+        const v = ey + (size / h) * (0.71 + 0.68 * arc - 0.46 * t);
+        const rise = (0.16 + arc) * size;
+        brow.push(row(u, v, (rise * 0.65) / h, (rise * 0.86) / w, side * (widthAt(u, v) - 0.024)));
+      }
+      loft(brow, 'muzzle', 'head', 12, 2);
       // A rimmed auditory opening and malar ridge behind and below the eye.
       const earU = eye - 0.134,
         earV = ey - 0.082,
@@ -285,43 +345,27 @@ export function facialPlan(p: Profile, id: string) {
         loft(contour, 'muzzle', 'head', 9, 3);
       }
       const [ex, eyy] = pos(eye, ey);
-      const ball = (
-        z: number,
-        a: number,
-        b: number,
-        d: number,
-        color: number,
-        joint: string,
-        n = 14,
-      ) => {
-        oval(
-          ex,
-          eyy,
-          w * e + size * z * side,
-          size * a,
-          size * b,
-          size * d,
-          color,
-          joint,
-          angle,
-          n,
-        );
-      };
       const pupil = 'eye' + side;
-      ball(0.025, 1.35, 1.02, 0.54, 0x211712, pupil);
-      ball(0.445, 0.724, 0.724, 0.209, hunter ? 0xcc852c : 0x98521d, pupil, 18);
-      ball(0.614, 0.423, 0.457, 0.101, 0x0a0e0c, pupil);
       oval(
-        ex + 0.24 * size,
-        eyy + 0.26 * size,
-        w * e + size * 0.717 * side,
-        0.129 * size,
-        0.13 * size,
-        0.052 * size,
-        0xfff6cd,
+        ex,
+        eyy,
+        w * e + 0.025 * size * side,
+        size * 1.32,
+        size * 0.84,
+        size * 0.54,
+        0x191511,
         pupil,
-        0,
-        8,
+        angle,
+        16,
+      );
+      cornea(
+        ex,
+        eyy,
+        w * e + size * 0.796 * side,
+        size * 0.712,
+        hunter ? 0xc7893b : 0x995b23,
+        pupil,
+        rex ? 0.58 : hunter ? 0.28 : 0.085,
       );
       for (const sign of sides) {
         const rim: Row[] = [],
@@ -330,8 +374,8 @@ export function facialPlan(p: Profile, id: string) {
           const t = i / 12,
             curve = sin(PI * t);
           const u = eye + (2.86 * (t - 0.5) * size) / l;
-          const v = ey + ((sign * 0.577 * curve - 0.175 * (t - 0.5)) * size) / h;
-          const z = e + ((side * size) / w) * (0.612 * curve - 0.104);
+          const v = ey + ((sign * 0.507 * curve - 0.31 * (t - 0.5)) * size) / h;
+          const z = e + ((side * size) / w) * (0.71 * curve - 0.082);
           rim.push(row(u, v, (0.127 * size) / h, (0.189 * size) / w, z));
           fold.push(
             row(
@@ -344,13 +388,23 @@ export function facialPlan(p: Profile, id: string) {
           );
         }
         loft(rim, 0x2c2016, pupil, 8, 2);
-        loft(fold, 'lid', [pupil, 'head', 0.37], 10, 2);
+        loft(fold, 'muzzle', [pupil, 'head', 0.37], 10, 2);
       }
       const nv = section(nose, 1) * 0.62 + section(nose, 2) * 0.38;
       const span = side * w * widthAt(nose, nv);
       const [nx, ny] = pos(nose, nv);
-      const r = h * (bill ? 0.072 : 0.046);
-      oval(nx, ny, span, r * 1.81, r * 1.17, r * 0.68, 'muzzle', 'head', angle + 15);
+      const r = h * (bill ? 0.078 : 0.041);
+      oval(
+        nx,
+        ny,
+        span,
+        r * (bill ? 3.3 : 2.25),
+        r * 1.16,
+        r * 0.68,
+        'muzzle',
+        'head',
+        angle + (bill ? -24 : 12),
+      );
       oval(
         nx,
         ny,
@@ -360,7 +414,7 @@ export function facialPlan(p: Profile, id: string) {
         r * 0.308,
         0x241c14,
         'head',
-        angle + 15,
+        angle + (bill ? -24 : 12),
       );
       oval(
         nx,
@@ -371,35 +425,78 @@ export function facialPlan(p: Profile, id: string) {
         r * 0.187,
         0x100e0a,
         'head',
-        angle + 15,
+        angle + (bill ? -24 : 12),
       );
+      if (bill || p.face === 'beak') {
+        // Sharpen the horn sheath at the cutting edge. Hadrosaurs
+        // flare laterally, ceratopsians hook down over the lower beak.
+        const edge: Row[] = [];
+        for (let i = 0; i <= 10; i++) {
+          const u = (bill ? 0.765 : 0.731) + ((bill ? 0.231 : 0.265) * i) / 10;
+          const v = section(u, 2);
+          const r = section(u, 4),
+            q = sin((i / 10) * PI);
+          edge.push(row(u, v + 0.022, 0.015 + 0.024 * q, r * (0.095 + q * 0.079), side * r * 0.85));
+        }
+        loft(edge, 'chin', 'head', 12, 2);
+      }
       if (hunter) {
-        loft(
-          [
-            row(0.072, 0.298, 0.011, 0.024, 0.72 * side),
-            row(0.19, 0.323, blade ? 0.054 : 0.093, 0.183, 0.807 * side),
-            row(0.32, 0.303, blade ? 0.047 : 0.091, 0.162, (blade ? 0.69 : 0.858) * side),
-            row(0.407, 0.226, 0.006, 0.04, 0.578 * side),
-          ],
-          'brow',
-          'head',
-          14,
-          4,
-        );
+        // The postorbital boss sits behind the orbit in the deep skull.
+        // Slender hunters carry a low ridge along the nasal instead.
+        const boss: Row[] = rex
+          ? [
+              row(0.094, 0.281, 0.032, 0.094, 0.698 * side),
+              row(0.152, 0.347, 0.071, 0.178, 0.835 * side),
+              row(0.219, 0.373, 0.095, 0.184, 0.907 * side),
+              row(0.254, 0.377, 0.102, 0.162, 0.939 * side),
+              row(0.305, 0.354, 0.064, 0.138, 0.889 * side),
+              row(0.379, 0.328, 0.042, 0.158, 0.727 * side),
+              row(0.453, 0.286, 0.016, 0.059, 0.55 * side),
+            ]
+          : [
+              row(0.072, 0.298, 0.011, 0.024, 0.72 * side),
+              row(0.19, 0.323, blade ? 0.054 : 0.076, 0.183, 0.807 * side),
+              row(0.32, 0.303, blade ? 0.047 : 0.069, 0.162, (blade ? 0.69 : 0.858) * side),
+              row(0.407, 0.226, 0.006, 0.04, 0.578 * side),
+            ];
+        loft(boss, 'brow', 'head', 16, 4);
+        // Short teeth wrap around the premaxilla instead of leaving
+        // a toothless gap at the front of the upper arcade.
+        const count = blade ? 2 : 4;
+        for (let j = 0; j < count; j++) {
+          const f = (j + 0.5) / count;
+          const u = 0.989 - 0.033 * f * f;
+          const v = section(u, 2);
+          const z = side * f * section(0.957, 4) * 0.739;
+          const size = (long ? 0.119 : 0.082) * (1 + 0.27 * f);
+          const r = (section(0.957, 4) * 0.283) / count;
+          loft(
+            [
+              row(u - 0.004, v + 0.043, 0.014, r, z, -90),
+              row(u, v + 0.001, 0.013, r * 0.89, z, -90),
+              row(u - 0.002, v - size * 0.57, 0.009, r * 0.55, z * 0.98, -98),
+              row(u - 0.013, v - size, 0.001, 0.002, z * 0.95, -111),
+            ],
+            0xcbb68e,
+            'head',
+            8,
+            2,
+          );
+        }
         for (let j = 0; j < 13; j++) {
-          const u = 0.355 + j * 0.0485,
+          const u = 0.348 + j * 0.049,
             v = section(u, 2),
             z = side * section(u, 4);
           const depth = long
             ? 0.079 + 0.103 * bell((u - 0.89) / 0.068) + 0.045 * sin(j * 3) ** 2
-            : 0.074 + 0.068 * sin((PI * j) / 13) + 0.027 * sin(j * 7) ** 2;
+            : (0.073 + 0.072 * sin((PI * j) / 13)) * (j === 3 || j === 9 ? 0.58 : 1);
           loft(
             [
-              row(u, v + 0.059, long ? 0.011 : 0.018, 0.067, z * 0.58, -90),
-              row(u, v - 0.023, long ? 0.009 : 0.016, 0.049, z * 0.58, -93),
-              row(u - (long ? 0.004 : 0.014), v - depth, 0.001, 0.003, z * 0.56, -114),
+              row(u, v + 0.059, long ? 0.011 : 0.018, 0.067, z * 0.695, -90),
+              row(u, v - 0.023, long ? 0.009 : 0.016, 0.049, z * 0.695, -93),
+              row(u - (long ? 0.004 : 0.014), v - depth, 0.001, 0.003, z * 0.67, -114),
             ],
-            0xe6d3ab,
+            0xbda680,
             'head',
             8,
             3,
@@ -410,7 +507,7 @@ export function facialPlan(p: Profile, id: string) {
               row(u - 0.02, v + 0.005, 0.011, 0.039, z * 0.457, 93),
               row(u - 0.033, v + 0.067, 0.001, 0.002, z * 0.458, 108),
             ],
-            0xd5bc91,
+            0xbaa67d,
             'jaw',
             7,
             2,
@@ -431,16 +528,16 @@ export function facialPlan(p: Profile, id: string) {
       if (id === 'triceratops') {
         loft(
           [
-            row(0.166, 0.231, 0.129, 0.214, 0.649 * side, 41),
-            row(0.251, 0.428, 0.151, 0.244, 0.717 * side, 48),
-            row(0.44, 0.741, 0.105, 0.17, 0.832 * side, 42),
-            row(0.604, 0.943, 0.077, 0.124, 0.989 * side, 42),
-            row(0.802, 1.237, 0.002, 0.003, 1.137 * side, 58),
+            row(0.178, 0.299, 0.157, 0.257, 0.706 * side, 41),
+            row(0.261, 0.482, 0.154, 0.266, 0.841 * side, 48),
+            row(0.397, 0.742, 0.11, 0.19, 0.976 * side, 42),
+            row(0.574, 1.009, 0.071, 0.127, 1.108 * side, 42),
+            row(0.83, 1.29, 0.002, 0.003, 1.314 * side, 58),
           ],
           'crest',
           'head',
-          18,
-          5,
+          24,
+          6,
         );
       }
       if (id === 'ankylosaurus') {
@@ -471,8 +568,8 @@ export function facialPlan(p: Profile, id: string) {
         ],
         'brow',
         'head',
-        38,
-        4,
+        48,
+        6,
       );
       for (let j = -6; j <= 6; j++) {
         const t = j / 6,
@@ -486,8 +583,8 @@ export function facialPlan(p: Profile, id: string) {
           ],
           'crest',
           'head',
-          9,
-          2,
+          14,
+          4,
         );
       }
       loft(
@@ -515,8 +612,8 @@ export function facialPlan(p: Profile, id: string) {
         ],
         'brow',
         'head',
-        20,
-        5,
+        28,
+        7,
       );
     }
   }

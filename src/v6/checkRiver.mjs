@@ -95,6 +95,50 @@ try {
       }
       assert.equal(render.pickAnimalAtNdc(0.95, 0.95, cam), null);
     }
+    // Exercise the interpolated path used by the live scene as well as the
+    // five-part snapshots. Project extremities of the actual deformed skin.
+    for (const depth of [0, 1, 0.4, 0]) {
+      render.captureStep();
+      rec.y = -s.bodyHeightM * depth;
+      render.prepareFrame(1);
+      render.update(4 + hits * 0.06, 0.3, cam, 0, 0);
+      render.group.updateMatrixWorld(true);
+      const mesh = render.group.getObjectByName('detail-' + s.id);
+      assert(mesh?.visible);
+      assert.equal(render.group.getObjectByName('fauna-' + s.id + '-body').count, 0);
+      const vertex = new Vector3(),
+        index = mesh.geometry.index;
+      const points = [];
+      for (let i = 0; i < mesh.geometry.attributes.position.count; i++)
+        points.push(mesh.getVertexPosition(i, vertex).clone());
+      const ends = [-Infinity, -Infinity, -Infinity, -Infinity];
+      const targets = [];
+      for (let i = 0; i < index.count; i += 3) {
+        vertex
+          .copy(points[index.getX(i)])
+          .add(points[index.getX(i + 1)])
+          .add(points[index.getX(i + 2)])
+          .divideScalar(3);
+        assert(Number.isFinite(vertex.lengthSq()));
+        [vertex.x, -vertex.x, vertex.z, -vertex.z].forEach((extent, j) => {
+          if (extent > ends[j]) {
+            ends[j] = extent;
+            targets[j] = vertex.clone();
+          }
+        });
+      }
+      for (const target of targets) {
+        target.applyMatrix4(mesh.matrixWorld).project(cam);
+        assert.equal(render.pickAnimalAtNdc(target.x, target.y, cam), 0, s.id + ' skin ' + depth);
+        hits++;
+      }
+      assert.equal(render.pickAnimalAtNdc(0.95, 0.95, cam), null);
+    }
+    cam.position.set(0, 2, 110);
+    cam.lookAt(0, 0, 0);
+    render.update(8, 0.1, cam, null, 0);
+    assert(!render.group.getObjectByName('detail-' + s.id).visible);
+    assert.equal(render.group.getObjectByName('fauna-' + s.id + '-body').count, 1);
     console.log(s.id, hits, 'pick checks OK');
     render.dispose();
   }

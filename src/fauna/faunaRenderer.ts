@@ -110,8 +110,6 @@ export class FaunaRenderer {
   private readonly gaits: GaitBlend[];
   private readonly slotSerial: Int32Array;
   private readonly slotInitialized: Uint8Array;
-  private readonly prevHeading: Float32Array;
-  private readonly smoothedTurnRate: Float32Array;
   private readonly scanWeight: Float32Array;
   private readonly prevY: Float32Array;
   private readonly smoothedClimbRate: Float32Array;
@@ -123,7 +121,10 @@ export class FaunaRenderer {
   private readonly strokePhase: Float32Array;
   private readonly details = new Closeups(this.group);
   private readonly inDetail: Uint8Array;
+  // Packed body pitch, neck pitch/yaw and tail yaw per simulation slot.
+  private readonly poseAngles: Float32Array;
   private readonly detailOrder: number[] = [];
+  private previousDetailCount = 0;
   private readonly detailDistance: Float32Array;
   private readonly detailScale: Float32Array;
   private readonly hide = makeHide();
@@ -144,15 +145,14 @@ export class FaunaRenderer {
     this.riverSlots = new Int32Array(this.capacity).fill(-1);
     this.strokePhase = new Float32Array(this.capacity);
     this.inDetail = new Uint8Array(this.capacity);
+    this.poseAngles = new Float32Array(this.capacity * 4).fill(NaN);
     this.detailDistance = new Float32Array(this.capacity);
     this.detailScale = new Float32Array(this.capacity);
     this.gaits = Array.from({ length: this.capacity }, () => new GaitBlend());
     this.slotSerial = new Int32Array(this.capacity);
     this.slotSerial.fill(-1);
     this.slotInitialized = new Uint8Array(this.capacity);
-    this.prevHeading = new Float32Array(this.capacity);
     this.scanWeight = new Float32Array(this.capacity);
-    this.smoothedTurnRate = new Float32Array(this.capacity);
     this.prevY = new Float32Array(this.capacity);
     this.smoothedClimbRate = new Float32Array(this.capacity);
     this.smoothedGlide = new Float32Array(this.capacity);
@@ -461,8 +461,9 @@ export class FaunaRenderer {
       const detailed =
         !bucket.gltfModel &&
         hasDetail(bucket.species) &&
-        // Field swimmers stay on the five instanced parts, even when tracked.
-        (this.studio || (!bucket.isSemiaquatic && !bucket.isAquatic)) &&
+        // Wait for the interpolated waterline before handing swimmers to the
+        // skin rig. Raw snapshots (including startup) keep the five-part pose.
+        (this.studio || this.visualPool !== undefined || (!bucket.isSemiaquatic && !bucket.isAquatic)) &&
         (isSelected || this.studio || distSq < radius * radius);
       this.inDetail[i] = 0;
       if (detailed) {
@@ -477,14 +478,21 @@ export class FaunaRenderer {
 
     // Prioritize the followed individual and the largest nearby silhouettes.
     // Bound the number of skinned draw calls even inside a dense herd.
-    const budget = this.quality.level === 'low' ? 2 : this.quality.level === 'medium' ? 4 : 10;
+    const budget = this.quality.level === 'low' ? 3 : this.quality.level === 'medium' ? 7 : 16;
+    // On low-end devices spread the first skeleton uploads across frames
+    // after a camera cut. The selected animal is always first in this list.
+    const available = this.quality.level === 'low'
+      ? Math.min(budget, this.previousDetailCount + 2)
+      : budget;
+    this.previousDetailCount = Math.min(available, this.detailOrder.length);
     this.detailOrder.sort((a, b) => this.detailDistance[a] - this.detailDistance[b]);
     for (let j = 0; j < this.detailOrder.length; j++) {
       const i = this.detailOrder[j],
         record = pool[i];
       const bucket = this.bucketBySpeciesId.get(record.speciesId)!;
-      if (j < budget) {
+      if (j < available) {
         this.inDetail[i] = 1;
+        this.poseAngles[4 * i] = NaN;
         this.details.draw(
           bucket.species,
           record,
@@ -549,7 +557,10 @@ export class FaunaRenderer {
 
     const reset =
       this.slotInitialized[slotIndex] === 0 || this.slotSerial[slotIndex] !== record.mind.serial;
-    if (reset) this.inDetail[slotIndex] = 0;
+    if (reset) {
+      this.inDetail[slotIndex] = 0;
+      this.poseAngles[4 * slotIndex] = NaN;
+    }
 
     const bucket = this.bucketBySpeciesId.get(record.speciesId);
     const swimTarget=bucket?immersion(bucket.species,(waterLevel??record.y)-record.y):0;
@@ -569,11 +580,12 @@ export class FaunaRenderer {
         (this.strokePhase[slotIndex] + safeDelta * rate * (0.54 + 0.46 * flow + (burst ? 0.38 : 0))) % (2 * Math.PI);
     }
     const pose = groundPose(record, speed);
-    const running = pose === 'hunt' || pose === 'flee';
+    const running = pose === 'flee' ||
+      (pose === 'hunt' && speed >= 1.25 * (bucket?.species.walkSpeedMps ?? 1));
     const landMoveSpeed =
       bucket?.isAquatic || bucket?.isFlying
         ? 0
-        : (running || pose === 'wander')
+        : (running || pose === 'hunt' || pose === 'wander')
           ? speed * (1 - swimBlend)
           : 0;
     this.gaits[slotIndex].update(
@@ -590,8 +602,6 @@ export class FaunaRenderer {
     if (reset) {
       this.slotInitialized[slotIndex] = 1;
       this.slotSerial[slotIndex] = record.mind.serial;
-      this.prevHeading[slotIndex] = record.heading;
-      this.smoothedTurnRate[slotIndex] = 0;
       this.prevY[slotIndex] = record.y;
       this.smoothedClimbRate[slotIndex] = 0;
       this.smoothedGlide[slotIndex] = 0;
@@ -600,23 +610,12 @@ export class FaunaRenderer {
 
     if (safeDelta > 1e-4) {
       const dt = Math.max(safeDelta, 1 / 120);
-      const twoPi = Math.PI * 2;
-      let deltaHeading = (record.heading - this.prevHeading[slotIndex] + Math.PI) % twoPi;
-      if (deltaHeading < 0) deltaHeading += twoPi;
-      deltaHeading -= Math.PI;
-
-      const rawTurnRate = Math.max(-4, Math.min(4, deltaHeading / dt));
-      const turnAlpha = Math.min(1, safeDelta * 6.5);
-      this.smoothedTurnRate[slotIndex] +=
-        (rawTurnRate - this.smoothedTurnRate[slotIndex]) * turnAlpha;
-
       const rawClimbRate = Math.max(-12, Math.min(12, (record.y - this.prevY[slotIndex]) / dt));
       const climbAlpha = Math.min(1, safeDelta * 5.0);
       this.smoothedClimbRate[slotIndex] +=
         (rawClimbRate - this.smoothedClimbRate[slotIndex]) * climbAlpha;
     }
 
-    this.prevHeading[slotIndex] = record.heading;
     this.prevY[slotIndex] = record.y;
   }
 
@@ -640,8 +639,8 @@ export class FaunaRenderer {
     const speed = Math.hypot(record.vx, record.vz);
     const moveFactor = Math.min(1.0, speed / Math.max(0.5, bucket.species.walkSpeedMps));
     const hasHistory = poolIndex >= 0 && poolIndex < this.capacity;
-    const turnRate = hasHistory ? this.smoothedTurnRate[poolIndex] : 0;
-    const lookYaw = Math.max(-0.36, Math.min(0.36, turnRate * 0.28));
+    const turnRate = record.turnRate;
+    const lookYaw = Math.max(-0.36, Math.min(0.36, turnRate * 0.16 + record.lookTurn * 0.2));
 
     let bodyLiftY = 0;
     let bodyPitch = record.pitch;
@@ -662,7 +661,7 @@ export class FaunaRenderer {
 
     if (bucket.isFlying) {
       renderScale *= wingSpan / 5.3;
-      switch (record.state) {
+      switch (record.state === 'sleep' && speed >= 0.03 ? 'wander' : record.state) {
         case 'wander':
         case 'hunt':
         case 'flee': {
@@ -913,7 +912,7 @@ export class FaunaRenderer {
         const isBurst = record.state === 'flee' || record.state === 'hunt';
         // Use the same oscillator at all swim depths.
         const swimPhase = stroke;
-        const effort = record.state === 'sleep' ? 0.08 : isBurst ? 1 : 0.24 + 0.64 * moveFactor;
+        const effort = pose === 'sleep' ? 0.08 : isBurst ? 1 : 0.24 + 0.64 * moveFactor;
         const isTurtle = bucket.species.archetype === 'proganochelys';
         const scullAmp = isTurtle ? 0.105 : bucket.isBiped ? 0.185 : 0.25;
         bodyRoll += swimBlend * effort * Math.sin(swimPhase - 0.65) * (isTurtle ? 0.046 : 0.071);
@@ -950,6 +949,23 @@ export class FaunaRenderer {
         bodyLiftY = bodyLiftY + (Math.sin(swimPhase) * 0.03 - bodyLiftY) * swimBlend;
       }
     }
+
+    // Initialise from the first visible pose, including when a slot is
+    // recycled or leaves the skinned pool. Paused frames keep their pose.
+    if (record.state !== 'sleep' && record.state !== 'die') {
+      tailYaw -= record.tailTurn * 0.21;
+    }
+    const offset = 4 * poolIndex, angles = this.poseAngles;
+    if (Number.isFinite(angles[offset])) {
+      bodyPitch = damp(angles[offset], bodyPitch, safeDelta, 11);
+      neckPitch = damp(angles[offset + 1], neckPitch, safeDelta, 13);
+      neckYaw = damp(angles[offset + 2], neckYaw, safeDelta, 12);
+      tailYaw = damp(angles[offset + 3], tailYaw, safeDelta, bucket.isAquatic ? 22 : 15);
+    }
+    angles[offset] = bodyPitch;
+    angles[offset + 1] = neckPitch;
+    angles[offset + 2] = neckYaw;
+    angles[offset + 3] = tailYaw;
 
     // Compose root matrix (world transform of animal torso origin).
     this.tempPos.set(record.x, record.y + bodyLiftY * renderScale, record.z);
@@ -1227,6 +1243,21 @@ export class FaunaRenderer {
         continue;
       }
 
+      if (bucket.isSemiaquatic || bucket.isAquatic) {
+        const mesh = this.details.visibleMesh(record.id);
+        if (mesh) {
+          // SkinnedMesh caches the first pose's sphere. Refresh on click only
+          // so a sculling tail or a raised hydrofoil remains selectable.
+          mesh.updateWorldMatrix(true, true);
+          mesh.computeBoundingSphere();
+          const hit = this.raycaster.intersectObject(mesh, false)[0];
+          if (hit && hit.distance * hit.distance < closestDistSq) {
+            closestId = record.id;
+            closestDistSq = hit.distance * hit.distance;
+          }
+          continue;
+        }
+      }
       const slot = this.riverSlots[i];
       if ((bucket.isSemiaquatic || bucket.isAquatic) && slot >= 0) {
         const distance = this.riverPicker.distanceSquared(ray, slot, [
@@ -1347,12 +1378,11 @@ export class FaunaRenderer {
     this.selectionRingMaterial.dispose();
     this.slotSerial.fill(-1);
     this.slotInitialized.fill(0);
-    this.prevHeading.fill(0);
-    this.smoothedTurnRate.fill(0);
     this.prevY.fill(0);
     this.smoothedClimbRate.fill(0);
     this.smoothedGlide.fill(0);
     this.smoothedSwimBlend.fill(0);
+    this.poseAngles.fill(NaN);
     this.buckets.length = 0;
     this.bucketBySpeciesId.clear();
     this.totalVisibleCount = 0;
@@ -1361,6 +1391,7 @@ export class FaunaRenderer {
 }
 
 function groundPose(record: FaunaRecord, speed: number): FaunaAIState {
+  if (record.state === 'sleep' && speed >= 0.03) return 'wander';
   const seeking = record.state === 'graze' || record.state === 'drink';
   return (seeking && record.mind.feeding === 0) || (record.state === 'reproduce' && speed > 0.03)
     ? 'wander'
