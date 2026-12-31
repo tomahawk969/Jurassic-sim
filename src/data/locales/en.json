@@ -386,5 +386,16 @@
   "ticker.event.ambush": "{species} ambushing along the bank",
   "ticker.event.fish": "{species} hunting fish in deep water",
   "ticker.event.birth": "New {species} hatchling born",
-  "ticker.event.migration": "{species} herd migrating"
+  "ticker.event.migration": "{species} herd migrating",
+  "ticker.event.nest": "{species} built a guarded nest",
+  "ticker.event.hatch": "{species} hatchling emerged from nest",
+  "ticker.event.bask": "{species} basking along the shore",
+  "ticker.nest": "{species} built a guarded nest",
+  "ticker.hatch": "{species} hatchling emerged from nest",
+  "ticker.bask": "{species} basking along the shore",
+  "activity.guardNest": "Guarding nest",
+  "activity.bask": "Basking on shore",
+  "activity.denRest": "Resting in den",
+  "habitat.nestStatus": "Guarding nest · {progress}% ({eggs} eggs)",
+  "habitat.guardianStatus": "Protected by parent"
 }

@@ -43,6 +43,7 @@ export class InfoCardController {
   private readonly closeBtn: HTMLButtonElement;
   private readonly primaryBadgeEl: HTMLSpanElement;
   private readonly secondaryBadgeEl: HTMLSpanElement;
+  private readonly familyStatusEl: HTMLSpanElement;
   private readonly metaEls: [MetaElements, MetaElements, MetaElements, MetaElements];
   private readonly hungerBar: BarElements;
   private readonly thirstBar: BarElements;
@@ -116,7 +117,17 @@ export class InfoCardController {
     this.secondaryBadgeEl = document.createElement('span');
     this.secondaryBadgeEl.className = 'info-card-badge info-card-badge-secondary';
 
-    badges.append(this.primaryBadgeEl, this.secondaryBadgeEl);
+    this.familyStatusEl = document.createElement('span');
+    this.familyStatusEl.className = 'info-card-badge info-card-family-status';
+    this.familyStatusEl.dataset.variant = 'family';
+    this.familyStatusEl.hidden = true;
+    if (this.familyStatusEl.style) {
+      this.familyStatusEl.style.background = 'rgba(244, 213, 141, 0.16)';
+      this.familyStatusEl.style.borderColor = 'rgba(244, 213, 141, 0.45)';
+      this.familyStatusEl.style.color = '#f4d58d';
+    }
+
+    badges.append(this.primaryBadgeEl, this.secondaryBadgeEl, this.familyStatusEl);
 
     // Metadata key-value grid (3 slots used for plants, 4 for animals).
     const meta = document.createElement('dl');
@@ -244,6 +255,8 @@ export class InfoCardController {
       `infoCard.layer.${data.canopyLayer}`,
     );
     this.secondaryBadgeEl.dataset.variant = `layer-${data.canopyLayer}`;
+    this.familyStatusEl.textContent = '';
+    this.familyStatusEl.hidden = true;
 
     this.setMeta(
       0,
@@ -290,6 +303,19 @@ export class InfoCardController {
 
     this.secondaryBadgeEl.textContent = this.i18n.t(`infoCard.diet.${data.diet}`);
     this.secondaryBadgeEl.dataset.variant = `diet-${data.diet}`;
+
+    const rawFamilyStatus = (
+      data as AnimalInfoCardData & { familyStatus?: string }
+    ).familyStatus;
+    const familyStatus =
+      typeof rawFamilyStatus === 'string' ? rawFamilyStatus.trim() : '';
+    if (familyStatus.length > 0) {
+      this.familyStatusEl.textContent = this.i18n.t(familyStatus);
+      this.familyStatusEl.hidden = false;
+    } else {
+      this.familyStatusEl.textContent = '';
+      this.familyStatusEl.hidden = true;
+    }
 
     this.setMeta(
       0,

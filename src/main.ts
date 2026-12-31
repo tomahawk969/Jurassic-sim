@@ -39,6 +39,7 @@ import { activityKey } from './fauna/ecology';
 import { getFaunaSpecies } from './fauna/faunaRegistry';
 import { FaunaRenderer } from './fauna/faunaRenderer';
 import { FaunaSimulation } from './fauna/faunaSimulation';
+import { NestRenderer } from './fauna/nestRenderer';
 import { CanopyAir } from './world/canopyAir';
 import { ForestFloor } from './flora/forestFloor';
 import { FloraRenderer } from './flora/floraRenderer';
@@ -54,6 +55,7 @@ import {
   WelcomeCardController,
 } from './ui/welcome';
 import { HorizonSkirt } from './world/horizonSkirt';
+import { WorldHabitats } from './world/habitats';
 import { WorldLandmarks } from './world/landmarks';
 import { SeasonSystem } from './world/season';
 import { SkySystem, type SkyAtmosphereOutput } from './world/sky';
@@ -81,6 +83,9 @@ const LIVE_TICKER_EVENT_KINDS = new Set<LiveEcosystemEventKind>([
   'fish',
   'birth',
   'migration',
+  'nest',
+  'hatch',
+  'bask',
 ]);
 const FRESHWATER_EVENT_SPECIES = new Set<string>([
   'spinosaurus',
@@ -100,6 +105,8 @@ interface WorldBundle {
   terrain: TerrainSystem;
   horizonSkirt: HorizonSkirt;
   landmarks: WorldLandmarks;
+  habitats: WorldHabitats;
+  minimapShelters: readonly { x: number; z: number; kind: 'shelter' | 'den' }[];
   waterfall: HeadwaterWaterfall;
   waterfront: LivingWaterfront;
   seasonSystem: SeasonSystem;
@@ -114,6 +121,7 @@ interface WorldBundle {
   floraRenderer: FloraRenderer;
   faunaSimulation: FaunaSimulation;
   faunaRenderer: FaunaRenderer;
+  nestRenderer: NestRenderer;
   disasterManager: DisasterManager;
   layers: WorldLayer[];
   volcanoSummitX: number;
@@ -145,13 +153,40 @@ function createWorld(
 
   const horizonSkirt = new HorizonSkirt(terrain, era, seed);
   const landmarks = new WorldLandmarks(terrain, era, seed, quality);
+  const habitats = new WorldHabitats(
+    terrain,
+    era,
+    seed,
+    quality,
+    landmarks.getExclusionZones(),
+  );
+  const habitatAnchors = habitats.getAnchors();
+  const minimapShelters: { x: number; z: number; kind: 'shelter' | 'den' }[] = [];
+  for (let i = 0; i < habitatAnchors.shelters.length; i += 1) {
+    const site = habitatAnchors.shelters[i];
+    minimapShelters.push({ x: site.x, z: site.z, kind: 'shelter' });
+  }
+  for (let i = 0; i < habitatAnchors.dens.length; i += 1) {
+    const site = habitatAnchors.dens[i];
+    minimapShelters.push({ x: site.x, z: site.z, kind: 'den' });
+  }
+  const exclusionZones = [
+    ...landmarks.getExclusionZones(),
+    ...habitats.getExclusionZones(),
+  ];
   const waterfall = new HeadwaterWaterfall(terrain, era, seed, quality);
-  const waterfront = new LivingWaterfront(terrain, era, seed, quality);
+  const waterfront = new LivingWaterfront(
+    terrain,
+    era,
+    seed,
+    quality,
+    exclusionZones,
+  );
   const forestFloor = new ForestFloor(
     terrain,
     era,
     quality.level,
-    landmarks.getExclusionZones(),
+    exclusionZones,
   );
   const traces = new AnimalTraces();
   const canopy = new CanopyAir(seed, era.atmosphere.humidity);
@@ -173,7 +208,7 @@ function createWorld(
     era,
     seed,
     quality,
-    landmarks.getExclusionZones(),
+    exclusionZones,
   );
   const floraRenderer = new FloraRenderer(floraSimulation, era, quality);
   const faunaSimulation = new FaunaSimulation(
@@ -182,8 +217,11 @@ function createWorld(
     era,
     seed,
     quality,
+    habitatAnchors,
   );
   const faunaRenderer = new FaunaRenderer(faunaSimulation, era, quality);
+  const nestRenderer = new NestRenderer(quality);
+  nestRenderer.update(faunaSimulation.getNests(), 0);
   const disasterManager = new DisasterManager(terrain, era, seed, quality);
   const lake = terrain.getLakeInfo();
 
@@ -203,6 +241,11 @@ function createWorld(
       object: landmarks.group,
       applyQuality: (q) => landmarks.applyQuality(q),
       dispose: () => landmarks.dispose(),
+    },
+    {
+      object: habitats.group,
+      applyQuality: (q) => habitats.applyQuality(q),
+      dispose: () => habitats.dispose(),
     },
     {
       object: water.mesh,
@@ -253,6 +296,11 @@ function createWorld(
       dispose: () => faunaRenderer.dispose(),
     },
     {
+      object: nestRenderer.group,
+      applyQuality: (q) => nestRenderer.applyQuality(q),
+      dispose: () => nestRenderer.dispose(),
+    },
+    {
       object: disasterManager.group,
       applyQuality: (q) => disasterManager.applyQuality(q),
       dispose: () => disasterManager.dispose(),
@@ -263,6 +311,8 @@ function createWorld(
     terrain,
     horizonSkirt,
     landmarks,
+    habitats,
+    minimapShelters,
     waterfall,
     waterfront,
     seasonSystem,
@@ -277,6 +327,7 @@ function createWorld(
     floraRenderer,
     faunaSimulation,
     faunaRenderer,
+    nestRenderer,
     disasterManager,
     layers,
     volcanoSummitX: volcanoSummit.x,
@@ -395,6 +446,7 @@ function buildPlantInfoCardData(
 
 function buildAnimalInfoCardData(
   faunaSimulation: FaunaSimulation,
+  i18n: I18n,
   animalId: number,
   expectedGeneration?: number,
 ): AnimalInfoCardData | null {
@@ -405,6 +457,19 @@ function buildAnimalInfoCardData(
   const species = getFaunaSpecies(animal.speciesId);
   if (!species) {
     return null;
+  }
+  const nest = faunaSimulation.getNestForAnimal(animal.mind.serial);
+  let familyStatus: string | undefined;
+  if (nest) {
+    familyStatus = i18n.t('habitat.nestStatus', {
+      progress: Math.round(nest.progress * 100),
+      eggs: nest.eggCount,
+    });
+  } else if (
+    animal.ageStage === 'juvenile' &&
+    animal.mind.guardianSerial !== undefined
+  ) {
+    familyStatus = i18n.t('habitat.guardianStatus');
   }
   return {
     kind: 'animal',
@@ -419,6 +484,7 @@ function buildAnimalInfoCardData(
     ageStage: animal.ageStage,
     state: animal.state,
     activityKey: activityKey(animal),
+    familyStatus,
     hunger: animal.hunger,
     thirst: animal.thirst,
     energy: animal.energy,
@@ -732,6 +798,8 @@ async function bootstrap(): Promise<void> {
     riverPath: terrain.getRiverPath(),
     volcano: minimapVolcanoScratch,
     hazards: disasterManager.getActiveHazards(),
+    nests: world.faunaSimulation.getNests(),
+    shelters: world.minimapShelters,
     fauna: faunaSimulation.getPool(),
     classify: classifyMinimapSpecies,
     camera: minimapCameraScratch,
@@ -980,6 +1048,7 @@ async function bootstrap(): Promise<void> {
       }
       const nextAnimalData = buildAnimalInfoCardData(
         faunaSimulation,
+        i18n,
         trackedId,
         trackedGen,
       );
@@ -1107,6 +1176,8 @@ async function bootstrap(): Promise<void> {
     minimapVolcanoScratch.z = world.volcanoSummitZ;
     minimapFrameScratch.halfSize = world.worldHalfSize;
     minimapFrameScratch.riverPath = terrain.getRiverPath();
+    minimapFrameScratch.nests = world.faunaSimulation.getNests();
+    minimapFrameScratch.shelters = world.minimapShelters;
 
     disasterManager.setRandomEventsEnabled(preservedRandomEvents);
     disasterManager.setCameraShakeEnabled(preservedCameraShake);
@@ -1247,6 +1318,7 @@ async function bootstrap(): Promise<void> {
       camera.position.y - terrain.sampleSurface(camera.position.x, camera.position.z).h,
     );
     faunaRenderer.update(simTime, 0, camera, null, terrain.getEffectiveWaterLevel());
+    world.nestRenderer.update(world.faunaSimulation.getNests(), simTime);
     hud.resetEcosystemGraph();
     adaptiveQuality.reset();
   };
@@ -1574,6 +1646,7 @@ async function bootstrap(): Promise<void> {
           infoCard?.setData(
             buildAnimalInfoCardData(
               faunaSimulation,
+              i18n,
               event.animalId,
               selectedAnimalGen ?? undefined,
             ),
@@ -1616,6 +1689,7 @@ async function bootstrap(): Promise<void> {
       infoCard?.setData(
         buildAnimalInfoCardData(
           faunaSimulation,
+          i18n,
           animalId,
           selectedAnimalGen ?? undefined,
         ),
@@ -1715,6 +1789,8 @@ async function bootstrap(): Promise<void> {
       minimapCameraScratch.yaw = cameraEulerScratch.y;
       minimapFrameScratch.riverPath = terrain.getRiverPath();
       minimapFrameScratch.hazards = disasterManager.getActiveHazards();
+      minimapFrameScratch.nests = world.faunaSimulation.getNests();
+      minimapFrameScratch.shelters = world.minimapShelters;
       minimapFrameScratch.fauna = faunaSimulation.getPool();
       hud.updateMinimap(minimapFrameScratch, nowMs);
       pushEcosystemSampleIfDue(
@@ -1922,6 +1998,7 @@ async function bootstrap(): Promise<void> {
         activeSelectedId,
         effectiveWaterLevel,
       );
+      world.nestRenderer.update(world.faunaSimulation.getNests(), simTime);
 
       const nowMs = performance.now();
       {
@@ -2146,6 +2223,7 @@ async function bootstrap(): Promise<void> {
       infoCard?.setData(
         buildAnimalInfoCardData(
           faunaSimulation,
+          i18n,
           pickedAnimalId,
           selectedAnimalGen ?? undefined,
         ),

@@ -46,6 +46,8 @@ export interface DiurnalDrives {
   preferShadeRest: boolean;
   preferWaterfallCool: boolean;
   preferStormShelter: boolean;
+  preferDenRest: boolean;
+  preferBasking: boolean;
   isActiveHuntWindow: boolean;
   isNightRestWindow: boolean;
 }
@@ -105,10 +107,18 @@ export function computeDiurnalDrives(
       preferShadeRest: false,
       preferWaterfallCool: false,
       preferStormShelter: env.rainIntensity >= 0.48,
+      preferDenRest: false,
+      preferBasking: false,
       isActiveHuntWindow: phase === 'dawn' || phase === 'day',
       isNightRestWindow: phase === 'night',
     };
   }
+
+  const sunnyBaskingWindow =
+    species.locomotion === 'semiaquatic' &&
+    phase === 'day' &&
+    env.rainIntensity < 0.2 &&
+    env.sunlightLevel > 0.6;
 
   if (species.diet === 'carnivore') {
     const peakHunt =
@@ -127,6 +137,8 @@ export function computeDiurnalDrives(
       preferShadeRest: isHotMidday,
       preferWaterfallCool: isHotMidday && isDry,
       preferStormShelter: isStorm,
+      preferDenRest: nightRest || isHotMidday || isStorm,
+      preferBasking: sunnyBaskingWindow,
       isActiveHuntWindow: peakHunt,
       isNightRestWindow: nightRest,
     };
@@ -153,6 +165,8 @@ export function computeDiurnalDrives(
     preferShadeRest: isHotMidday,
     preferWaterfallCool: (phase === 'day' || phase === 'dawn') && (isDry || env.shadeSeekingBias > 0.34),
     preferStormShelter: isStorm,
+    preferDenRest: false,
+    preferBasking: sunnyBaskingWindow,
     isActiveHuntWindow: false,
     isNightRestWindow: phase === 'night',
   };

@@ -17,6 +17,8 @@ export interface MinimapFrame {
   riverPath?: readonly { x: number; z: number; halfWidth: number }[];
   volcano: { x: number; z: number };
   hazards: readonly DisasterHazard[];
+  nests?: readonly { x: number; z: number; progress: number }[];
+  shelters?: readonly { x: number; z: number; kind: 'shelter' | 'den' }[];
   fauna: readonly FaunaRecord[];
   classify: (speciesId: string) => MinimapDotKind;
   camera: { x: number; z: number; yaw: number };
@@ -44,6 +46,13 @@ const VOLCANO_HAZARD_FILL = 'rgba(235, 76, 66, 0.34)';
 const VOLCANO_HAZARD_STROKE = '#eb4c42';
 const METEOR_FILL = 'rgba(176, 114, 245, 0.36)';
 const METEOR_STROKE = '#b072f5';
+const SHELTER_FILL = '#d4c29a';
+const DEN_FILL = '#d98a5f';
+const SHELTER_STROKE = '#101a17';
+const SHELTER_HALF_SIZE = 2.2;
+const NEST_STROKE = '#f4d58d';
+const NEST_RADIUS = 2.6;
+const NEST_LINE_WIDTH = 1.1;
 const HERBIVORE_COLOR = '#74c69d';
 const CARNIVORE_COLOR = '#ff6b57';
 const FLYER_COLOR = '#7cc6fe';
@@ -55,9 +64,9 @@ const CAMERA_STROKE = '#101a17';
 
 /**
  * Compact 140x140 glassmorphic world minimap displaying terrain bounds, river
- * channel, lake, volcano marker, active disaster hazard zones, non-dying fauna
- * dots by kind (including aquatic fauna), and the camera position with its
- * forward look cone.
+ * channel, lake, volcano marker, active disaster hazard zones, habitat
+ * shelters/dens, active guarded nests, non-dying fauna dots by kind (including
+ * aquatic fauna), and the camera position with its forward look cone.
  */
 export class MinimapController {
   private readonly i18n: I18n;
@@ -299,6 +308,18 @@ export class MinimapController {
     ctx.fill();
     ctx.stroke();
 
+    // Habitat shelters & predator dens (subtle warm-stone diamonds)
+    const shelters = frame.shelters;
+    if (shelters && shelters.length > 0) {
+      drawShelterMarkers(ctx, shelters, originX, originY, mapSize, halfSize, scale);
+    }
+
+    // Active guarded dinosaur nests (subtle warm cream-gold hollow rings)
+    const nests = frame.nests;
+    if (nests && nests.length > 0) {
+      drawNestMarkers(ctx, nests, originX, originY, mapSize, halfSize, scale);
+    }
+
     // Active non-dying fauna dots batched by kind (4 zero-alloc passes)
     const fauna = frame.fauna;
     const classify = frame.classify;
@@ -446,6 +467,67 @@ function drawRiverRibbon(
   ctx.stroke();
 
   ctx.restore();
+}
+
+function drawShelterMarkers(
+  ctx: CanvasRenderingContext2D,
+  shelters: readonly { x: number; z: number; kind: 'shelter' | 'den' }[],
+  originX: number,
+  originY: number,
+  mapSize: number,
+  halfSize: number,
+  scale: number,
+): void {
+  const maxX = originX + mapSize;
+  const maxY = originY + mapSize;
+  const r = SHELTER_HALF_SIZE;
+  ctx.strokeStyle = SHELTER_STROKE;
+  ctx.lineWidth = 0.9;
+
+  for (let i = 0; i < shelters.length; i += 1) {
+    const site = shelters[i];
+    if (!Number.isFinite(site.x) || !Number.isFinite(site.z)) {
+      continue;
+    }
+    const px = clamp(originX + (site.x + halfSize) * scale, originX, maxX);
+    const py = clamp(originY + (site.z + halfSize) * scale, originY, maxY);
+    ctx.fillStyle = site.kind === 'den' ? DEN_FILL : SHELTER_FILL;
+    ctx.beginPath();
+    ctx.moveTo(px, py - r);
+    ctx.lineTo(px + r, py);
+    ctx.lineTo(px, py + r);
+    ctx.lineTo(px - r, py);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+function drawNestMarkers(
+  ctx: CanvasRenderingContext2D,
+  nests: readonly { x: number; z: number; progress: number }[],
+  originX: number,
+  originY: number,
+  mapSize: number,
+  halfSize: number,
+  scale: number,
+): void {
+  const maxX = originX + mapSize;
+  const maxY = originY + mapSize;
+  ctx.strokeStyle = NEST_STROKE;
+  ctx.lineWidth = NEST_LINE_WIDTH;
+
+  for (let i = 0; i < nests.length; i += 1) {
+    const nest = nests[i];
+    if (!Number.isFinite(nest.x) || !Number.isFinite(nest.z)) {
+      continue;
+    }
+    const px = clamp(originX + (nest.x + halfSize) * scale, originX, maxX);
+    const py = clamp(originY + (nest.z + halfSize) * scale, originY, maxY);
+    ctx.beginPath();
+    ctx.arc(px, py, NEST_RADIUS, 0, TAU);
+    ctx.stroke();
+  }
 }
 
 function drawFaunaLayer(

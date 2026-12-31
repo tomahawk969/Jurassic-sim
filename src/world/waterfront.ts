@@ -202,6 +202,12 @@ export class LivingWaterfront {
 
   private readonly terrain: TerrainSystem;
   private readonly riverPath: readonly RiverPathNode[];
+  private readonly exclusionZones: readonly {
+    x: number;
+    z: number;
+    radius: number;
+    radiusSq: number;
+  }[];
 
   private readonly reedGeometry: THREE.BufferGeometry;
   private readonly reedMaterial: THREE.MeshStandardMaterial;
@@ -294,9 +300,16 @@ export class LivingWaterfront {
     era: EraConfig,
     seed: string,
     quality: QualityPresetConfig,
+    exclusionZones: ReadonlyArray<{ x: number; z: number; radius: number }> = [],
   ) {
     this.terrain = terrain;
     this.riverPath = terrain.getRiverPath();
+    this.exclusionZones = exclusionZones.map((zone) => ({
+      x: zone.x,
+      z: zone.z,
+      radius: zone.radius,
+      radiusSq: zone.radius * zone.radius,
+    }));
     this.group.name = 'LivingWaterfront';
 
     const rng = new SeededRandom(`${seed}::waterfront::${era.id}`);
@@ -833,6 +846,18 @@ export class LivingWaterfront {
     this.godRayMesh.dispose();
   }
 
+  private isExcluded(x: number, z: number): boolean {
+    for (let i = 0; i < this.exclusionZones.length; i += 1) {
+      const zone = this.exclusionZones[i];
+      const dx = x - zone.x;
+      const dz = z - zone.z;
+      if (dx * dx + dz * dz < zone.radiusSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private generateReeds(
     rng: SeededRandom,
     lake: { center: THREE.Vector2; radius: number },
@@ -847,6 +872,7 @@ export class LivingWaterfront {
         const x = cx + rng.range(-2.6, 2.6);
         const z = cz + rng.range(-2.6, 2.6);
         if (Math.abs(x) > limit || Math.abs(z) > limit) continue;
+        if (this.isExcluded(x, z)) continue;
 
         const s = this.terrain.sampleAt(x, z);
         const relH = s.height - waterY;
@@ -1277,6 +1303,7 @@ export class LivingWaterfront {
     const tryAddBoulder = (x: number, z: number): boolean => {
       if (this.boulderRecords.length >= maxCount) return false;
       if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
+      if (this.isExcluded(x, z)) return false;
 
       const s = this.terrain.sampleAt(x, z);
       const depth = waterY - s.height;
@@ -1388,6 +1415,7 @@ export class LivingWaterfront {
     const tryAddLog = (x: number, z: number, rotY: number): boolean => {
       if (this.driftwoodRecords.length >= maxCount) return false;
       if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
+      if (this.isExcluded(x, z)) return false;
 
       const s = this.terrain.sampleAt(x, z);
       const depth = waterY - s.height;
@@ -1398,6 +1426,13 @@ export class LivingWaterfront {
       const halfLen = 1.6 * lengthScale;
       const dirX = Math.sin(rotY);
       const dirZ = Math.cos(rotY);
+
+      if (
+        this.isExcluded(x + dirX * halfLen, z + dirZ * halfLen) ||
+        this.isExcluded(x - dirX * halfLen, z - dirZ * halfLen)
+      ) {
+        return false;
+      }
 
       const frontH = this.terrain.getHeightAt(x + dirX * halfLen, z + dirZ * halfLen);
       const backH = this.terrain.getHeightAt(x - dirX * halfLen, z - dirZ * halfLen);

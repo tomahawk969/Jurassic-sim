@@ -386,5 +386,16 @@
   "ticker.event.ambush": "{species} ซุ่มโจมตีริมตลิ่ง",
   "ticker.event.fish": "{species} กำลังล่าปลาในร่องน้ำลึก",
   "ticker.event.birth": "ลูก {species} เกิดใหม่",
-  "ticker.event.migration": "ฝูง {species} กำลังอพยพเคลื่อนย้าย"
+  "ticker.event.migration": "ฝูง {species} กำลังอพยพเคลื่อนย้าย",
+  "ticker.event.nest": "{species} สร้างรังและเฝ้าไข่",
+  "ticker.event.hatch": "ลูก {species} ฟักออกจากไข่ในรัง",
+  "ticker.event.bask": "{species} ขึ้นมานอนอาบแดดริมฝั่ง",
+  "ticker.nest": "{species} สร้างรังและเฝ้าไข่",
+  "ticker.hatch": "ลูก {species} ฟักออกจากไข่ในรัง",
+  "ticker.bask": "{species} ขึ้นมานอนอาบแดดริมฝั่ง",
+  "activity.guardNest": "กำลังเฝ้ารังและฟักไข่",
+  "activity.bask": "กำลังนอนอาบแดดริมฝั่ง",
+  "activity.denRest": "กำลังพักผ่อนในรังถ้ำ",
+  "habitat.nestStatus": "เฝ้ารังฟักไข่ · {progress}% ({eggs} ฟอง)",
+  "habitat.guardianStatus": "มีพ่อแม่คอยปกป้อง"
 }

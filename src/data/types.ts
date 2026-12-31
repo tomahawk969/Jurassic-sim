@@ -419,6 +419,63 @@ export interface FaunaSpeciesConfig {
 }
 
 /**
+ * Procedural 3D habitat site categories placed across the valley.
+ */
+export type HabitatSiteKind = 'shelter' | 'den' | 'basking' | 'roost' | 'nesting';
+
+/**
+ * Grounded world anchor for a procedural habitat structure.
+ */
+export interface HabitatSite {
+  id: string;
+  kind: HabitatSiteKind;
+  x: number;
+  y: number;
+  z: number;
+  facing: number;
+  radius: number;
+}
+
+/**
+ * Grouped habitat site anchors passed from WorldHabitats into FaunaSimulation.
+ */
+export interface HabitatAnchors {
+  shelters: readonly HabitatSite[];
+  dens: readonly HabitatSite[];
+  basking: readonly HabitatSite[];
+  roosts: readonly HabitatSite[];
+  nesting: readonly HabitatSite[];
+}
+
+/**
+ * Visual nest architecture matching the parent species' morphology and ecology.
+ */
+export type NestKind = 'mound' | 'twig' | 'scrape';
+
+/**
+ * Active guarded egg-clutch nest simulated in the valley.
+ */
+export interface NestRecord {
+  id: number;
+  speciesId: string;
+  kind: NestKind;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  eggCount: number;
+  herdId: number;
+  parentASerial: number;
+  parentBSerial: number;
+  homeX: number;
+  homeZ: number;
+  duration: number;
+  progress: number;
+  floodedSeconds: number;
+  attended: boolean;
+}
+
+/**
  * High-level purposeful behavioral intent explaining why an animal is performing
  * its current state (used by AI decision making, HUD/InfoCard, and 24h telemetry).
  */
@@ -438,7 +495,10 @@ export type FaunaIntent =
   | 'evacuateHazard'
   | 'bedDown'
   | 'roost'
-  | 'soar';
+  | 'soar'
+  | 'guardNest'
+  | 'bask'
+  | 'denRest';
 
 /**
  * Mutable pooled state record for an individual simulated animal.
@@ -448,6 +508,7 @@ export interface AnimalMemory {
   caution: number;
   stress: number;
   guardian: number;
+  guardianSerial?: number;
   guarding: boolean;
   intent: FaunaIntent;
   roost: {x:number;z:number;groundY:number}|null;
@@ -459,6 +520,7 @@ export interface AnimalMemory {
   danger: RememberedSite | null;
   avoid: RememberedSite | null;
 }
+export type FaunaMind = AnimalMemory;
 interface RememberedSite {x:number; z:number; ttl:number}
 
 export interface FaunaRecord {
@@ -569,7 +631,10 @@ export type LiveEcosystemEventKind =
   | 'ambush'
   | 'fish'
   | 'birth'
-  | 'migration';
+  | 'migration'
+  | 'nest'
+  | 'hatch'
+  | 'bask';
 
 /**
  * Clickable ecological event surfaced by the HUD Live Event Ticker for camera warping.
@@ -671,6 +736,7 @@ export interface AnimalInfoCardData {
   ageStage: FaunaAgeStage;
   state: FaunaAIState;
   activityKey?: string;
+  familyStatus?: string;
   hunger: number;
   thirst: number;
   energy: number;

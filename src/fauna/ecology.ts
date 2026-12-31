@@ -88,13 +88,19 @@ export function activityKey(a: FaunaRecord) {
     return 'faunaState.graze';
   }
   if (a.state === 'sleep') {
+    if (intent === 'denRest') return 'activity.denRest';
+    if (intent === 'bask') return 'activity.bask';
+    if (intent === 'guardNest') return 'activity.guardNest';
     if (intent === 'shelter') return 'faunaIntent.shelter';
     if (intent === 'shadeRest') return 'faunaIntent.shadeRest';
     if (intent === 'roost') return 'faunaIntent.roost';
     return 'faunaState.sleep';
   }
   if (a.state === 'wander') {
+    if (intent === 'guardNest') return 'activity.guardNest';
     if (a.mind.scanning > 0) return 'study.scan';
+    if (intent === 'bask') return 'activity.bask';
+    if (intent === 'denRest') return 'activity.denRest';
     if (intent === 'seekShelter') return 'faunaIntent.seekShelter';
     if (intent === 'seasonalMigrate') return 'faunaIntent.seasonalMigrate';
     if (intent === 'herdMigrate') return 'faunaIntent.herdMigrate';

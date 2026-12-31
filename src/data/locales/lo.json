@@ -386,5 +386,16 @@
   "ticker.event.ambush": "{species} ຊຸ່ມໂຈມຕີແຄມຝັ່ງນ້ຳ",
   "ticker.event.fish": "{species} ກຳລັງລ່າປາໃນຮ່ອງນ້ຳເລິກ",
   "ticker.event.birth": "ລູກ {species} ເກີດໃໝ່",
-  "ticker.event.migration": "ຝູງ {species} ກຳລັງອົບພະຍົບເຄື່ອນຍ້າຍ"
+  "ticker.event.migration": "ຝູງ {species} ກຳລັງອົບພະຍົບເຄື່ອນຍ້າຍ",
+  "ticker.event.nest": "{species} ສ້າງຮັງ ແລະ ເຝົ້າໄຂ່",
+  "ticker.event.hatch": "ລູກ {species} ຟັກອອກຈາກໄຂ່ໃນຮັງ",
+  "ticker.event.bask": "{species} ຂຶ້ນມານອນຕາກແດດແຄມຝັ່ງ",
+  "ticker.nest": "{species} ສ້າງຮັງ ແລະ ເຝົ້າໄຂ່",
+  "ticker.hatch": "ລູກ {species} ຟັກອອກຈາກໄຂ່ໃນຮັງ",
+  "ticker.bask": "{species} ຂຶ້ນມານອນຕາກແດດແຄມຝັ່ງ",
+  "activity.guardNest": "ກຳລັງເຝົ້າຮັງແລະຟັກໄຂ່",
+  "activity.bask": "ກຳລັງນອນຕາກແດດແຄມຝັ່ງ",
+  "activity.denRest": "ກຳລັງພັກຜ່ອນໃນຖ້ຳ",
+  "habitat.nestStatus": "ເຝົ້າຮັງຟັກໄຂ່ · {progress}% ({eggs} ໜ່ວຍ)",
+  "habitat.guardianStatus": "ມີພໍ່ແມ່ຄອຍປົກປ້ອງ"
 }
