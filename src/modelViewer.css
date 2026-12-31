@@ -8,7 +8,17 @@
   );
   color: #fffbed;
 }
+.studio .water-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse at 54% 8%, #afe5da42, transparent 65%),
+    linear-gradient(155deg, #103d42, #266063 44%, #133e48 74%, #08252f);
+}
 .studio canvas {
+  position: relative;
   display: block;
   touch-action: none;
   cursor: grab;

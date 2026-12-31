@@ -8,14 +8,7 @@ export const waterAnimal = (s: FaunaSpeciesConfig) =>
   s.locomotion === 'aquatic' || s.locomotion === 'semiaquatic';
 export const hasDetail = (s: FaunaSpeciesConfig) =>
   s.isDinosaur || waterAnimal(s) || s.id === 'postosuchus' || s.id === 'pterosaur';
-export function immersion(s: FaunaSpeciesConfig, depth: number) {
-  if (s.locomotion === 'aquatic') return 1;
-  if (s.locomotion !== 'semiaquatic') return 0;
-  const h = Math.max(0.32, s.bodyHeightM * 0.45);
-  return s.id === 'spinosaurus'
-    ? MathUtils.smoothstep(depth, 1.55, 2.25)
-    : MathUtils.smoothstep(depth, h * 0.7, h * 1.35);
-}
+export { immersion } from '../fauna/steering';
 export function tailFraction(s: FaunaSpeciesConfig) {
   return s.id === 'leptocleidus' ? 0.277 : s.id === 'proganochelys' ? 0.425 : 0.47;
 }
@@ -578,7 +571,7 @@ export function freshwater(s: FaunaSpeciesConfig) {
   return build();
 }
 
-export function paddle(s: FaunaSpeciesConfig, rig: Rig, m: Motion, swim: number) {
+export function paddle(s: FaunaSpeciesConfig, rig: Rig, m: Motion, swim: number, turn = 0) {
   m.contacts.length = 0;
   const b = rig.nodes,
     plesio = s.id === 'leptocleidus',
@@ -629,7 +622,7 @@ export function paddle(s: FaunaSpeciesConfig, rig: Rig, m: Motion, swim: number)
           -side * (0.21 * land * Math.max(0, sin(cycle)) + 0.39 * swim),
           side *
             (0.46 * land * cos(cycle) -
-              swim * (turtle ? 0.37 + 0.65 * sin(beat) * stroke : 1.31 + 0.087 * cos(beat))),
+              swim * (turtle ? 0.37 + 0.65 * sin(beat) * stroke * (1 + 0.32 * side * turn) : 1.31 + 0.087 * cos(beat))),
           0,
         );
       }

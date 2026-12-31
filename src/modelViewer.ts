@@ -2,7 +2,7 @@ import { wingSpan, flightHead } from './v6/flight';
 import { detailed } from './ui/specimen';
 import { hasDetail, waterAnimal, snoutLength, tailFraction } from './v6/freshwater';
 import { activity, poseSpecies } from './v6/locomotion';
-import { settle, steer, cornerSpeed, wrapAngle } from './fauna/steering';
+import { settle, steer, steerShore, swimDepth, immersion, cornerSpeed, wrapAngle } from './fauna/steering';
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { QUALITY_PRESETS } from './core/quality';
@@ -19,7 +19,7 @@ export function showModels() {
   document.title = 'Jurassic Sim · ดูโมเดล 3D';
   const app = document.querySelector<HTMLElement>('#app')!;
   app.className = 'studio';
-  app.innerHTML = `<header><div><small>JURASSIC SIM &nbsp; / &nbsp; V13.1 · FAUNA</small>
+  app.innerHTML = `<header><div><small>JURASSIC SIM &nbsp; / &nbsp; V13.2 · FAUNA</small>
     <h1></h1><span id="period"></span></div><button id="forest">เปิดระบบจำลอง</button></header>
     <section><p>ลากเพื่อหมุน · เลื่อนหรือจีบเพื่อซูม</p>
     <nav><button id="prev" aria-label="ตัวก่อนหน้า">‹</button>
@@ -28,6 +28,9 @@ export function showModels() {
       <option value="walk">เดิน</option><option value="run">วิ่ง</option>
       <option value="fly">บิน</option><option value="glide">ร่อน</option>
       <option value="swim">ว่ายน้ำ</option>
+      <option value="swimTurn">ว่ายน้ำเลี้ยว</option>
+      <option value="swimBack">กลับตัวในน้ำ</option>
+      <option value="shore">ขึ้นลงฝั่ง</option>
       <option value="bend">เลี้ยวซ้าย–ขวา</option><option value="reverse">กลับตัว</option>
       <option value="watch">มองรอบตัว</option><option value="feed">กินอาหาร</option>
       <option value="drink">ดื่มน้ำ</option><option value="sleep">นอน</option>
@@ -39,20 +42,27 @@ export function showModels() {
   const picker = el('species') as HTMLSelectElement;
   const action = el('action') as HTMLSelectElement;
   const canvas = document.createElement('canvas');
-  const gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
+  const params = new URLSearchParams(location.search);
+  const gl = params.get('render') === 'cpu'
+    ? null
+    : canvas.getContext('webgl2', { antialias: true, alpha: true });
   const list = getAllFaunaSpecies().filter((spec) => gl || hasDetail(spec));
   const featured = [
     'allosaurus',
+    'spinosaurus',
+    'deinosuchus',
+    'phytosaur',
+    'goniopholis',
+    'proganochelys',
     'pterosaur',
     'postosuchus',
     'triceratops',
     'tyrannosaurus',
-    'proganochelys',
   ];
   list.sort(
     (a, b) =>
-      (featured.includes(a.id) ? featured.indexOf(a.id) : 9) -
-      (featured.includes(b.id) ? featured.indexOf(b.id) : 9),
+      (featured.includes(a.id) ? featured.indexOf(a.id) : featured.length) -
+      (featured.includes(b.id) ? featured.indexOf(b.id) : featured.length),
   );
   const title = (name: string) => name[0].toUpperCase() + name.slice(1);
   list.forEach((sp) => picker.add(new Option(title(sp.id), sp.id)));
@@ -65,7 +75,9 @@ export function showModels() {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFShadowMap;
   }
-  app.prepend(canvas);
+  const waterBackdrop = document.createElement('div');
+  waterBackdrop.className = 'water-backdrop';
+  app.prepend(waterBackdrop, canvas);
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(32, 1, 0.01, 400);
   const controls = new OrbitControls(camera, canvas);
@@ -156,10 +168,11 @@ export function showModels() {
       (Math.max(h * (flying ? 3.15 : 1.63), (len * 1.25) / camera.aspect) * 0.5) /
       Math.tan((camera.fov * Math.PI) / 360);
     controls.target.set(0, flying ? record.y : h * 0.5, offset);
+    const elevation = flying ? 0.83 : species.locomotion === 'semiaquatic' ? 0.48 : 0.12;
     camera.position
       .copy(controls.target)
       .add(
-        new T.Vector3(-1, flying ? 0.83 : 0.12, flying ? 1.48 : 0.23).normalize().multiplyScalar(d),
+        new T.Vector3(-1, elevation, flying ? 1.48 : 0.23).normalize().multiplyScalar(d),
       );
     initialDistance = d;
     controls.minDistance = len * 0.07;
@@ -206,6 +219,10 @@ export function showModels() {
     action.hidden = el('face').hidden = !hasDetail(species);
     const flying = species.locomotion === 'flying';
     for (const opt of Array.from(action.options)) {
+      if (waterTurns.includes(opt.value)) {
+        opt.hidden = opt.disabled = species.locomotion !== 'semiaquatic';
+        continue;
+      }
       if (flying || opt.value === 'fly' || opt.value === 'glide') {
         opt.disabled = !(flying && ['fly', 'glide', 'bend', 'reverse', 'feed', 'sleep'].includes(opt.value));
         opt.hidden = opt.disabled;
@@ -218,7 +235,7 @@ export function showModels() {
           : species.locomotion === 'aquatic' && ['walk', 'run', 'drink'].includes(opt.value);
     }
     // Keep the selected turn for comparisons across species.
-    if (action.value !== 'bend' && action.value !== 'reverse') {
+    if (!turning() || action.selectedOptions[0]?.disabled) {
       if (flying) action.value = 'fly';
       else if (waterAnimal(species)) action.value = 'swim';
       else if (action.selectedOptions[0]?.disabled) action.value = 'walk';
@@ -228,6 +245,7 @@ export function showModels() {
       focus(false);
     }
     setPose();
+    wet = Number(action.value === 'swim' || waterTurns.includes(action.value));
     record.y = species.locomotion === 'flying' ? 1.6 : 0;
     const size = Math.max(2, species.bodyLengthM * 0.86);
     key.position.set(-size, size * 1.6, size * 0.66);
@@ -249,7 +267,11 @@ export function showModels() {
     picker.selectedIndex = (picker.selectedIndex + n + list.length) % list.length;
     choose();
   }
+  const waterTurns = ['swimTurn', 'swimBack', 'shore'];
+  const turning = () => waterTurns.includes(action.value) ||
+    action.value === 'bend' || action.value === 'reverse';
   let turnTime = 0;
+  let wet = 0;
   let startHeading = 0;
   function setPose() {
     turnTime = 0;
@@ -269,7 +291,7 @@ export function showModels() {
     record.vz =
       key === 'run'
         ? species.runSpeedMps * 0.73
-        : ['walk', 'bend', 'reverse', 'swim', 'fly'].includes(key)
+        : turning() || ['walk', 'swim', 'fly'].includes(key)
           ? species.walkSpeedMps * 0.76
           : 0;
     if (paused) record.mind.serial++;
@@ -293,10 +315,12 @@ export function showModels() {
   el('map').onclick = () => {
     location.hash = 'ecology';
   };
-  const params = new URLSearchParams(location.search);
   const selected = params.get('animal');
   if (selected && list.some(s => s.id === selected)) picker.value = selected;
-  if (location.hash.includes('?turn') || params.get('turn') === '1') {
+  if (params.get('turn') === 'water' || location.hash.includes('?water')) {
+    if (!selected) picker.value = 'spinosaurus';
+    action.value = 'swimTurn';
+  } else if (location.hash.includes('?turn') || params.get('turn') === '1') {
     action.value = 'bend';
   }
   el('forest').onclick = () => {
@@ -313,16 +337,30 @@ export function showModels() {
     time += dt;
     const biped = species.locomotion === 'biped' || species.id === 'spinosaurus';
     let speed = record.vz;
-    if (action.value === 'bend' || action.value === 'reverse') {
+    const shore = species.locomotion === 'semiaquatic';
+    const desiredWet = action.value === 'shore'
+      ? T.MathUtils.smoothstep(Math.cos(turnTime * 0.55), -0.65, 0.65)
+      : Number(action.value === 'swim' || waterTurns.includes(action.value));
+    wet += (desiredWet - wet) * (1 - Math.exp(-5 * dt));
+    const depth = swimDepth(species, wet);
+    const swim = immersion(species, depth);
+    const opacity = swim.toFixed(2);
+    waterBackdrop.style.opacity = opacity;
+    if (turning()) {
       turnTime += dt;
       const rate = species.turnSpeedRadps;
-      const target =
-        action.value === 'bend'
-          ? 1.23 * Math.sin(turnTime * Math.min(rate, 1.27))
-          : (Math.floor(turnTime / (Math.PI / rate + 1.45) + 0.75) % 2) * Math.PI;
-      steer(record, startHeading + target, rate, dt);
-      record.bank = -record.turnRate * 0.028;
-      speed *= cornerSpeed(wrapAngle(startHeading + target - record.heading));
+      const reverse = action.value === 'reverse' || action.value === 'swimBack';
+      const duration = Math.PI / (rate * (shore ? 0.66 : 1)) + 1.45;
+      const target = startHeading + (reverse
+        ? (Math.floor(turnTime / duration + 0.75) % 2) * Math.PI
+        : 1.23 * Math.sin(turnTime * Math.min(rate, 1.27) * (shore ? 0.64 : 1)));
+      if (shore) {
+        speed *= steerShore(record, species, target, swim, dt);
+      } else {
+        steer(record, target, rate, dt);
+        record.bank = -record.turnRate * 0.028;
+        speed *= cornerSpeed(wrapAngle(target - record.heading));
+      }
     } else {
       settle(record, dt);
       record.bank *= Math.exp(-6 * dt);
@@ -333,9 +371,8 @@ export function showModels() {
     controls.update();
     if (software) {
       const { mesh, motion, length, height, center } = software;
-      motion.step(dt, activity(record));
+      motion.step(dt, activity(record, species));
       motion.stride = record.stridePhase;
-      const swim = Number(action.value === 'swim' || species.locomotion === 'aquatic');
       poseSpecies(species, mesh, motion, record, swim);
       const angle = controls.getAzimuthalAngle() + Math.PI / 2 - record.heading;
       const zoom = controls.getDistance() / initialDistance;
@@ -361,6 +398,7 @@ export function showModels() {
       software.draw({
         swim: airborne ? 1 : swim,
         yaw: angle,
+        elevation: shore && !close ? 0.4 : undefined,
         center: aim.toArray(),
         span: extent * zoom,
         motion,
@@ -372,7 +410,7 @@ export function showModels() {
         dt,
         camera,
         null,
-        action.value === 'swim' ? record.y + species.bodyHeightM : undefined,
+        shore ? record.y + depth : undefined,
       );
       if (close) trackHead();
       renderer.render(scene, camera);

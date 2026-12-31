@@ -1,4 +1,4 @@
-import { cornerSpeed, settle, steer, wrapAngle } from './steering';
+import { cornerSpeed, immersion, settle, steer, steerShore, wrapAngle } from './steering';
 import {
   computeDiurnalDrives,
   computePackIntercept,
@@ -2355,11 +2355,16 @@ export class FaunaSimulation {
 
       // Walk/swim out onto the dry basking sandbar before settling down.
       if (currentDepth > 0.01 || distToBask > 3.5) {
+        const next = this.resourceWaypoint(record, species, waterLevel, dt);
+        if (!next) {
+          this.slotBaskCooldown[record.id] = 45;
+          return;
+        }
         this.moveSemiaquaticToward(
           record,
           species,
-          record.targetX,
-          record.targetZ,
+          next.x,
+          next.z,
           species.walkSpeedMps * 0.9 * rainSlow,
           dt,
           waterLevel,
@@ -2378,7 +2383,7 @@ export class FaunaSimulation {
       const wz = this.slotBaskWaterZ[record.id] - record.z;
       if (wx * wx + wz * wz > 0.25) {
         const faceH = Math.atan2(wx, wz);
-        steer(record, faceH, species.turnSpeedRadps * 0.8, dt);
+        steerShore(record, species, faceH, 0, dt);
       }
 
       if (record.stateTimer <= 0 || record.energy >= 0.95 || record.thirst > 0.82) {
@@ -2539,7 +2544,7 @@ export class FaunaSimulation {
         record.y = this.terrain.getHeightAt(record.x, record.z);
         if (dist > 0.15) {
           const face = Math.atan2(plant.x - record.x, plant.z - record.z);
-          steer(record, face, species.turnSpeedRadps, dt);
+          steerShore(record, species, face, immersion(species, waterLevel - record.y), dt);
           if (Math.abs(wrapAngle(face - record.heading)) > 0.45) return;
         }
         record.mind.feeding += dt;
@@ -3011,15 +3016,9 @@ export class FaunaSimulation {
   ): void {
     const curGroundY = this.terrain.getHeightAt(record.x, record.z);
     const curDepth = Math.max(0, waterLevel - curGroundY);
-    const swimThreshold = this.getSemiSwimDepthThreshold(species);
-    const inSwimWater = curDepth > swimThreshold;
-
-    // Faster, sleeker propulsion in deep water; deliberate stride on land.
-    const mediumScale = inSwimWater
-      ? 1.15
-      : species.archetype === 'spinosaurus'
-        ? 1.0
-        : 0.86;
+    const swim = immersion(species, curDepth);
+    const landScale = species.archetype === 'spinosaurus' ? 1 : 0.86;
+    const mediumScale = lerp(landScale, 1.15, swim);
     const speed = baseSpeed * mediumScale * (0.72 + 0.28 * Math.min(1, record.energy / 0.28));
 
     let dx = targetX - record.x;
@@ -3066,54 +3065,35 @@ export class FaunaSimulation {
 
     const desiredHeading = Math.atan2(dx, dz);
     const stepDist = speed * dt;
-    const lookAhead = Math.max(stepDist, Math.min(3.8, species.bodyRadiusM * 1.3));
+    // Look far enough ahead to turn before reaching a steep bank.
+    const lookAhead = Math.max(stepDist, Math.min(5, speed * 1.15 + species.bodyRadiusM * 0.65));
     const route = this.clearHeading(record, desiredHeading, (sinH, cosH, probe) =>
       this.isSemiaquaticNavigable(record.x + sinH * stepDist, record.z + cosH * stepDist, species, waterLevel) &&
       (!probe || this.isSemiaquaticNavigable(record.x + sinH * lookAhead, record.z + cosH * lookAhead,
         species, waterLevel)));
-    const hasDirection = route !== undefined;
-    const chosenHeading = route ?? desiredHeading;
 
-    steer(record, chosenHeading, species.turnSpeedRadps * (inSwimWater ? 1.15 : 1.0), dt);
-    const angleDiff = wrapAngle(chosenHeading - record.heading);
-    record.bank = lerp(
-      record.bank,
-      clamp(-record.turnRate * (inSwimWater ? 0.16 : 0.08), -0.24, 0.24),
-      Math.min(1, dt * 6),
-    );
+    // When boxed in, face the escape route before moving. Never translate
+    // sideways toward the river independently of the animal's heading.
+    const rescue = route === undefined
+      ? this.findNearestSwimSpot(record.x, record.z, waterLevel, -1, 1.4)
+      : null;
+    const chosenHeading = route ?? (rescue
+      ? Math.atan2(rescue.x - record.x, rescue.z - record.z)
+      : desiredHeading);
+    const turnScale = steerShore(record, species, chosenHeading, swim, dt);
 
     const oldX = record.x;
     const oldZ = record.z;
-    if (hasDirection) {
-      const turnScale = cornerSpeed(angleDiff);
-      const fwdStep = stepDist * turnScale;
-      const moveSin = Math.sin(record.heading);
-      const moveCos = Math.cos(record.heading);
-      const actualX = oldX + moveSin * fwdStep;
-      const actualZ = oldZ + moveCos * fwdStep;
-
-      if (this.isSemiaquaticNavigable(actualX, actualZ, species, waterLevel)) {
-        record.x = actualX;
-        record.z = actualZ;
-      } else {
-        const shortX = oldX + moveSin * (fwdStep * 0.4);
-        const shortZ = oldZ + moveCos * (fwdStep * 0.4);
-        if (this.isSemiaquaticNavigable(shortX, shortZ, species, waterLevel)) {
-          record.x = shortX;
-          record.z = shortZ;
-        }
-      }
-    } else {
-      // Nudge gently toward nearest river/lake swim spot if boxed in on shore.
-      const rescue = this.findNearestSwimSpot(oldX, oldZ, waterLevel, -1, 1.4);
-      if (rescue !== null) {
-        const rx = rescue.x - oldX;
-        const rz = rescue.z - oldZ;
-        const rLen = Math.hypot(rx, rz);
-        if (rLen > 0.05) {
-          record.x = clamp(oldX + (rx / rLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
-          record.z = clamp(oldZ + (rz / rLen) * stepDist * 0.5, -EDGE_LIMIT, EDGE_LIMIT);
-        }
+    const step = Math.min(dist, stepDist * turnScale);
+    const moveSin = Math.sin(record.heading);
+    const moveCos = Math.cos(record.heading);
+    for (let scale = 1; scale >= 0.125; scale *= 0.5) {
+      const x = oldX + moveSin * step * scale;
+      const z = oldZ + moveCos * step * scale;
+      if (this.isSemiaquaticNavigable(x, z, species, waterLevel)) {
+        record.x = x;
+        record.z = z;
+        break;
       }
     }
 
@@ -3125,33 +3105,20 @@ export class FaunaSimulation {
     const depth = Math.max(0, waterLevel - groundY);
     const prevY = record.y;
 
-    if (depth <= swimThreshold) {
-      record.y = Math.max(groundY, lerp(record.y, groundY, Math.min(1, dt * 6.5)));
-      if (Math.abs(record.y - groundY) < 0.04) {
-        record.y = groundY;
-      }
-      const sampleStep = Math.max(1.2, species.bodyLengthM * 0.25);
-      const aheadY = this.terrain.getHeightAt(
-        record.x + Math.sin(record.heading) * sampleStep,
-        record.z + Math.cos(record.heading) * sampleStep,
-      );
-      const desiredPitch = clamp(-Math.atan2(aheadY - groundY, sampleStep), -0.32, 0.32);
-      record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 5));
-    } else {
-      const targetWaterY = this.getSemiTargetWaterY(species, groundY, waterLevel, depth, diving);
-      record.y = Math.max(groundY, lerp(record.y, targetWaterY, Math.min(1, dt * 2.8)));
-      const vy = (record.y - prevY) / Math.max(0.001, dt);
-      const horizSpeed = Math.hypot(record.vx, record.vz);
-      const desiredPitch = clamp(-Math.atan2(vy, Math.max(0.9, horizSpeed)), -0.34, 0.34);
-      record.pitch = lerp(record.pitch, desiredPitch, Math.min(1, dt * 4.5));
-    }
-  }
-
-  private getSemiSwimDepthThreshold(species: FaunaSpeciesConfig): number {
-    if (species.archetype === 'spinosaurus') {
-      return 1.9;
-    }
-    return Math.max(0.35, species.bodyHeightM * 0.55);
+    const afloat = immersion(species, depth);
+    const floatY = this.getSemiTargetWaterY(species, groundY, waterLevel, depth, diving);
+    const targetY = lerp(groundY, floatY, afloat);
+    record.y = Math.max(groundY, lerp(record.y, targetY, 1 - Math.exp(-(9 - 5 * afloat) * dt)));
+    if (afloat === 0 && record.y - groundY < 0.04) record.y = groundY;
+    const sampleStep = Math.max(1.2, species.bodyLengthM * 0.25);
+    const aheadY = this.terrain.getHeightAt(
+      record.x + moveSin * sampleStep,
+      record.z + moveCos * sampleStep,
+    );
+    const landPitch = clamp(-Math.atan2(aheadY - groundY, sampleStep), -0.32, 0.32);
+    const vy = (record.y - prevY) / Math.max(0.001, dt);
+    const waterPitch = clamp(-Math.atan2(vy, Math.max(0.9, Math.hypot(record.vx, record.vz))), -0.34, 0.34);
+    record.pitch = lerp(record.pitch, lerp(landPitch, waterPitch, afloat), 1 - Math.exp(-5 * dt));
   }
 
   private getSemiTargetWaterY(
@@ -5891,11 +5858,8 @@ export class FaunaSimulation {
       y = clamp(lerp(minSub, maxSub, this.rng.range(0.28, 0.78)), minSub, maxSub);
     } else if (species.locomotion === 'semiaquatic') {
       const depth = Math.max(0, waterLevel - groundY);
-      const swimThreshold = this.getSemiSwimDepthThreshold(species);
-      y =
-        depth > swimThreshold
-          ? this.getSemiTargetWaterY(species, groundY, waterLevel, depth, false)
-          : groundY;
+      const floatY = this.getSemiTargetWaterY(species, groundY, waterLevel, depth, false);
+      y = lerp(groundY, floatY, immersion(species, depth));
     } else {
       y = groundY;
     }

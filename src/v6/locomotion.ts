@@ -38,24 +38,38 @@ export function poseSpecies(
   swim = spec.locomotion === 'aquatic' ? 1 : 0,
 ) {
   // The outside feet travel a longer arc. Preserve the existing gait cycle and lift.
-  const arc = turnState ? 0.215 * Math.tanh(turnState.turnRate / spec.turnSpeedRadps) : 0;
+  const yaw = turnState ? Math.tanh(turnState.turnRate / spec.turnSpeedRadps) : 0;
+  const arc = 0.215 * yaw;
   const bend = () => {
     if (!turnState) return;
     const b = rig.nodes;
     const weight = 1 - motion.weights.sleep - 0.72 * (motion.weights.feed + motion.weights.drink);
-    const rate = Math.tanh(turnState.turnRate / spec.turnSpeedRadps) * weight;
+    const rate = yaw * weight;
     const aim = turnState.lookTurn * weight;
-    b.chest.rotation.y += rate * 0.145;
-    b.chest.rotation.x -= rate * 0.061;
-    b.neck.rotation.y += aim * 0.245;
-    b.head.rotation.y += aim * 0.165;
-    // Local +X points forward. The tail curves back through the travelled arc.
-    for (let j = 1; j <= 6; j++)
-      b['tail' + j].rotation.y -= (rate * (6 - j) + turnState.tailTurn * weight * j) * 0.016;
+    const shore = spec.locomotion === 'semiaquatic';
+    const turtle = spec.id === 'proganochelys';
+    // Crocodilian skulls stay closer to the spine in a swimming turn.
+    // Keep the turtle's shell rigid and let the neck and paddles do the work.
+    const gaze = shore && !turtle ? aim * (0.8 - 0.28 * swim) : aim;
+    if (!turtle) {
+      b.chest.rotation.y += rate * (shore ? 0.15 + 0.075 * swim : 0.145);
+      b.chest.rotation.x -= rate * 0.061;
+    }
+    b.neck.rotation.y += gaze * 0.245;
+    b.head.rotation.y += gaze * 0.165;
+    // Part of the lateral stroke becomes a sustained arc in a fast turn.
+    // The base follows the hips while the tip follows the delayed yaw.
+    const effort = shore ? Math.abs(rate) * swim : 0;
+    const arcScale = turtle ? 0.005 : shore ? 0.016 + 0.005 * swim : 0.016;
+    for (let j = 1; j <= 6; j++) {
+      const joint = b['tail' + j].rotation;
+      joint.y *= 1 - 0.52 * effort;
+      joint.y -= (rate * (6 - j) + turnState.tailTurn * weight * j) * arcScale;
+    }
   };
   if (spec.id === 'pterosaur' || (!spec.isDinosaur && waterAnimal(spec))) {
     if (spec.id === 'pterosaur') fly(rig, motion);
-    else paddle(spec, rig, motion, swim);
+    else paddle(spec, rig, motion, swim, yaw);
     bend();
     rig.nodes.hips.updateMatrixWorld(true);
     rig.rig.update();

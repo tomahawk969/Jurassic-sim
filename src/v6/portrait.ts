@@ -8,6 +8,7 @@ export type Frame = {
   brightness?: number;
   swim?: number;
   yaw: number;
+  elevation?: number;
   center: number[];
   span: number;
   rough: boolean;
@@ -37,7 +38,7 @@ export function portrait(
     weights = g.attributes.skinWeight.array;
   const v = new Float32Array(p.length * 2);
   const m = new Float32Array(16);
-  return ({ yaw, center, span, motion, brightness = 1, swim = 0 }) => {
+  return ({ yaw, elevation = 0.115, center, span, motion, brightness = 1, swim = 0 }) => {
     const w = canvas.width,
       h = canvas.height;
     if (w !== layer.width || h !== layer.height) {
@@ -54,7 +55,7 @@ export function portrait(
       ctx.save();
       ctx.translate(
         w / 2 + scale * ((x - cx) * ca - (z - cz) * sa),
-        h / 2 + scale * (cy - y + 0.115 * ((x - cx) * sa + (z - cz) * ca)),
+        h / 2 + scale * (cy - y + elevation * ((x - cx) * sa + (z - cz) * ca)),
       );
       ctx.scale(scale * r, scale * r * 0.165);
       const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
@@ -85,8 +86,8 @@ export function portrait(
       const z = p[i] * m[2] + p[i + 1] * m[6] + p[i + 2] * m[10] + m[14] - cz;
       const depth = x * sa + z * ca;
       v[k] = w / 2 + scale * (x * ca - z * sa);
-      v[k + 1] = h / 2 - scale * (y - 0.115 * depth);
-      v[k + 2] = depth + 0.115 * y;
+      v[k + 1] = h / 2 - scale * (y - elevation * depth);
+      v[k + 2] = depth + elevation * y;
       const nx = n[i] * m[0] + n[i + 1] * m[4] + n[i + 2] * m[8];
       const ny = n[i] * m[1] + n[i + 1] * m[5] + n[i + 2] * m[9];
       const nz = n[i] * m[2] + n[i + 1] * m[6] + n[i + 2] * m[10];
