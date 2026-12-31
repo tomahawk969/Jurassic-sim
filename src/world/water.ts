@@ -447,8 +447,10 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         float time,
         float detailFade
       ) {
-        float windRate = 0.34 + 0.28 * clamp(windStrength, 0.0, 2.0);
-        vec2 drift = (windDir * windRate + flow * 1.45) * 2.2;
+        float windRate = 0.36 + 0.28 * clamp(windStrength, 0.0, 2.0);
+        float flowMag = length(flow);
+        vec2 gentleFlow = flow * (min(flowMag, 0.30) / max(flowMag, 1e-4));
+        vec2 drift = (windDir * windRate + gentleFlow * 0.95) * 2.2;
 
         // Staggered dual-phase cycles prevent synchronized cross-fade pulsing.
         float p0a = fract(time * 0.14);
@@ -481,7 +483,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         vec2 c1 = (ROT_M53 * (xz - drift * p1c)) * 1.43 + vec2(5.6, 14.0);
         vec2 g2 = (ROT_M53_T * (valueNoiseGrad(c0) * w0c + valueNoiseGrad(c1) * w1c)) * (1.43 * detailFade);
 
-        return g0 * 0.92 + g1 * 0.46 + g2 * 0.19;
+        return g0 * 0.96 + g1 * 0.54 + g2 * 0.23;
       }
 
       // Flow-aligned rapids whitewater sample inside one local tile cell.
@@ -558,9 +560,9 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
         vec2 flowDir = vFlow / max(flowSpeed, 1e-4);
         vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
 
-        // Smooth C1 transition from calm lake (flowSpeed <= 0.12..0.15) to coherent river current.
-        float riverBlend = smoothstep(0.12, 0.55, flowSpeed);
-        float detailFade = 1.0 - 0.50 * smoothstep(55.0, 175.0, max(0.0, vFogDepth));
+        // Smooth C1 transition from calm lake (flowSpeed <= 0.21) to coherent river current.
+        float riverBlend = smoothstep(0.21, 0.62, flowSpeed);
+        float detailFade = 1.0 - 0.42 * smoothstep(65.0, 185.0, max(0.0, vFogDepth));
 
         vec2 lakeGrad = vec2(0.0);
         if (riverBlend < 0.999) {
@@ -597,7 +599,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           rippleGrad += rainRippleGrad(vWorldPos.xz, uTime) * (uRainIntensity * 0.075);
         }
 
-        float bumpBase = mix(0.048, 0.088, clamp(flowSpeed * 0.9, 0.0, 1.0));
+        float bumpBase = mix(0.072, 0.095, smoothstep(0.21, 0.95, flowSpeed));
         float bumpStrength = bumpBase * (1.0 + clamp(uWindStrength, 0.0, 2.0) * 0.16 + uRainIntensity * 0.22);
         vec3 N = normalize(vec3(-rippleGrad.x * bumpStrength, 1.0, -rippleGrad.y * bumpStrength));
 
@@ -630,8 +632,9 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           foam = shoreBand * smoothstep(0.42, 0.78, foamNoise) * (0.28 + 0.22 * clamp(flowSpeed, 0.0, 1.0));
         }
 
-        // Flow-aligned river rapids whitewater streaks where flowSpeed is elevated.
-        float rapidsMask = smoothstep(0.45, 0.95, flowSpeed) * smoothstep(0.02, 0.18, vDepth);
+        // Flow-aligned river rapids whitewater streaks restricted to true riffles & headwaters.
+        float shallowRiffle = 1.0 - smoothstep(1.2, 3.6, waterDepth);
+        float rapidsMask = smoothstep(0.55, 1.05, flowSpeed) * smoothstep(0.04, 0.22, waterDepth) * (0.22 + 0.78 * shallowRiffle);
         float rapidsFoam = 0.0;
         if (rapidsMask > 0.004) {
           float rPhase0 = fract(uTime * 0.32);
@@ -660,7 +663,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
 
           float streakVal = 0.5 + streakCentered * rNorm;
           float streak = smoothstep(0.54, 0.86, streakVal);
-          rapidsFoam = rapidsMask * streak * 0.52;
+          rapidsFoam = rapidsMask * streak * 0.34;
         }
 
         float totalFoam = clamp(foam + rapidsFoam, 0.0, 0.88);
@@ -694,18 +697,18 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           baseWater *= mix(vec3(0.84, 0.96, 1.0), vec3(1.12, 1.06, 0.94), spectralTrans.r);
           baseWater *= ambientScale;
 
-          // Sunlit subsurface scattering & enhanced dual-layer caustics across 0.1-5.5m depths.
+          // Sunlit subsurface scattering & soft dual-layer caustics across 0.1-4.0m shallows.
           float shallowScatter = (1.0 - smoothstep(0.3, 4.2, waterDepth)) * max(L.y, 0.0) * sunStrength;
           baseWater += vec3(0.044, 0.072, 0.042) * shallowScatter;
 
-          float causticDepth = smoothstep(0.04, 0.24, waterDepth) * (1.0 - smoothstep(2.6, 5.75, waterDepth));
+          float causticDepth = smoothstep(0.08, 0.35, waterDepth) * (1.0 - smoothstep(1.8, 4.0, waterDepth));
           float causticSun = smoothstep(0.0, 0.04, L.y) * pow(max(L.y, 1e-4), 0.75);
           float causticMask = causticDepth * causticSun * sunStrength;
           float causticBoost = 0.0;
           if (causticMask > 0.005) {
             float caustics = causticPattern(vWorldPos.xz, vFlow, flowSpeed, uTime);
-            vec3 causticTint = mix(vec3(0.18, 0.38, 0.30), uSunColor * 0.46, 0.56);
-            baseWater += causticTint * caustics * causticMask * 1.25;
+            vec3 causticTint = mix(vec3(0.22, 0.31, 0.20), uSunColor * 0.38, 0.62);
+            baseWater += causticTint * caustics * causticMask * 0.42;
             causticBoost = caustics * causticMask;
           }
 
@@ -748,7 +751,7 @@ function createWaterMaterial(era: EraConfig): THREE.ShaderMaterial {
           alpha = clamp(
             shoreAlpha * clamp(waterBodyAlpha + fresnel * 0.42, 0.0, 0.95) +
               totalFoam * 0.28 +
-              causticBoost * 0.07,
+              causticBoost * 0.035,
             0.0,
             0.96
           );

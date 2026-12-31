@@ -15,7 +15,7 @@ try {
   const { SeededRandom } = await server.ssrLoadModule('/src/core/seededRandom.ts');
 
   const plants = getAllFloraSpecies();
-  assert.equal(plants.length, 10);
+  assert.equal(plants.length, 14);
   for (const plant of plants) {
     const { near, far } = createSpeciesGeometries(plant);
     assert(near.index.count > far.index.count, plant.id);
@@ -34,7 +34,7 @@ try {
       mesh.dispose();
     }
   }
-  console.log('Verified 10 plant species at both levels of detail.');
+  console.log('Verified 14 plant species at both levels of detail.');
 
   const tile = seed => {
     const texture = createSurfaceTile(new SeededRandom(seed));

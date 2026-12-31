@@ -1,0 +1,33 @@
+{
+  "id": "williamsonia",
+  "archetype": "williamsonia",
+  "nameKey": "species.flora.williamsonia.name",
+  "descriptionKey": "species.flora.williamsonia.description",
+  "scientificName": "Williamsonia gigas",
+  "eras": ["triassic", "jurassic"],
+  "canopyLayer": "understory",
+  "minHeightM": 2.6,
+  "maxHeightM": 5.4,
+  "trunkRadiusM": 0.28,
+  "blocksMovement": true,
+  "preferredMoisture": [0.18, 0.72],
+  "preferredElevation": [7.0, 32.0],
+  "maxSlope": 0.48,
+  "lightRequirement": 0.48,
+  "canopyShade": 0.22,
+  "growthRatePerSec": 0.0018,
+  "maxAgeSeconds": 2400,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 20.0,
+  "seedIntervalSeconds": 220,
+  "edibleNutrition": 0.35,
+  "recoveryRatePerSec": 0.006,
+  "targetWeight": 560,
+  "colors": {
+    "trunk": "#5c4a38",
+    "foliageYoung": "#69964a",
+    "foliageMature": "#3d6b38",
+    "foliageOld": "#5b6832",
+    "dead": "#72634d"
+  }
+}

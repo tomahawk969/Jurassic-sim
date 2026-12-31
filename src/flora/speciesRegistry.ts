@@ -6,8 +6,12 @@ import ginkgoJson from '../data/species/ginkgo.json';
 import groundFernJson from '../data/species/ground-fern.json';
 import horsetailJson from '../data/species/horsetail.json';
 import magnoliaJson from '../data/species/magnolia.json';
+import metasequoiaJson from '../data/species/metasequoia.json';
 import palmJson from '../data/species/palm.json';
+import tempskyaJson from '../data/species/tempskya.json';
 import treeFernJson from '../data/species/tree-fern.json';
+import williamsoniaJson from '../data/species/williamsonia.json';
+import wollemiaJson from '../data/species/wollemia.json';
 import type { EraConfig, FloraSpeciesConfig } from '../data/types';
 
 const ALL_FLORA_SPECIES: readonly FloraSpeciesConfig[] = [
@@ -21,6 +25,10 @@ const ALL_FLORA_SPECIES: readonly FloraSpeciesConfig[] = [
   magnoliaJson as FloraSpeciesConfig,
   palmJson as FloraSpeciesConfig,
   floweringShrubJson as FloraSpeciesConfig,
+  williamsoniaJson as FloraSpeciesConfig,
+  wollemiaJson as FloraSpeciesConfig,
+  metasequoiaJson as FloraSpeciesConfig,
+  tempskyaJson as FloraSpeciesConfig,
 ];
 
 const FLORA_SPECIES_MAP = new Map<string, FloraSpeciesConfig>(

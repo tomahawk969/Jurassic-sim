@@ -273,9 +273,31 @@ class PlantGeometryBuilder {
     outerShade: number;
   }): void {
     const { cx, cy, cz, radius, phaseOffset, windInner, windOuter, innerShade, outerShade } = options;
-    const pine = this.kind === 'araucaria' || this.kind === 'early-conifer';
+    const pine =
+      this.kind === 'araucaria' ||
+      this.kind === 'early-conifer' ||
+      this.kind === 'wollemia' ||
+      this.kind === 'metasequoia';
     const reed = this.kind === 'horsetail';
-    const count = reed ? (this.near ? 9 : 4) : pine ? (this.near ? 12 : 7) : this.near ? 13 : 6;
+    const count = reed
+      ? this.near
+        ? 9
+        : 4
+      : this.kind === 'wollemia'
+        ? this.near
+          ? 9
+          : 5
+        : this.kind === 'metasequoia'
+          ? this.near
+            ? 10
+            : 6
+          : pine
+            ? this.near
+              ? 12
+              : 7
+            : this.near
+              ? 13
+              : 6;
     for (let k = 0; k < count; k++) {
       const a = phaseOffset + k * 2.399963;
       const variation = Math.sin(a * 49 + cy * 27);
@@ -284,15 +306,45 @@ class PlantGeometryBuilder {
       const lean = radius * ((options.tiltX ?? 0) * Math.cos(a) + (options.tiltZ ?? 0) * Math.sin(a));
       const rise = reed
         ? radius * 0.32
-        : pine
-          ? options.apexLift * (0.14 + level * 0.85) + radius * (0.04 + 0.14 * variation)
-          : options.apexLift * (level * 1.68 - 0.26) + radius * 0.25 + lean;
+        : this.kind === 'araucaria'
+          ? options.apexLift * (0.14 + level * 0.85) + radius * (0.02 + 0.08 * variation)
+          : this.kind === 'wollemia'
+            ? options.apexLift * (0.2 + level * 0.65) + radius * (0.1 + 0.08 * variation)
+            : this.kind === 'metasequoia'
+              ? options.apexLift * (0.16 + level * 0.78) + radius * (0.03 + 0.09 * variation)
+              : pine
+                ? options.apexLift * (0.14 + level * 0.85) + radius * (0.04 + 0.14 * variation)
+                : options.apexLift * (level * 1.68 - 0.26) + radius * 0.25 + lean;
       const droop = reed
         ? 0
-        : pine
-          ? (this.kind === 'araucaria' ? -1 : 1) * radius * (0.08 + 0.14 * level)
-          : radius * (0.39 - 0.18 * level);
-      const width = radius * (reed ? 0.29 : pine ? (this.near ? 0.72 : 1.02) : this.near ? 0.96 : 1.32);
+        : this.kind === 'araucaria'
+          ? -radius * (0.05 + 0.09 * level)
+          : this.kind === 'wollemia'
+            ? radius * (0.2 + 0.18 * level)
+            : this.kind === 'metasequoia'
+              ? radius * (0.04 + 0.08 * level)
+              : pine
+                ? radius * (0.08 + 0.14 * level)
+                : radius * (0.39 - 0.18 * level);
+      const width =
+        radius *
+        (reed
+          ? 0.29
+          : this.kind === 'wollemia'
+            ? this.near
+              ? 0.8
+              : 1.08
+            : this.kind === 'metasequoia'
+              ? this.near
+                ? 0.68
+                : 0.96
+              : pine
+                ? this.near
+                  ? 0.72
+                  : 1.02
+                : this.near
+                  ? 0.96
+                  : 1.32);
       this.spray(
         cx,
         cy,
@@ -302,8 +354,8 @@ class PlantGeometryBuilder {
         width,
         rise,
         droop,
-        variation * (pine ? 0.45 : 0.83),
-        this.near ? (reed ? 1 : 3) : 1,
+        variation * (this.kind === 'araucaria' ? 0.22 : pine ? 0.45 : 0.83),
+        this.near ? (reed ? 1 : this.kind === 'wollemia' ? 2 : 3) : 1,
         windInner,
         windOuter,
         innerShade,
@@ -460,25 +512,52 @@ function buildAraucaria(barkColor: THREE.Color, near: boolean): THREE.BufferGeom
   const b = new PlantGeometryBuilder('araucaria', near);
 
   if (near) {
+    // Tall, clear columnar trunk rising unobstructed to y = 0.68 before flaring into an umbrella crown.
     b.addSpineTube(
       [
-        { x: 0, y: 0.0, z: 0, radius: 0.036, shade: 0.78, windWeight: 0.0 },
-        { x: 0.002, y: 0.34, z: 0.001, radius: 0.025, shade: 0.92, windWeight: 0.0 },
-        { x: -0.002, y: 0.68, z: 0.002, radius: 0.017, shade: 1.0, windWeight: 0.08 },
-        { x: 0, y: 0.96, z: 0, radius: 0.008, shade: 1.02, windWeight: 0.18 },
+        { x: 0, y: 0.0, z: 0, radius: 0.036, shade: 0.76, windWeight: 0.0 },
+        { x: 0.002, y: 0.24, z: 0.001, radius: 0.028, shade: 0.88, windWeight: 0.0 },
+        { x: -0.002, y: 0.48, z: 0.002, radius: 0.023, shade: 0.95, windWeight: 0.04 },
+        { x: 0.001, y: 0.68, z: 0.001, radius: 0.019, shade: 0.98, windWeight: 0.08 },
+        { x: 0, y: 0.84, z: 0, radius: 0.014, shade: 1.0, windWeight: 0.13 },
+        { x: 0, y: 0.93, z: 0, radius: 0.009, shade: 1.02, windWeight: 0.18 },
       ],
       6,
       barkColor,
       0.0,
-      false,
+      true,
     );
 
+    // Visible curved candelabra boughs (3 rings each) supporting all three umbrella crown tiers.
+    const boughTiers = [
+      { baseY: 0.67, midY: 0.682, tipY: 0.728, reach: 0.225, count: 6, phase: 0.18, r0: 0.011, r1: 0.008, r2: 0.005, w0: 0.08, w1: 0.22, w2: 0.42 },
+      { baseY: 0.79, midY: 0.805, tipY: 0.848, reach: 0.25, count: 6, phase: 0.7, r0: 0.01, r1: 0.007, r2: 0.0045, w0: 0.12, w1: 0.28, w2: 0.52 },
+      { baseY: 0.9, midY: 0.916, tipY: 0.946, reach: 0.18, count: 5, phase: 0.4, r0: 0.008, r1: 0.006, r2: 0.004, w0: 0.16, w1: 0.34, w2: 0.6 },
+    ];
+    for (const tier of boughTiers) {
+      for (let i = 0; i < tier.count; i += 1) {
+        const az = tier.phase + (i / tier.count) * Math.PI * 2;
+        const cosA = Math.cos(az);
+        const sinA = Math.sin(az);
+        b.addSpineTube(
+          [
+            { x: 0, y: tier.baseY, z: 0, radius: tier.r0, shade: 0.9, windWeight: tier.w0 },
+            { x: cosA * tier.reach * 0.55, y: tier.midY, z: sinA * tier.reach * 0.55, radius: tier.r1, shade: 0.96, windWeight: tier.w1 },
+            { x: cosA * tier.reach, y: tier.tipY, z: sinA * tier.reach, radius: tier.r2, shade: 1.02, windWeight: tier.w2 },
+          ],
+          4,
+          barkColor,
+          0.0,
+          false,
+        );
+      }
+    }
+
+    // Wide, flat-topped / slightly upturned umbrella crown tiers.
     const whorls = [
-      { y: 0.52, r: 0.24, apex: 0.03, windIn: 0.05, windOut: 0.55, shadeIn: 0.78, shadeOut: 0.92 },
-      { y: 0.63, r: 0.22, apex: 0.035, windIn: 0.07, windOut: 0.68, shadeIn: 0.82, shadeOut: 0.95 },
-      { y: 0.74, r: 0.19, apex: 0.035, windIn: 0.1, windOut: 0.8, shadeIn: 0.86, shadeOut: 0.97 },
-      { y: 0.85, r: 0.15, apex: 0.035, windIn: 0.14, windOut: 0.9, shadeIn: 0.9, shadeOut: 0.99 },
-      { y: 0.95, r: 0.1, apex: 0.05, windIn: 0.18, windOut: 1.0, shadeIn: 0.94, shadeOut: 1.02 },
+      { y: 0.72, r: 0.28, apex: 0.024, windIn: 0.1, windOut: 0.68, shadeIn: 0.78, shadeOut: 0.93 },
+      { y: 0.84, r: 0.31, apex: 0.026, windIn: 0.14, windOut: 0.86, shadeIn: 0.85, shadeOut: 0.98 },
+      { y: 0.94, r: 0.24, apex: 0.022, windIn: 0.18, windOut: 1.0, shadeIn: 0.92, shadeOut: 1.03 },
     ];
 
     for (let i = 0; i < whorls.length; i += 1) {
@@ -489,7 +568,7 @@ function buildAraucaria(barkColor: THREE.Color, near: boolean): THREE.BufferGeom
         cz: 0,
         radius: w.r,
         apexLift: w.apex,
-        phaseOffset: i * 0.42,
+        phaseOffset: i * 0.52,
         windInner: w.windIn,
         windOuter: w.windOut,
         innerShade: w.shadeIn,
@@ -499,8 +578,9 @@ function buildAraucaria(barkColor: THREE.Color, near: boolean): THREE.BufferGeom
   } else {
     b.addSpineTube(
       [
-        { x: 0, y: 0.0, z: 0, radius: 0.038, shade: 0.8, windWeight: 0.0 },
-        { x: 0, y: 0.95, z: 0, radius: 0.011, shade: 1.0, windWeight: 0.15 },
+        { x: 0, y: 0.0, z: 0, radius: 0.038, shade: 0.78, windWeight: 0.0 },
+        { x: 0, y: 0.68, z: 0, radius: 0.02, shade: 0.96, windWeight: 0.08 },
+        { x: 0, y: 0.93, z: 0, radius: 0.01, shade: 1.0, windWeight: 0.16 },
       ],
       5,
       barkColor,
@@ -508,11 +588,27 @@ function buildAraucaria(barkColor: THREE.Color, near: boolean): THREE.BufferGeom
       false,
     );
 
+    for (let i = 0; i < 4; i += 1) {
+      const az = (i / 4) * Math.PI * 2 + 0.35;
+      const cosA = Math.cos(az);
+      const sinA = Math.sin(az);
+      b.addSpineTube(
+        [
+          { x: 0, y: 0.78, z: 0, radius: 0.011, shade: 0.9, windWeight: 0.1 },
+          { x: cosA * 0.13, y: 0.8, z: sinA * 0.13, radius: 0.008, shade: 0.96, windWeight: 0.25 },
+          { x: cosA * 0.24, y: 0.845, z: sinA * 0.24, radius: 0.005, shade: 1.0, windWeight: 0.48 },
+        ],
+        3,
+        barkColor,
+        0.0,
+        false,
+      );
+    }
+
     const farWhorls = [
-      { y: 0.56, r: 0.24, apex: 0.04, windOut: 0.55, shade: 0.9 },
-      { y: 0.7, r: 0.21, apex: 0.04, windOut: 0.72, shade: 0.94 },
-      { y: 0.83, r: 0.16, apex: 0.04, windOut: 0.88, shade: 0.97 },
-      { y: 0.95, r: 0.11, apex: 0.05, windOut: 1.0, shade: 1.0 },
+      { y: 0.72, r: 0.28, apex: 0.024, windOut: 0.68, shade: 0.92 },
+      { y: 0.84, r: 0.31, apex: 0.026, windOut: 0.86, shade: 0.97 },
+      { y: 0.94, r: 0.24, apex: 0.022, windOut: 1.0, shade: 1.02 },
     ];
 
     for (let i = 0; i < farWhorls.length; i += 1) {
@@ -523,10 +619,10 @@ function buildAraucaria(barkColor: THREE.Color, near: boolean): THREE.BufferGeom
         cz: 0,
         radius: w.r,
         apexLift: w.apex,
-        phaseOffset: i * 0.5,
-        windInner: 0.1,
+        phaseOffset: i * 0.55,
+        windInner: 0.12,
         windOuter: w.windOut,
-        innerShade: w.shade * 0.88,
+        innerShade: w.shade * 0.86,
         outerShade: w.shade,
       });
     }
@@ -1530,6 +1626,655 @@ function buildFloweringShrub(barkColor: THREE.Color, near: boolean): THREE.Buffe
   return b.build();
 }
 
+function buildWilliamsonia(barkColor: THREE.Color, near: boolean): THREE.BufferGeometry {
+  const b = new PlantGeometryBuilder('williamsonia', near);
+  // Warm golden-ochre / rusty-red Bennettitalean reproductive strobili (not true angiosperm flowers).
+  const coneOuter = new THREE.Color('#c85a24');
+  const coneInner = new THREE.Color('#e29a2e');
+  const coneCenter = new THREE.Color('#6b2d14');
+
+  const primaries = [
+    { az: 0.24, reach: 0.132, topY: 0.57 },
+    { az: 2.34, reach: 0.128, topY: 0.585 },
+    { az: 4.44, reach: 0.136, topY: 0.56 },
+  ];
+
+  if (near) {
+    // Short stout textured lower trunk splitting into dichotomous Y-branching limbs.
+    b.addSpineTube(
+      [
+        { x: 0, y: 0.0, z: 0, radius: 0.068, shade: 0.74, windWeight: 0.0 },
+        { x: 0.004, y: 0.17, z: -0.003, radius: 0.054, shade: 0.88, windWeight: 0.0 },
+        { x: 0.0, y: 0.34, z: 0.0, radius: 0.048, shade: 0.96, windWeight: 0.05 },
+      ],
+      6,
+      barkColor,
+      0.0,
+      true,
+    );
+
+    const innerForks: Array<{ x: number; y: number; z: number; az: number }> = [];
+
+    for (let i = 0; i < primaries.length; i += 1) {
+      const p = primaries[i];
+      const cosP = Math.cos(p.az);
+      const sinP = Math.sin(p.az);
+      const px = cosP * p.reach;
+      const pz = sinP * p.reach;
+
+      // Generation 1: 3 primary curved limbs (3 rings).
+      b.addSpineTube(
+        [
+          { x: 0, y: 0.32, z: 0, radius: 0.036, shade: 0.9, windWeight: 0.05 },
+          { x: cosP * p.reach * 0.52, y: 0.445, z: sinP * p.reach * 0.52, radius: 0.029, shade: 0.96, windWeight: 0.12 },
+          { x: px, y: p.topY, z: pz, radius: 0.024, shade: 1.0, windWeight: 0.18 },
+        ],
+        5,
+        barkColor,
+        0.0,
+        true,
+      );
+
+      // Reproductive cone nestled in each primary Y-fork.
+      b.addBlossom({
+        cx: px * 0.96,
+        cy: p.topY + 0.015,
+        cz: pz * 0.96,
+        radius: 0.044,
+        petals: 7,
+        tiltX: cosP * 0.22,
+        tiltZ: sinP * 0.22,
+        petalOuterColor: coneOuter,
+        petalInnerColor: coneInner,
+        centerColor: coneCenter,
+        windWeight: 0.24,
+        phaseOffset: p.az,
+      });
+
+      // Generation 2: 3 secondary dichotomous curved limbs per primary (9 total) fanning into flat umbrella crown.
+      const children = [
+        { az: p.az - 0.52, targetR: 0.225, targetY: 0.775, inner: false },
+        { az: p.az + 0.52, targetR: 0.22, targetY: 0.785, inner: false },
+        { az: p.az + 0.06, targetR: 0.092, targetY: 0.815, inner: true },
+      ];
+
+      for (let c = 0; c < children.length; c += 1) {
+        const ch = children[c];
+        const tx = Math.cos(ch.az) * ch.targetR;
+        const tz = Math.sin(ch.az) * ch.targetR;
+        const mid1X = px + (tx - px) * 0.36;
+        const mid1Z = pz + (tz - pz) * 0.36;
+        const mid2X = px + (tx - px) * 0.74;
+        const mid2Z = pz + (tz - pz) * 0.74;
+
+        b.addSpineTube(
+          [
+            { x: px, y: p.topY - 0.01, z: pz, radius: 0.02, shade: 0.94, windWeight: 0.18 },
+            { x: mid1X, y: p.topY + (ch.targetY - p.topY) * 0.34, z: mid1Z, radius: 0.017, shade: 0.97, windWeight: 0.23 },
+            { x: mid2X, y: p.topY + (ch.targetY - p.topY) * 0.72, z: mid2Z, radius: 0.0145, shade: 1.0, windWeight: 0.28 },
+            { x: tx, y: ch.targetY, z: tz, radius: 0.0125, shade: 1.02, windWeight: 0.32 },
+          ],
+          4,
+          barkColor,
+          0.0,
+          true,
+        );
+
+        if (ch.inner) {
+          innerForks.push({ x: tx, y: ch.targetY, z: tz, az: ch.az });
+        }
+
+        // Tight rosette of spiky pinnate cycad-like fronds at each secondary branch tip.
+        const frondCount = 7;
+        for (let f = 0; f < frondCount; f += 1) {
+          const faz = ch.az + (f / frondCount) * Math.PI * 2 + c * 0.35;
+          b.addFrondBlade({
+            originX: tx,
+            originY: ch.targetY - 0.005,
+            originZ: tz,
+            azimuth: faz,
+            length: ch.inner ? 0.142 : 0.132,
+            maxWidth: 0.042,
+            riseHeight: ch.inner ? 0.182 : 0.162,
+            tipDroop: ch.inner ? 0.026 : 0.036,
+            segments: 1,
+            windBase: 0.3,
+            windTip: ch.inner ? 0.98 : 0.88,
+            baseShade: 0.8,
+            tipShade: 1.0,
+          });
+        }
+      }
+    }
+
+    // Two additional amber-rust reproductive cones nestled in the upper inner crown forks.
+    for (let i = 0; i < 2; i += 1) {
+      const f = innerForks[i];
+      b.addBlossom({
+        cx: f.x,
+        cy: f.y + 0.02,
+        cz: f.z,
+        radius: 0.046,
+        petals: 7,
+        tiltX: Math.cos(f.az) * 0.14,
+        tiltZ: Math.sin(f.az) * 0.14,
+        petalOuterColor: coneOuter,
+        petalInnerColor: coneInner,
+        centerColor: coneCenter,
+        windWeight: 0.42,
+        phaseOffset: f.az + 0.6,
+      });
+    }
+  } else {
+    // Far LOD: lower trunk + 3 primary + 6 outer secondary limbs + simplified umbrella rosettes + 3 cones.
+    b.addSpineTube(
+      [
+        { x: 0, y: 0.0, z: 0, radius: 0.068, shade: 0.76, windWeight: 0.0 },
+        { x: 0, y: 0.34, z: 0, radius: 0.048, shade: 0.96, windWeight: 0.05 },
+      ],
+      4,
+      barkColor,
+      0.0,
+      false,
+    );
+
+    for (let i = 0; i < primaries.length; i += 1) {
+      const p = primaries[i];
+      const cosP = Math.cos(p.az);
+      const sinP = Math.sin(p.az);
+      const px = cosP * p.reach;
+      const pz = sinP * p.reach;
+
+      b.addSpineTube(
+        [
+          { x: 0, y: 0.32, z: 0, radius: 0.036, shade: 0.9, windWeight: 0.05 },
+          { x: px * 0.55, y: 0.45, z: pz * 0.55, radius: 0.029, shade: 0.96, windWeight: 0.12 },
+          { x: px, y: p.topY, z: pz, radius: 0.024, shade: 1.0, windWeight: 0.18 },
+        ],
+        3,
+        barkColor,
+        0.0,
+        false,
+      );
+
+      b.addBlossom({
+        cx: px * 0.96,
+        cy: p.topY + 0.015,
+        cz: pz * 0.96,
+        radius: 0.05,
+        petals: 5,
+        petalOuterColor: coneOuter,
+        petalInnerColor: coneInner,
+        centerColor: coneCenter,
+        windWeight: 0.24,
+        phaseOffset: p.az,
+      });
+
+      for (const offset of [-0.52, 0.52]) {
+        const caz = p.az + offset;
+        const tx = Math.cos(caz) * 0.225;
+        const tz = Math.sin(caz) * 0.225;
+        b.addSpineTube(
+          [
+            { x: px, y: p.topY - 0.01, z: pz, radius: 0.019, shade: 0.94, windWeight: 0.18 },
+            { x: (px + tx) * 0.5, y: 0.68, z: (pz + tz) * 0.5, radius: 0.015, shade: 0.98, windWeight: 0.25 },
+            { x: tx, y: 0.78, z: tz, radius: 0.012, shade: 1.0, windWeight: 0.32 },
+          ],
+          3,
+          barkColor,
+          0.0,
+          false,
+        );
+
+        for (let f = 0; f < 4; f += 1) {
+          const faz = caz + (f / 4) * Math.PI * 2;
+          b.addFrondBlade({
+            originX: tx,
+            originY: 0.775,
+            originZ: tz,
+            azimuth: faz,
+            length: 0.135,
+            maxWidth: 0.048,
+            riseHeight: 0.165,
+            tipDroop: 0.035,
+            segments: 2,
+            windBase: 0.3,
+            windTip: 0.9,
+            baseShade: 0.82,
+            tipShade: 1.0,
+          });
+        }
+      }
+    }
+
+    // Central umbrella rosette for far LOD silhouette continuity.
+    for (let f = 0; f < 5; f += 1) {
+      const faz = (f / 5) * Math.PI * 2 + 0.3;
+      b.addFrondBlade({
+        originX: 0,
+        originY: 0.81,
+        originZ: 0,
+        azimuth: faz,
+        length: 0.155,
+        maxWidth: 0.052,
+        riseHeight: 0.185,
+        tipDroop: 0.028,
+        segments: 2,
+        windBase: 0.32,
+        windTip: 0.98,
+        baseShade: 0.86,
+        tipShade: 1.02,
+      });
+    }
+  }
+
+  return b.build();
+}
+
+function buildWollemia(barkColor: THREE.Color, near: boolean): THREE.BufferGeometry {
+  const b = new PlantGeometryBuilder('wollemia', near);
+
+  // Coppicing cluster of 3 slender dark-chocolate trunks rising from a shared root base.
+  const stems = [
+    {
+      rings: [
+        { x: 0.012, y: 0.0, z: 0.006, radius: 0.032, shade: 0.72, windWeight: 0.0 },
+        { x: 0.022, y: 0.3, z: 0.012, radius: 0.024, shade: 0.86, windWeight: 0.02 },
+        { x: 0.026, y: 0.62, z: 0.01, radius: 0.016, shade: 0.95, windWeight: 0.1 },
+        { x: 0.018, y: 0.96, z: 0.006, radius: 0.007, shade: 1.02, windWeight: 0.22 },
+      ],
+      whorlsNear: [
+        { y: 0.42, x: 0.024, z: 0.011, r: 0.165, apex: 0.04, windIn: 0.06, windOut: 0.56, sIn: 0.74, sOut: 0.9 },
+        { y: 0.55, x: 0.025, z: 0.011, r: 0.175, apex: 0.042, windIn: 0.09, windOut: 0.7, sIn: 0.78, sOut: 0.94 },
+        { y: 0.68, x: 0.025, z: 0.009, r: 0.16, apex: 0.044, windIn: 0.13, windOut: 0.82, sIn: 0.82, sOut: 0.97 },
+        { y: 0.81, x: 0.022, z: 0.008, r: 0.135, apex: 0.048, windIn: 0.17, windOut: 0.92, sIn: 0.87, sOut: 1.0 },
+        { y: 0.94, x: 0.019, z: 0.006, r: 0.085, apex: 0.056, windIn: 0.22, windOut: 1.0, sIn: 0.92, sOut: 1.03 },
+      ],
+      whorlsFar: [
+        { y: 0.44, x: 0.024, z: 0.011, r: 0.175, apex: 0.042, windOut: 0.6, shade: 0.9 },
+        { y: 0.69, x: 0.025, z: 0.009, r: 0.165, apex: 0.046, windOut: 0.82, shade: 0.96 },
+        { y: 0.93, x: 0.019, z: 0.006, r: 0.095, apex: 0.058, windOut: 1.0, shade: 1.02 },
+      ],
+    },
+    {
+      rings: [
+        { x: -0.024, y: 0.0, z: 0.018, radius: 0.027, shade: 0.72, windWeight: 0.0 },
+        { x: -0.052, y: 0.28, z: 0.036, radius: 0.02, shade: 0.86, windWeight: 0.02 },
+        { x: -0.068, y: 0.58, z: 0.044, radius: 0.014, shade: 0.95, windWeight: 0.11 },
+        { x: -0.062, y: 0.88, z: 0.038, radius: 0.006, shade: 1.0, windWeight: 0.22 },
+      ],
+      whorlsNear: [
+        { y: 0.39, x: -0.058, z: 0.039, r: 0.145, apex: 0.038, windIn: 0.06, windOut: 0.54, sIn: 0.72, sOut: 0.88 },
+        { y: 0.54, x: -0.066, z: 0.043, r: 0.15, apex: 0.04, windIn: 0.1, windOut: 0.68, sIn: 0.78, sOut: 0.93 },
+        { y: 0.7, x: -0.066, z: 0.042, r: 0.13, apex: 0.044, windIn: 0.15, windOut: 0.82, sIn: 0.84, sOut: 0.97 },
+        { y: 0.86, x: -0.062, z: 0.038, r: 0.085, apex: 0.052, windIn: 0.2, windOut: 0.96, sIn: 0.9, sOut: 1.01 },
+      ],
+      whorlsFar: [
+        { y: 0.44, x: -0.06, z: 0.04, r: 0.155, apex: 0.04, windOut: 0.6, shade: 0.9 },
+        { y: 0.76, x: -0.065, z: 0.041, r: 0.125, apex: 0.048, windOut: 0.88, shade: 0.98 },
+      ],
+    },
+    {
+      rings: [
+        { x: 0.004, y: 0.0, z: -0.026, radius: 0.024, shade: 0.72, windWeight: 0.0 },
+        { x: 0.018, y: 0.26, z: -0.058, radius: 0.017, shade: 0.86, windWeight: 0.02 },
+        { x: 0.026, y: 0.54, z: -0.076, radius: 0.012, shade: 0.95, windWeight: 0.1 },
+        { x: 0.024, y: 0.78, z: -0.068, radius: 0.005, shade: 1.0, windWeight: 0.2 },
+      ],
+      whorlsNear: [
+        { y: 0.4, x: 0.022, z: -0.067, r: 0.13, apex: 0.036, windIn: 0.06, windOut: 0.52, sIn: 0.72, sOut: 0.88 },
+        { y: 0.53, x: 0.026, z: -0.076, r: 0.135, apex: 0.038, windIn: 0.1, windOut: 0.66, sIn: 0.77, sOut: 0.92 },
+        { y: 0.66, x: 0.025, z: -0.072, r: 0.115, apex: 0.042, windIn: 0.14, windOut: 0.8, sIn: 0.83, sOut: 0.96 },
+        { y: 0.77, x: 0.024, z: -0.068, r: 0.08, apex: 0.048, windIn: 0.19, windOut: 0.92, sIn: 0.88, sOut: 1.0 },
+      ],
+      whorlsFar: [
+        { y: 0.44, x: 0.024, z: -0.07, r: 0.14, apex: 0.038, windOut: 0.58, shade: 0.88 },
+        { y: 0.7, x: 0.025, z: -0.071, r: 0.11, apex: 0.045, windOut: 0.84, shade: 0.96 },
+      ],
+    },
+  ];
+
+  if (near) {
+    for (let s = 0; s < stems.length; s += 1) {
+      const stem = stems[s];
+      b.addSpineTube(stem.rings, 5, barkColor, 0.0, true);
+
+      // Gently arching/weeping dark-chocolate side branches off each stem.
+      for (let k = 0; k < 2; k += 1) {
+        const az = s * 2.1 + k * 3.14 + 0.4;
+        const baseY = 0.42 + k * 0.16;
+        const ox = stem.rings[2].x;
+        const oz = stem.rings[2].z;
+        const cosA = Math.cos(az);
+        const sinA = Math.sin(az);
+        b.addSpineTube(
+          [
+            { x: ox, y: baseY, z: oz, radius: 0.008, shade: 0.86, windWeight: 0.08 },
+            { x: ox + cosA * 0.07, y: baseY + 0.015, z: oz + sinA * 0.07, radius: 0.0055, shade: 0.94, windWeight: 0.24 },
+            { x: ox + cosA * 0.135, y: baseY - 0.018, z: oz + sinA * 0.135, radius: 0.0035, shade: 1.0, windWeight: 0.45 },
+          ],
+          4,
+          barkColor,
+          0.0,
+          false,
+        );
+      }
+
+      for (let wIdx = 0; wIdx < stem.whorlsNear.length; wIdx += 1) {
+        const w = stem.whorlsNear[wIdx];
+        b.addCanopyWhorl({
+          cx: w.x,
+          cy: w.y,
+          cz: w.z,
+          radius: w.r,
+          apexLift: w.apex,
+          phaseOffset: s * 1.15 + wIdx * 0.62,
+          windInner: w.windIn,
+          windOuter: w.windOut,
+          innerShade: w.sIn,
+          outerShade: w.sOut,
+        });
+      }
+    }
+  } else {
+    for (let s = 0; s < stems.length; s += 1) {
+      const stem = stems[s];
+      b.addSpineTube(
+        [stem.rings[0], stem.rings[2], stem.rings[3]],
+        4,
+        barkColor,
+        0.0,
+        false,
+      );
+      for (let wIdx = 0; wIdx < stem.whorlsFar.length; wIdx += 1) {
+        const w = stem.whorlsFar[wIdx];
+        b.addCanopyWhorl({
+          cx: w.x,
+          cy: w.y,
+          cz: w.z,
+          radius: w.r,
+          apexLift: w.apex,
+          phaseOffset: s * 1.2 + wIdx * 0.7,
+          windInner: 0.1,
+          windOuter: w.windOut,
+          innerShade: w.shade * 0.84,
+          outerShade: w.shade,
+        });
+      }
+    }
+  }
+
+  return b.build();
+}
+
+function buildMetasequoia(barkColor: THREE.Color, near: boolean): THREE.BufferGeometry {
+  const b = new PlantGeometryBuilder('metasequoia', near);
+
+  if (near) {
+    // Monumental fluted buttressed reddish-brown trunk (radius 0.056 tapering to 0.012).
+    b.addSpineTube(
+      [
+        { x: 0, y: 0.0, z: 0, radius: 0.056, shade: 0.72, windWeight: 0.0 },
+        { x: 0.002, y: 0.18, z: -0.001, radius: 0.039, shade: 0.84, windWeight: 0.0 },
+        { x: -0.001, y: 0.42, z: 0.002, radius: 0.028, shade: 0.93, windWeight: 0.04 },
+        { x: 0.001, y: 0.68, z: -0.001, radius: 0.02, shade: 0.98, windWeight: 0.1 },
+        { x: 0, y: 0.95, z: 0, radius: 0.012, shade: 1.02, windWeight: 0.18 },
+      ],
+      10,
+      barkColor,
+      0.0,
+      true,
+    );
+
+    // Sculpted fluted buttress root ribs flaring around the lower trunk.
+    for (let i = 0; i < 5; i += 1) {
+      const az = (i / 5) * Math.PI * 2 + 0.28;
+      const cosA = Math.cos(az);
+      const sinA = Math.sin(az);
+      b.addSpineTube(
+        [
+          { x: cosA * 0.068, y: 0.0, z: sinA * 0.068, radius: 0.025, shade: 0.68, windWeight: 0.0 },
+          { x: cosA * 0.042, y: 0.095, z: sinA * 0.042, radius: 0.017, shade: 0.8, windWeight: 0.0 },
+          { x: cosA * 0.022, y: 0.22, z: sinA * 0.022, radius: 0.008, shade: 0.9, windWeight: 0.0 },
+        ],
+        4,
+        barkColor,
+        0.0,
+        false,
+      );
+    }
+
+    // Airy ascending lower & mid lateral boughs supporting the dawn redwood crown.
+    const boughLevels = [
+      { y: 0.34, reach: 0.18, phase: 0.3, w: 0.35 },
+      { y: 0.54, reach: 0.19, phase: 1.08, w: 0.52 },
+    ];
+    for (const lvl of boughLevels) {
+      for (let i = 0; i < 4; i += 1) {
+        const az = lvl.phase + (i / 4) * Math.PI * 2;
+        const cosA = Math.cos(az);
+        const sinA = Math.sin(az);
+        b.addSpineTube(
+          [
+            { x: 0, y: lvl.y, z: 0, radius: 0.011, shade: 0.88, windWeight: 0.06 },
+            { x: cosA * lvl.reach * 0.55, y: lvl.y + 0.024, z: sinA * lvl.reach * 0.55, radius: 0.0075, shade: 0.95, windWeight: lvl.w * 0.55 },
+            { x: cosA * lvl.reach, y: lvl.y + 0.042, z: sinA * lvl.reach, radius: 0.0045, shade: 1.0, windWeight: lvl.w },
+          ],
+          4,
+          barkColor,
+          0.0,
+          false,
+        );
+      }
+    }
+
+    // Tall airy pyramidal-to-rounded crown with layered feathery foliage sprays.
+    const tiers = [
+      { y: 0.34, r: 0.22, apex: 0.032, windIn: 0.04, windOut: 0.48, shadeIn: 0.78, shadeOut: 0.92 },
+      { y: 0.45, r: 0.25, apex: 0.038, windIn: 0.06, windOut: 0.6, shadeIn: 0.81, shadeOut: 0.95 },
+      { y: 0.56, r: 0.235, apex: 0.04, windIn: 0.09, windOut: 0.72, shadeIn: 0.84, shadeOut: 0.97 },
+      { y: 0.67, r: 0.21, apex: 0.042, windIn: 0.12, windOut: 0.82, shadeIn: 0.87, shadeOut: 0.99 },
+      { y: 0.77, r: 0.175, apex: 0.046, windIn: 0.15, windOut: 0.9, shadeIn: 0.9, shadeOut: 1.01 },
+      { y: 0.86, r: 0.138, apex: 0.052, windIn: 0.18, windOut: 0.96, shadeIn: 0.93, shadeOut: 1.02 },
+      { y: 0.94, r: 0.095, apex: 0.058, windIn: 0.2, windOut: 1.0, shadeIn: 0.96, shadeOut: 1.04 },
+    ];
+
+    for (let i = 0; i < tiers.length; i += 1) {
+      const t = tiers[i];
+      b.addCanopyWhorl({
+        cx: 0,
+        cy: t.y,
+        cz: 0,
+        radius: t.r,
+        apexLift: t.apex,
+        phaseOffset: i * 0.58,
+        windInner: t.windIn,
+        windOuter: t.windOut,
+        innerShade: t.shadeIn,
+        outerShade: t.shadeOut,
+      });
+    }
+  } else {
+    // Far LOD: wide buttressed trunk + 5 airy pyramidal-to-rounded crown layers.
+    b.addSpineTube(
+      [
+        { x: 0, y: 0.0, z: 0, radius: 0.062, shade: 0.74, windWeight: 0.0 },
+        { x: 0, y: 0.22, z: 0, radius: 0.038, shade: 0.88, windWeight: 0.02 },
+        { x: 0, y: 0.95, z: 0, radius: 0.012, shade: 1.0, windWeight: 0.18 },
+      ],
+      5,
+      barkColor,
+      0.0,
+      false,
+    );
+
+    const farTiers = [
+      { y: 0.36, r: 0.23, apex: 0.036, windOut: 0.52, shade: 0.92 },
+      { y: 0.51, r: 0.25, apex: 0.04, windOut: 0.66, shade: 0.95 },
+      { y: 0.66, r: 0.215, apex: 0.044, windOut: 0.8, shade: 0.98 },
+      { y: 0.81, r: 0.16, apex: 0.05, windOut: 0.92, shade: 1.01 },
+      { y: 0.94, r: 0.1, apex: 0.06, windOut: 1.0, shade: 1.03 },
+    ];
+
+    for (let i = 0; i < farTiers.length; i += 1) {
+      const t = farTiers[i];
+      b.addCanopyWhorl({
+        cx: 0,
+        cy: t.y,
+        cz: 0,
+        radius: t.r,
+        apexLift: t.apex,
+        phaseOffset: i * 0.64,
+        windInner: 0.08,
+        windOuter: t.windOut,
+        innerShade: t.shade * 0.86,
+        outerShade: t.shade,
+      });
+    }
+  }
+
+  return b.build();
+}
+
+function buildTempskya(barkColor: THREE.Color, near: boolean): THREE.BufferGeometry {
+  const b = new PlantGeometryBuilder('tempskya', near);
+
+  const spineAt = (t: number) => ({
+    x: Math.sin(t * Math.PI * 0.85) * 0.036,
+    y: t * 0.94,
+    z: Math.sin(t * Math.PI * 1.1) * 0.018 - t * 0.01,
+    r: 0.085 + (0.045 - 0.085) * Math.pow(t, 0.85),
+  });
+
+  if (near) {
+    // Thick slightly curved tapering fibrous false-trunk column (radius 0.085 -> 0.045, y = 0..0.94).
+    const trunkRings = [];
+    const ringSteps = 5;
+    for (let i = 0; i <= ringSteps; i += 1) {
+      const t = i / ringSteps;
+      const p = spineAt(t);
+      trunkRings.push({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        radius: p.r,
+        shade: 0.72 + t * 0.28,
+        windWeight: t * t * 0.16,
+      });
+    }
+    b.addSpineTube(trunkRings, 8, barkColor, 0.0, true);
+
+    // Dozens of small-to-medium arching fern fronds bursting directly out along upper 70% (y = 0.28..0.94).
+    const frondCount = 42;
+    for (let i = 0; i < frondCount; i += 1) {
+      const u = i / (frondCount - 1);
+      const y = 0.28 + u * 0.655;
+      const t = y / 0.94;
+      const p = spineAt(t);
+      const az = i * 2.399963 + 0.3;
+      const len = (0.165 + 0.065 * Math.sin(u * Math.PI * 0.85)) * (0.9 + 0.14 * Math.sin(i * 7.3));
+
+      b.addFrondBlade({
+        originX: p.x + Math.cos(az) * p.r * 0.82,
+        originY: y,
+        originZ: p.z + Math.sin(az) * p.r * 0.82,
+        azimuth: az,
+        length: len,
+        maxWidth: len * 0.38,
+        riseHeight: 0.055 + u * 0.055,
+        tipDroop: 0.125 - u * 0.065,
+        segments: 1,
+        windBase: 0.04 + u * 0.14,
+        windTip: 0.45 + u * 0.55,
+        baseShade: 0.76 + u * 0.14,
+        tipShade: 0.92 + u * 0.1,
+      });
+    }
+
+    // Upright shaggy crown tuft topping the botanical club (y -> 0.98..1.00).
+    const top = spineAt(1.0);
+    for (let i = 0; i < 6; i += 1) {
+      const az = (i / 6) * Math.PI * 2 + 0.4;
+      b.addFrondBlade({
+        originX: top.x + Math.cos(az) * top.r * 0.45,
+        originY: 0.93,
+        originZ: top.z + Math.sin(az) * top.r * 0.45,
+        azimuth: az,
+        length: 0.15,
+        maxWidth: 0.06,
+        riseHeight: 0.11,
+        tipDroop: 0.04,
+        segments: 1,
+        windBase: 0.16,
+        windTip: 1.0,
+        baseShade: 0.88,
+        tipShade: 1.02,
+      });
+    }
+  } else {
+    // Far LOD: curved tapering false-trunk column + 18 lateral shaggy fronds + 4 crown fronds.
+    const p0 = spineAt(0.0);
+    const p1 = spineAt(0.5);
+    const p2 = spineAt(1.0);
+    b.addSpineTube(
+      [
+        { x: p0.x, y: p0.y, z: p0.z, radius: p0.r, shade: 0.74, windWeight: 0.0 },
+        { x: p1.x, y: p1.y, z: p1.z, radius: p1.r, shade: 0.88, windWeight: 0.05 },
+        { x: p2.x, y: p2.y, z: p2.z, radius: p2.r, shade: 0.98, windWeight: 0.14 },
+      ],
+      5,
+      barkColor,
+      0.0,
+      true,
+    );
+
+    const farCount = 18;
+    for (let i = 0; i < farCount; i += 1) {
+      const u = i / (farCount - 1);
+      const y = 0.28 + u * 0.65;
+      const p = spineAt(y / 0.94);
+      const az = i * 2.399963 + 0.3;
+      const len = 0.175 + 0.06 * Math.sin(u * Math.PI * 0.85);
+      b.addFrondBlade({
+        originX: p.x + Math.cos(az) * p.r * 0.8,
+        originY: y,
+        originZ: p.z + Math.sin(az) * p.r * 0.8,
+        azimuth: az,
+        length: len,
+        maxWidth: len * 0.44,
+        riseHeight: 0.055 + u * 0.055,
+        tipDroop: 0.12 - u * 0.06,
+        segments: 2,
+        windBase: 0.04 + u * 0.14,
+        windTip: 0.48 + u * 0.52,
+        baseShade: 0.78 + u * 0.14,
+        tipShade: 0.94 + u * 0.08,
+      });
+    }
+
+    for (let i = 0; i < 4; i += 1) {
+      const az = (i / 4) * Math.PI * 2 + 0.5;
+      b.addFrondBlade({
+        originX: p2.x + Math.cos(az) * p2.r * 0.4,
+        originY: 0.93,
+        originZ: p2.z + Math.sin(az) * p2.r * 0.4,
+        azimuth: az,
+        length: 0.155,
+        maxWidth: 0.068,
+        riseHeight: 0.11,
+        tipDroop: 0.04,
+        segments: 2,
+        windBase: 0.15,
+        windTip: 1.0,
+        baseShade: 0.88,
+        tipShade: 1.02,
+      });
+    }
+  }
+
+  return b.build();
+}
+
 function buildForArchetype(
   archetype: FloraArchetype,
   barkColor: THREE.Color,
@@ -1556,6 +2301,14 @@ function buildForArchetype(
       return buildPalm(barkColor, near);
     case 'flowering-shrub':
       return buildFloweringShrub(barkColor, near);
+    case 'williamsonia':
+      return buildWilliamsonia(barkColor, near);
+    case 'wollemia':
+      return buildWollemia(barkColor, near);
+    case 'metasequoia':
+      return buildMetasequoia(barkColor, near);
+    case 'tempskya':
+      return buildTempskya(barkColor, near);
   }
 }
 

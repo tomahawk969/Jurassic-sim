@@ -91,7 +91,7 @@ function createMockAtmosphere(): SkyAtmosphereOutput {
 }
 
 describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafauna', () => {
-  it('sculpts a wide deep river basin, deep central lake, two shallow gravel fords, and DoubleSide water', () => {
+  it('sculpts a wide deep river basin, deep central lake, a single natural gravel crossing, and DoubleSide water', () => {
     expect(WORLD_SIZE).toBe(500);
     const eras: EraId[] = ['triassic', 'jurassic', 'cretaceous'];
     const seeds = ['jurassic-valley-001', 'river-basin-64'];
@@ -135,8 +135,7 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
               const centerDepth = wl - terrain.getHeightAt(node.x, node.z);
               expect(centerDepth, `${eraId}/${seed} t=${node.t.toFixed(2)} pinched dry`).toBeGreaterThanOrEqual(0.45);
             }
-            const nearFord =
-              Math.abs(node.t - 0.45) < 0.08 || Math.abs(node.t - 0.72) < 0.08;
+            const nearFord = Math.abs(node.t - 0.54) < 0.06;
             if (!nearFord && node.t >= 0.26 && node.t <= 0.86) {
               const px = -node.tz;
               const pz = node.tx;
@@ -174,21 +173,19 @@ describe('Batch 6: Deep River Basin, Underwater Exploration & Freshwater Megafau
           expect(lakeMaxDepth).toBeGreaterThanOrEqual(14.0);
           expect(lakeMaxDepth).toBeLessThanOrEqual(18.5);
 
-          // Verify two continuously submerged shallow crossings around t ≈ 0.45 and t ≈ 0.72 (~0.55..0.75m deep).
-          for (const fordT of [0.45, 0.72]) {
-            let closest = riverPath[0];
-            let bestDiff = Infinity;
-            for (const node of riverPath) {
-              const diff = Math.abs(node.t - fordT);
-              if (diff < bestDiff) {
-                bestDiff = diff;
-                closest = node;
-              }
+          // Verify a single continuously submerged natural crossing around t ≈ 0.54 (~0.95..1.25m deep).
+          let closest = riverPath[0];
+          let bestDiff = Infinity;
+          for (const node of riverPath) {
+            const diff = Math.abs(node.t - 0.54);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              closest = node;
             }
-            const fordDepth = wl - terrain.getHeightAt(closest.x, closest.z);
-            expect(fordDepth).toBeGreaterThanOrEqual(0.48);
-            expect(fordDepth).toBeLessThanOrEqual(0.88);
           }
+          const fordDepth = wl - terrain.getHeightAt(closest.x, closest.z);
+          expect(fordDepth).toBeGreaterThanOrEqual(0.90);
+          expect(fordDepth).toBeLessThanOrEqual(1.35);
         } finally {
           water.dispose();
           terrain.dispose();

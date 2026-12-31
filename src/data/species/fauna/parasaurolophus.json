@@ -21,7 +21,7 @@
   "socialMode": "herd",
   "territoryRadiusM": 110.0,
   "preySpeciesIds": [],
-  "predatorSpeciesIds": ["tyrannosaurus"],
+  "predatorSpeciesIds": ["tyrannosaurus", "deinosuchus"],
   "preferredFloraLayers": ["understory", "ground"],
   "hungerRatePerSec": 0.0034,
   "thirstRatePerSec": 0.0027,

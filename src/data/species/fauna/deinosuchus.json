@@ -20,7 +20,7 @@
   "maxSlope": 0.36,
   "socialMode": "territorial",
   "territoryRadiusM": 100.0,
-  "preySpeciesIds": ["edmontosaurus", "parasaurolophus"],
+  "preySpeciesIds": ["edmontosaurus", "parasaurolophus", "leptocleidus"],
   "predatorSpeciesIds": [],
   "preferredFloraLayers": [],
   "hungerRatePerSec": 0.0022,

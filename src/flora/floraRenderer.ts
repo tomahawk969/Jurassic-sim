@@ -43,6 +43,10 @@ const WIND_AMPLITUDE_BY_ARCHETYPE: Record<
   magnolia: 0.042,
   palm: 0.072,
   'flowering-shrub': 0.058,
+  williamsonia: 0.038,
+  wollemia: 0.034,
+  metasequoia: 0.03,
+  tempskya: 0.056,
 };
 
 interface SpeciesRenderBucket {
@@ -167,7 +171,9 @@ export class FloraRenderer {
       const castsNearShadow =
         species.canopyLayer === 'canopy' ||
         species.archetype === 'tree-fern' ||
-        species.archetype === 'palm';
+        species.archetype === 'palm' ||
+        species.archetype === 'williamsonia' ||
+        species.archetype === 'tempskya';
 
       const bucket: SpeciesRenderBucket = {
         species,

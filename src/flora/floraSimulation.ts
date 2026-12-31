@@ -97,6 +97,7 @@ export class FloraSimulation {
   private readonly speciesEdibleNutrition: Float32Array;
   private readonly speciesBlocksMovement: Uint8Array;
   private readonly speciesTrunkRadius: Float32Array;
+  private readonly maxTrunkRadius: number;
 
   // 25x25 spatial grid (20x20m cells over [-250, 250]).
   private readonly cellPlants: number[][] = new Array<number[]>(CELL_COUNT);
@@ -188,6 +189,7 @@ export class FloraSimulation {
     this.speciesBlocksMovement = new Uint8Array(speciesCount);
     this.speciesTrunkRadius = new Float32Array(speciesCount);
 
+    let maxTrunk = 1.0;
     for (let i = 0; i < speciesCount; i += 1) {
       const sp = this.speciesList[i];
       this.speciesById.set(sp.id, i);
@@ -208,7 +210,11 @@ export class FloraSimulation {
       this.speciesEdibleNutrition[i] = sp.edibleNutrition;
       this.speciesBlocksMovement[i] = sp.blocksMovement ? 1 : 0;
       this.speciesTrunkRadius[i] = sp.trunkRadiusM;
+      if (sp.trunkRadiusM > maxTrunk) {
+        maxTrunk = sp.trunkRadiusM;
+      }
     }
+    this.maxTrunkRadius = maxTrunk;
 
     // Seed canopy first, then understory, then ground layer so shade-loving
     // understory/ground species benefit from realistic overstory distribution.
@@ -776,7 +782,7 @@ export class FloraSimulation {
    * with radius `agentRadius` intersects any movement-blocking tree trunk.
    */
   isBlockedByTree(x: number, z: number, agentRadius = 0.45): boolean {
-    const searchRadius = agentRadius + 1.0;
+    const searchRadius = agentRadius + this.maxTrunkRadius;
     const minCx = coordToCell(x - searchRadius);
     const maxCx = coordToCell(x + searchRadius);
     const minCz = coordToCell(z - searchRadius);

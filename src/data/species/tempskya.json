@@ -1,0 +1,33 @@
+{
+  "id": "tempskya",
+  "archetype": "tempskya",
+  "nameKey": "species.flora.tempskya.name",
+  "descriptionKey": "species.flora.tempskya.description",
+  "scientificName": "Tempskya sp.",
+  "eras": ["cretaceous"],
+  "canopyLayer": "understory",
+  "minHeightM": 3.0,
+  "maxHeightM": 6.4,
+  "trunkRadiusM": 0.34,
+  "blocksMovement": true,
+  "preferredMoisture": [0.45, 0.96],
+  "preferredElevation": [6.4, 24.0],
+  "maxSlope": 0.44,
+  "lightRequirement": 0.32,
+  "canopyShade": 0.2,
+  "growthRatePerSec": 0.0021,
+  "maxAgeSeconds": 2000,
+  "dispersalMode": "both",
+  "dispersalRadiusM": 22.0,
+  "seedIntervalSeconds": 190,
+  "edibleNutrition": 0.42,
+  "recoveryRatePerSec": 0.0075,
+  "targetWeight": 640,
+  "colors": {
+    "trunk": "#4b3928",
+    "foliageYoung": "#74b045",
+    "foliageMature": "#427e31",
+    "foliageOld": "#5c7830",
+    "dead": "#6f6148"
+  }
+}

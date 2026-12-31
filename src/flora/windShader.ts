@@ -152,7 +152,12 @@ export function createFoliageWindMaterial(options: FoliageWindMaterialOptions): 
     shader.uniforms.uSunColor = uniforms.uSunColor;
     shader.uniforms.uSunIntensity = uniforms.uSunIntensity;
     shader.uniforms.uBarkType = {
-      value: options.kind === 'cycad' ? 2 : ['palm', 'tree-fern'].includes(options.kind) ? 1 : 0,
+      value:
+        options.kind === 'cycad' || options.kind === 'williamsonia'
+          ? 2
+          : ['palm', 'tree-fern', 'tempskya'].includes(options.kind)
+            ? 1
+            : 0,
     };
 
     const varying = 'varying vec3 plantPoint; varying float leafMask; varying vec3 vFoliageWorldPos;\n';

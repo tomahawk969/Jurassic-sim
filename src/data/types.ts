@@ -159,7 +159,11 @@ export type FloraArchetype =
   | 'horsetail'
   | 'magnolia'
   | 'palm'
-  | 'flowering-shrub';
+  | 'flowering-shrub'
+  | 'williamsonia'
+  | 'wollemia'
+  | 'metasequoia'
+  | 'tempskya';
 
 /**
  * Seed and spore propagation mechanisms for flora species.

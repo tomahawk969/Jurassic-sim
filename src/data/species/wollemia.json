@@ -1,0 +1,33 @@
+{
+  "id": "wollemia",
+  "archetype": "wollemia",
+  "nameKey": "species.flora.wollemia.name",
+  "descriptionKey": "species.flora.wollemia.description",
+  "scientificName": "Wollemia nobilis",
+  "eras": ["jurassic"],
+  "canopyLayer": "canopy",
+  "minHeightM": 12.0,
+  "maxHeightM": 21.0,
+  "trunkRadiusM": 0.62,
+  "blocksMovement": true,
+  "preferredMoisture": [0.42, 0.92],
+  "preferredElevation": [6.8, 28.0],
+  "maxSlope": 0.48,
+  "lightRequirement": 0.55,
+  "canopyShade": 0.36,
+  "growthRatePerSec": 0.0015,
+  "maxAgeSeconds": 3100,
+  "dispersalMode": "wind",
+  "dispersalRadiusM": 26.0,
+  "seedIntervalSeconds": 260,
+  "edibleNutrition": 0.22,
+  "recoveryRatePerSec": 0.0045,
+  "targetWeight": 640,
+  "colors": {
+    "trunk": "#3d2820",
+    "foliageYoung": "#4e8c49",
+    "foliageMature": "#245430",
+    "foliageOld": "#35542c",
+    "dead": "#615344"
+  }
+}

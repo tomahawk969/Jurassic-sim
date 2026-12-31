@@ -1,0 +1,33 @@
+{
+  "id": "metasequoia",
+  "archetype": "metasequoia",
+  "nameKey": "species.flora.metasequoia.name",
+  "descriptionKey": "species.flora.metasequoia.description",
+  "scientificName": "Metasequoia occidentalis",
+  "eras": ["cretaceous"],
+  "canopyLayer": "canopy",
+  "minHeightM": 16.0,
+  "maxHeightM": 29.0,
+  "trunkRadiusM": 0.95,
+  "blocksMovement": true,
+  "preferredMoisture": [0.48, 0.98],
+  "preferredElevation": [6.3, 20.0],
+  "maxSlope": 0.38,
+  "lightRequirement": 0.62,
+  "canopyShade": 0.34,
+  "growthRatePerSec": 0.0014,
+  "maxAgeSeconds": 3400,
+  "dispersalMode": "both",
+  "dispersalRadiusM": 28.0,
+  "seedIntervalSeconds": 270,
+  "edibleNutrition": 0.28,
+  "recoveryRatePerSec": 0.0045,
+  "targetWeight": 720,
+  "colors": {
+    "trunk": "#6e3a28",
+    "foliageYoung": "#78ba4e",
+    "foliageMature": "#448f3c",
+    "foliageOld": "#c86d32",
+    "dead": "#785e49"
+  }
+}

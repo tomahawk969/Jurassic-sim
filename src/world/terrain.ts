@@ -522,17 +522,25 @@ export class TerrainSystem {
       return out.set(0, 0);
     }
 
+    let riverX = 0;
+    let riverZ = 0;
+    let riverMask = 0;
+
     const river = this.projectOntoRiver(x, z);
-    if (river !== null && river.t > 0.06) {
+    if (river !== null && river.t > 0.06 && river.t < 0.92) {
       const channelReach = river.halfWidth * 1.45;
       if (river.distance < channelReach) {
         const bankFade = 1 - smoothstep(river.halfWidth * 0.65, channelReach, river.distance);
-        const mouthFade = 1 - smoothstep(0.86, 1.0, river.t) * 0.72;
-        const speed = 1.15 * bankFade * mouthFade;
-        return out.set(river.tx * speed, river.tz * speed);
+        const mouthFade = 1 - smoothstep(0.76, 0.92, river.t);
+        riverMask = bankFade * mouthFade;
+        const speed = 1.15 * riverMask;
+        riverX = river.tx * speed;
+        riverZ = river.tz * speed;
       }
     }
 
+    let lakeX = 0;
+    let lakeZ = 0;
     const dx = x - this.lakeX;
     const dz = z - this.lakeZ;
     const dist = Math.hypot(dx, dz);
@@ -543,10 +551,12 @@ export class TerrainSystem {
       const swirlX = -dz * inv;
       const swirlZ = dx * inv;
       const speed = 0.16 * edgeFade;
-      return out.set(swirlX * speed + 0.03 * edgeFade, swirlZ * speed + 0.02 * edgeFade);
+      lakeX = swirlX * speed + 0.03 * edgeFade;
+      lakeZ = swirlZ * speed + 0.02 * edgeFade;
     }
 
-    return out.set(0, 0);
+    const lakeBlend = 1 - riverMask;
+    return out.set(riverX + lakeX * lakeBlend, riverZ + lakeZ * lakeBlend);
   }
 
   /**
@@ -719,7 +729,7 @@ export class TerrainSystem {
       if (curr.z > maxZ) maxZ = curr.z;
     }
 
-    const pad = Math.ceil(maxHalfWidth * 2.55 + 16);
+    const pad = Math.ceil(maxHalfWidth * 2.75 + 28);
     this.riverMinX = minX - pad;
     this.riverMaxX = maxX + pad;
     this.riverMinZ = minZ - pad;
@@ -1044,45 +1054,27 @@ export class TerrainSystem {
     z = 0,
   ): number {
     const crossFrac = Math.max(-1.35, Math.min(1.35, signedDist / Math.max(8, channelHalfWidth)));
-    const crossSq = crossFrac * crossFrac;
-    const baseTA = t + crossFrac * 0.082 + crossSq * 0.022;
-    const baseTB = t - crossFrac * 0.086 - crossSq * 0.024;
-    // Max |noiseShift * noiseWeight| + |barWobble| <= 0.068 * 1.30 + 0.016 * 1.35 < 0.095;
-    // profile is identically 0 beyond 0.098 from 0.45 or 0.72.
-    const nearA = Math.abs(baseTA - 0.45) < 0.195;
-    const nearB = Math.abs(baseTB - 0.72) < 0.195;
-    if (!nearA && !nearB) {
+    // Subtle single-curve meander bar skew across the channel around t ≈ 0.54.
+    const baseT = t + crossFrac * 0.028 + crossFrac * crossFrac * 0.012;
+    // Fast reject: max |noiseShift * noiseWeight| + |barWobble| < 0.056;
+    // profile is identically 0 beyond d >= 0.055 from 0.54.
+    if (Math.abs(baseT - 0.54) >= 0.115) {
       return 0;
     }
 
     const absCross = crossFrac < 0 ? -crossFrac : crossFrac;
-    const noiseWeight = 0.14 + 0.86 * absCross;
+    const noiseWeight = 0.08 + 0.92 * absCross;
+    const noiseShift = this.baseNoise.sample(x * 0.026 + 3.1, z * 0.026 - 4.7) * 0.032;
     const barWobble =
       absCross > 0.02
-        ? this.detailNoise.sample(x * 0.042 + 4.1, z * 0.042 - 7.3) * 0.016 * absCross
+        ? this.detailNoise.sample(x * 0.044 + 4.1, z * 0.044 - 7.3) * 0.012 * absCross
         : 0;
 
-    let fordA = 0;
-    if (nearA) {
-      const noiseShiftA = this.baseNoise.sample(x * 0.024 + 3.1, z * 0.024 - 4.7) * 0.068;
-      const dA = Math.abs(baseTA + noiseShiftA * noiseWeight + barWobble - 0.45);
-      if (dA < 0.098) {
-        const p = 1 - smoothstep(0.014, 0.098, dA);
-        fordA = p * Math.sqrt(p);
-      }
+    const d = Math.abs(baseT + noiseShift * noiseWeight + barWobble - 0.54);
+    if (d >= 0.055) {
+      return 0;
     }
-
-    let fordB = 0;
-    if (nearB) {
-      const noiseShiftB = this.baseNoise.sample(x * 0.024 - 9.4, z * 0.024 + 6.2) * 0.068;
-      const dB = Math.abs(baseTB + noiseShiftB * noiseWeight - barWobble - 0.72);
-      if (dB < 0.098) {
-        const p = 1 - smoothstep(0.014, 0.098, dB);
-        fordB = p * Math.sqrt(p);
-      }
-    }
-
-    return fordA > fordB ? fordA : fordB;
+    return 1 - smoothstep(0.008, 0.055, d);
   }
 
   private projectOntoRiver(x: number, z: number): RiverProjection | null {
@@ -1174,10 +1166,15 @@ export class TerrainSystem {
       return currentHeight;
     }
 
+    const mouthFade = 1 - smoothstep(0.84, 0.985, proj.t);
+    if (mouthFade <= 0) {
+      return currentHeight;
+    }
+
     // Fast conservative reject before evaluating domain-warp noises:
-    // max channelHalfWidth <= proj.halfWidth + 8.25, max bankOuterWidth <= 2.29 * maxHalfWidth,
+    // max channelHalfWidth <= proj.halfWidth + 8.25, max bankOuterWidth <= 2.70 * maxHalfWidth,
     // max |lateralWarp| <= 4.4 => guaranteed outside river influence beyond this bound.
-    if (proj.distance >= proj.halfWidth * 2.3 + 24.0) {
+    if (proj.distance >= proj.halfWidth * 2.72 + 28.0) {
       return currentHeight;
     }
 
@@ -1196,16 +1193,23 @@ export class TerrainSystem {
         ? this.baseNoise.sample(x * 0.018 - 11.4, z * 0.018 + 6.9) * 4.4 * gorgeFade
         : 0;
     const warpedSignedDist = proj.signedDist + lateralWarp;
-    const warpedDist = Math.abs(warpedSignedDist);
+    // Include longitudinal overhang beyond polyline endpoints so effective distance grows radially
+    // past the river mouth instead of staying near zero along the lake-center tangent.
+    const longitudinalOverhang = Math.sqrt(
+      Math.max(0, proj.distance * proj.distance - proj.signedDist * proj.signedDist),
+    );
+    const effectiveDist =
+      proj.t >= 0.995
+        ? proj.distance
+        : Math.hypot(warpedSignedDist, longitudinalOverhang);
 
     // Quick reject before ford/curvature work when clearly outside max possible bank outer width.
-    const minDist = proj.distance < warpedDist ? proj.distance : warpedDist;
-    if (minDist >= channelHalfWidth * 2.3) {
+    if (effectiveDist >= channelHalfWidth * 2.71) {
       return currentHeight;
     }
 
-    // Smoothly blended diagonal shallow gravel fords around t ≈ 0.45 and t ≈ 0.72 so terrestrial
-    // herds can cross between riverbanks without encountering sharp vertical drops.
+    // Single natural shallow gravel crossing around t ≈ 0.54 (gentle single-curve meander bar)
+    // so terrestrial herds can cross without fragmenting the river into geometric pools.
     const fordFactor = this.evaluateRiverFordFactor(
       proj.t,
       proj.signedDist,
@@ -1215,22 +1219,23 @@ export class TerrainSystem {
     );
 
     // Cut-bank (outer bend, innerFactor < 0) vs. point-bar (inner bend, innerFactor > 0).
-    // Fades out cleanly in the steep upper waterfall gorge, across fords, and at the lake mouth.
+    // Fades out cleanly in the steep upper waterfall gorge, across the ford, and at the lake mouth.
     const bendEnvelope = smoothstep(0.19, 0.34, proj.t) * (1 - smoothstep(0.84, 0.96, proj.t));
     const sideBlend = Math.tanh(warpedSignedDist / Math.max(3.2, channelHalfWidth * 0.36));
     const innerFactor = sideBlend * proj.curvature * bendEnvelope * (1 - fordFactor * 0.65);
 
-    const bankOuterWidth = channelHalfWidth * (1.95 + innerFactor * 0.34);
-    if (minDist >= bankOuterWidth) {
+    const bankOuterWidth = channelHalfWidth * (2.35 + innerFactor * 0.35);
+    if (effectiveDist >= bankOuterWidth) {
       return currentHeight;
     }
 
     // Shift the deep central thalweg smoothly toward the outer cut-bank on meanders
     // while keeping the shoreline anchored cleanly at |s| = 1.
     const s = warpedSignedDist / channelHalfWidth;
+    const longOver = longitudinalOverhang / channelHalfWidth;
     const bendOffset = -proj.curvature * bendEnvelope * 0.24 * (1 - fordFactor * 0.78);
     const shiftMask = 1 - smoothstep(0.0, 1.18, Math.abs(s));
-    const rU = Math.abs(s - bendOffset * shiftMask);
+    const rU = Math.hypot(s - bendOffset * shiftMask, longOver);
 
     // Upper highland headwaters (t < 0.22) cascade smoothly into a continuous unbroken plunge pool & channel.
     const plungeT = smoothstep(0.15, 0.23, proj.t);
@@ -1241,32 +1246,28 @@ export class TerrainSystem {
     // 2. Mid-depth rocky/kelp shelf (2.0-5.8m deep) with outer cut-bank / inner point-bar asymmetry
     // 3. Gentle shallow bank shelf (0-1.85m deep) along outer margins for drinking,
     //    basking sandbars, and First-Person wading (MAX_WADE_DEPTH = 0.65m)
-    // 4. Continuously submerged diagonal shallow gravel fords (~0.72m at centerline, undulating
-    //    ~0.92-1.14m across off-center riffles) at t ≈ 0.45 and t ≈ 0.72 with rational geometric
-    //    shoaling so deep pools transition smoothly onto curved bars without squared edges.
+    // 4. Single natural submerged gravel crossing (~0.95-1.25m at centerline) around t ≈ 0.54
+    //    blended via smoothstep so the river reads as one continuous flowing channel.
     let thalwegDepth = proj.bedDepth;
-    let fordDepth = 0.72;
-    if (fordFactor > 0) {
+    let fordDepth = 1.08;
+    const fordBlend = fordFactor;
+    if (fordBlend > 0) {
       const crossAbs = Math.min(1.25, Math.abs(proj.signedDist) / Math.max(8, channelHalfWidth));
       const barRipple = this.detailNoise.sample(x * 0.055 + 2.3, z * 0.055 - 5.1);
-      fordDepth = 0.72 + (0.28 + 0.16 * barRipple) * smoothstep(0.16, 0.80, crossAbs);
-      const fordBlend = fordFactor / (fordFactor + (1 - fordFactor) * 0.27);
+      fordDepth =
+        1.08 + (0.24 + 0.14 * barRipple) * smoothstep(0.14, 0.82, crossAbs) + 0.06 * barRipple;
       thalwegDepth = lerp(proj.bedDepth, fordDepth, fordBlend);
     }
     const innerNorm = innerFactor * 0.5 + 0.5;
     const normalMidShelfDepth = Math.min(thalwegDepth, lerp(5.4, 2.5, innerNorm));
     const midShelfDepth =
-      fordFactor > 0
-        ? lerp(
-            normalMidShelfDepth,
-            Math.min(normalMidShelfDepth, fordDepth * 0.96),
-            fordFactor / (fordFactor + (1 - fordFactor) * 0.45),
-          )
+      fordBlend > 0
+        ? lerp(normalMidShelfDepth, Math.min(normalMidShelfDepth, fordDepth * 0.96), fordBlend)
         : normalMidShelfDepth;
     const normalBankShelfDepth = Math.min(midShelfDepth, lerp(1.85, 0.68, innerNorm));
     const bankShelfDepth =
-      fordFactor > 0
-        ? lerp(normalBankShelfDepth, Math.min(fordDepth * 0.88, 0.84), fordFactor)
+      fordBlend > 0
+        ? lerp(normalBankShelfDepth, Math.min(fordDepth * 0.88, 0.96), fordBlend)
         : normalBankShelfDepth;
 
     const thalwegToMidT = smoothstep(0.20, 0.62, rU);
@@ -1274,24 +1275,24 @@ export class TerrainSystem {
     const midBlendDepth = lerp(thalwegDepth, midShelfDepth, thalwegToMidT);
     const submergedDepth = lerp(midBlendDepth, bankShelfDepth, midToBankT);
 
-    const shoreLipOffset = lerp(0.52, 0.18, clamp01(innerFactor));
-    const bankRiseT = smoothstep(0.74, 1.24, rU);
-    const microBed = this.detailNoise.sample(x * 0.08, z * 0.08) * lerp(0.12, 0.03, fordFactor);
+    const shoreLipOffset = lerp(0.32, 0.10, clamp01(innerFactor));
+    const bankRiseT = smoothstep(0.68, 1.38, rU);
+    const microBed = this.detailNoise.sample(x * 0.08, z * 0.08) * lerp(0.12, 0.04, fordBlend);
     const channelRelY = lerp(-submergedDepth * plungeT, shoreLipOffset, bankRiseT);
     const channelTarget =
       this.waterLevel + highlandLift + channelRelY + microBed * (1 - bankRiseT * 0.85);
 
     const carveStart = channelHalfWidth * (1.04 + innerFactor * 0.14);
-    const rawCarve = 1 - smoothstep(carveStart, bankOuterWidth, warpedDist);
+    const rawCarve = 1 - smoothstep(carveStart, bankOuterWidth, effectiveDist);
     const cutSharpness = clamp01(-innerFactor);
     const carveWeight = lerp(
       rawCarve,
       rawCarve * rawCarve * (3 - 2 * rawCarve),
-      cutSharpness * 0.42,
+      cutSharpness * 0.16,
     );
 
     const endFade = smoothstep(0.0, 0.06, proj.t);
-    const weight = carveWeight * endFade;
+    const weight = carveWeight * endFade * mouthFade;
 
     if (weight <= 0) {
       return currentHeight;
@@ -1300,10 +1301,10 @@ export class TerrainSystem {
     const carved = lerp(currentHeight, channelTarget, weight);
     const baseResult = Math.min(currentHeight, carved);
 
-    // Where a gravel ford shoal meets an outer lagoon lobe, smoothly deposit the cobble bar
-    // so terrestrial crossings around t ≈ 0.45 and t ≈ 0.72 always remain shallow (~0.30m).
-    if (fordFactor > 0.001 && baseResult < channelTarget) {
-      const fordDepositWeight = fordFactor * (1 - smoothstep(0.95, 1.35, rU)) * endFade;
+    // Where the gravel crossing shoal meets an outer lagoon lobe, smoothly deposit the cobble bar
+    // so the crossing around t ≈ 0.54 always stays at natural wading/crossing depth.
+    if (fordBlend > 0.001 && baseResult < channelTarget) {
+      const fordDepositWeight = fordBlend * (1 - smoothstep(0.95, 1.35, rU)) * endFade * mouthFade;
       if (fordDepositWeight > 0) {
         return lerp(baseResult, channelTarget, fordDepositWeight);
       }
@@ -1608,7 +1609,7 @@ export class TerrainSystem {
     let cutBankExposure = 0;
     let fordGravelBoost = 0;
     const riverProj = this.projectOntoRiver(x, z);
-    if (riverProj !== null && riverProj.t > 0.16 && riverProj.distance < riverProj.halfWidth * 2.6) {
+    if (riverProj !== null && riverProj.t > 0.16 && riverProj.distance < riverProj.halfWidth * 2.75) {
       const fordFactor = this.evaluateRiverFordFactor(
         riverProj.t,
         riverProj.signedDist,
@@ -1625,7 +1626,7 @@ export class TerrainSystem {
       const sideBlend = Math.tanh(riverProj.signedDist / Math.max(2.6, riverProj.halfWidth * 0.38));
       const innerFactor = sideBlend * riverProj.curvature * bendEnv * (1 - fordFactor * 0.65);
       if (innerFactor > 0.08) {
-        const barBand = 1 - smoothstep(riverProj.halfWidth * 0.7, riverProj.halfWidth * 2.35, riverProj.distance);
+        const barBand = 1 - smoothstep(riverProj.halfWidth * 0.7, riverProj.halfWidth * 2.65, riverProj.distance);
         pointBarBoost = clamp01(innerFactor * barBand * 1.15) * (1 - smoothstep(0.24, 0.48, slope));
       } else if (innerFactor < -0.1) {
         const cutBand = 1 - smoothstep(riverProj.halfWidth * 0.75, riverProj.halfWidth * 1.75, riverProj.distance);

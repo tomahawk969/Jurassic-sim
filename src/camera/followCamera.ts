@@ -4,6 +4,8 @@ import type { TerrainSystem } from '../world/terrain';
 import type { ExplorationInput } from './inputState';
 
 const MIN_PITCH_RAD = THREE.MathUtils.degToRad(-12);
+const UNDERWATER_MIN_PITCH_RAD = THREE.MathUtils.degToRad(-34);
+const UNDERWATER_MIN_PITCH_DEPTH_M = 0.4;
 const MAX_PITCH_RAD = THREE.MathUtils.degToRad(70);
 const DEFAULT_PITCH_RAD = THREE.MathUtils.degToRad(18);
 const UNDERWATER_FOLLOW_MAX_PITCH_RAD = THREE.MathUtils.degToRad(14);
@@ -14,6 +16,7 @@ const SURFACE_CLEARANCE_M = 0.85;
 const TARGET_PIVOT_HEIGHT_FACTOR = 0.55;
 const PIVOT_SMOOTHING_RATE = 7.5;
 const DISTANCE_SMOOTHING_RATE = 9.0;
+const PITCH_RECOVERY_RATE = 7.5;
 const XZ_BOUND = 246;
 const MAX_ALTITUDE_M = 175;
 
@@ -92,9 +95,13 @@ export class FollowCameraController {
       const { minDist, maxDist } = getZoomBounds(pose.bodyLengthM);
       this.smoothedPivot.copy(this.desiredPivot);
       this.currentDistance = minDist + (maxDist - minDist) * this.zoomRatio;
-      if (pose.y < this.terrain.getEffectiveWaterLevel() - 0.25) {
-        this.pitch = clamp(this.pitch, MIN_PITCH_RAD, UNDERWATER_FOLLOW_MAX_PITCH_RAD);
-      }
+      const minPitch = this.getMinPitchRad(pose);
+      const maxPitch =
+        pose.y < this.terrain.getEffectiveWaterLevel() - 0.25
+          ? UNDERWATER_FOLLOW_MAX_PITCH_RAD
+          : MAX_PITCH_RAD;
+      const currentPitch = Number.isFinite(this.pitch) ? this.pitch : DEFAULT_PITCH_RAD;
+      this.pitch = clamp(currentPitch, minPitch, maxPitch);
     } else if (switchedAnimal) {
       // Gently reset distance target proportionally to the newly selected species size.
       this.zoomRatio = DEFAULT_ZOOM_RATIO;
@@ -133,12 +140,13 @@ export class FollowCameraController {
 
     const waterLevel = this.terrain.getEffectiveWaterLevel();
     const targetSubmerged = pose.y < waterLevel - 0.25;
-    if (totalDist > 0.5) {
+    const minPitch = this.getMinPitchRad(pose);
+    if (Number.isFinite(totalDist) && totalDist > 0.5) {
       this.yaw = Math.atan2(dx, dz);
       const maxSyncPitch = targetSubmerged
         ? UNDERWATER_FOLLOW_MAX_PITCH_RAD
         : MAX_PITCH_RAD;
-      this.pitch = clamp(Math.atan2(dy, horizDist), MIN_PITCH_RAD, maxSyncPitch);
+      this.pitch = clamp(Math.atan2(dy, horizDist), minPitch, maxSyncPitch);
     } else {
       // Fallback to a flattering three-quarter rear angle based on animal heading.
       this.yaw = pose.heading + Math.PI * 0.8;
@@ -158,16 +166,43 @@ export class FollowCameraController {
    * terrain/water clearance clamping.
    */
   public update(dt: number, input: ExplorationInput): void {
-    const safeDt = Math.min(Math.max(dt, 0), 0.1);
+    const safeDt = Number.isFinite(dt) ? Math.min(Math.max(dt, 0), 0.1) : 0;
     const look = input.consumeLookDelta();
     const zoomDelta = input.consumeZoomDelta();
+    const safeYawDelta = Number.isFinite(look.yaw) ? look.yaw : 0;
+    const safePitchDelta = Number.isFinite(look.pitch) ? look.pitch : 0;
+    const safeZoomDelta = Number.isFinite(zoomDelta) ? zoomDelta : 0;
 
-    this.yaw += look.yaw;
+    if (!Number.isFinite(this.yaw)) {
+      this.yaw = 0;
+    }
+    this.yaw += safeYawDelta;
+
+    const minPitch = this.getMinPitchRad(this.targetPose);
+    const currentPitch = Number.isFinite(this.pitch) ? this.pitch : DEFAULT_PITCH_RAD;
     // Subtract pitch delta so dragging upward tilts the view up toward the sky.
-    this.pitch = clamp(this.pitch - look.pitch, MIN_PITCH_RAD, MAX_PITCH_RAD);
+    const nextPitch = currentPitch - safePitchDelta;
+    if (minPitch > UNDERWATER_MIN_PITCH_RAD && currentPitch < minPitch) {
+      // Smoothly lift pitch back toward MIN_PITCH_RAD after surfacing above waterLevel - 0.4,
+      // while blocking any further downward tilt past the current angle.
+      const clampedInputPitch = clamp(
+        nextPitch,
+        Math.max(UNDERWATER_MIN_PITCH_RAD, currentPitch),
+        MAX_PITCH_RAD
+      );
+      if (clampedInputPitch < minPitch) {
+        const pitchBlend = 1 - Math.exp(-PITCH_RECOVERY_RATE * safeDt);
+        const recoveredPitch = clampedInputPitch + (minPitch - clampedInputPitch) * pitchBlend;
+        this.pitch = minPitch - recoveredPitch < 1e-4 ? minPitch : recoveredPitch;
+      } else {
+        this.pitch = clampedInputPitch;
+      }
+    } else {
+      this.pitch = clamp(nextPitch, minPitch, MAX_PITCH_RAD);
+    }
 
-    if (zoomDelta !== 0) {
-      this.zoomRatio = clamp(this.zoomRatio + zoomDelta * ZOOM_STEP_SENSITIVITY, 0, 1);
+    if (safeZoomDelta !== 0) {
+      this.zoomRatio = clamp(this.zoomRatio + safeZoomDelta * ZOOM_STEP_SENSITIVITY, 0, 1);
     }
 
     if (!this.targetPose) {
@@ -198,6 +233,17 @@ export class FollowCameraController {
   public getPose(outPos: THREE.Vector3, outQuat: THREE.Quaternion): void {
     outPos.copy(this.cameraPos);
     outQuat.copy(this.cameraQuat);
+  }
+
+  private getMinPitchRad(pose: FollowTargetPose | null = this.targetPose): number {
+    if (!pose || !Number.isFinite(pose.y)) {
+      return MIN_PITCH_RAD;
+    }
+    const waterLevel = this.terrain.getEffectiveWaterLevel();
+    if (Number.isFinite(waterLevel) && pose.y < waterLevel - UNDERWATER_MIN_PITCH_DEPTH_M) {
+      return UNDERWATER_MIN_PITCH_RAD;
+    }
+    return MIN_PITCH_RAD;
   }
 
   private recomputeCameraPose(): void {

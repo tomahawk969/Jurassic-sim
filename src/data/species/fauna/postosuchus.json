@@ -20,7 +20,7 @@
   "maxSlope": 0.42,
   "socialMode": "territorial",
   "territoryRadiusM": 90.0,
-  "preySpeciesIds": ["plateosaurus", "coelophysis"],
+  "preySpeciesIds": ["plateosaurus", "coelophysis", "proganochelys"],
   "predatorSpeciesIds": [],
   "preferredFloraLayers": [],
   "hungerRatePerSec": 0.0025,
