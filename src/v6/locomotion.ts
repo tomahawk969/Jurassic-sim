@@ -22,7 +22,12 @@ export function activity(a: FaunaRecord, spec?: FaunaSpeciesConfig): Activity {
     if (a.state === 'drink') return 'drink';
     if (a.state === 'graze') return 'feed';
   }
-  if (speed < 0.03) return 'watch';
+  if (speed < 0.03) {
+    // Even a stationary defensive turn needs alternating support feet.
+    if (spec && spec.locomotion !== 'flying' && spec.locomotion !== 'aquatic' &&
+        Math.abs(a.turnRate) > 0.12) return 'walk';
+    return 'watch';
+  }
   if (a.state === 'hunt' && spec && speed < 1.25 * spec.walkSpeedMps) return 'walk';
   return a.state === 'hunt' || a.state === 'flee' ? 'run' : 'walk';
 }
@@ -40,23 +45,30 @@ export function poseSpecies(
   // The outside feet travel a longer arc. Preserve the existing gait cycle and lift.
   const yaw = turnState ? Math.tanh(turnState.turnRate / spec.turnSpeedRadps) : 0;
   const arc = 0.215 * yaw;
+  const path = motion.maneuver;
   const bend = () => {
     if (!turnState) return;
     const b = rig.nodes;
     const weight = 1 - motion.weights.sleep - 0.72 * (motion.weights.feed + motion.weights.drink);
-    const rate = yaw * weight;
+    const rate = (path?.chest ?? yaw) * weight;
     const aim = turnState.lookTurn * weight;
     const shore = spec.locomotion === 'semiaquatic';
     const turtle = spec.id === 'proganochelys';
     // Crocodilian skulls stay closer to the spine in a swimming turn.
     // Keep the turtle's shell rigid and let the neck and paddles do the work.
-    const gaze = shore && !turtle ? aim * (0.8 - 0.28 * swim) : aim;
+    const gazeScale = shore && !turtle ? 0.8 - 0.28 * swim : 1;
+    const gaze = aim * gazeScale;
+    const neck = path ? path.neck * weight * gazeScale : gaze;
+    const heavy = spec.locomotion === 'quadruped';
     if (!turtle) {
-      b.chest.rotation.y += rate * (shore ? 0.15 + 0.075 * swim : 0.145);
-      b.chest.rotation.x -= rate * 0.061;
+      const twist = shore ? 0.15 + 0.075 * swim : heavy ? 0.106 : path ? 0.17 : 0.145;
+      b.chest.rotation.y += rate * twist;
+      b.chest.rotation.x -= rate * (heavy ? 0.036 : path ? 0.064 : 0.061);
     }
-    b.neck.rotation.y += gaze * 0.245;
-    b.head.rotation.y += gaze * 0.165;
+    b.neck.rotation.y += neck * (heavy ? 0.208 : 0.245);
+    b.head.rotation.y += gaze * 0.165 + (gaze - neck) * 0.15;
+    // Counter-roll the head as the ribcage leans into the turn.
+    if (!turtle && path) b.head.rotation.x += rate * (heavy ? 0.024 : 0.05);
     // Part of the lateral stroke becomes a sustained arc in a fast turn.
     // The base follows the hips while the tip follows the delayed yaw.
     const effort = shore ? Math.abs(rate) * swim : 0;
@@ -64,7 +76,10 @@ export function poseSpecies(
     for (let j = 1; j <= 6; j++) {
       const joint = b['tail' + j].rotation;
       joint.y *= 1 - 0.52 * effort;
-      joint.y -= (rate * (6 - j) + turnState.tailTurn * weight * j) * arcScale;
+      const follow = path
+        ? path.trail[j - 1] * weight * (4.7 + 0.55 * j)
+        : rate * (6 - j) + turnState.tailTurn * weight * j;
+      joint.y -= follow * arcScale;
     }
   };
   if (spec.id === 'pterosaur' || (!spec.isDinosaur && waterAnimal(spec))) {
@@ -96,7 +111,8 @@ export function poseSpecies(
   const drop =
     p.rest * sleep +
     hip * ((0.018 + 0.022 * run) * speed * (1 + cos(cycle * 2 + 0.24)) + 0.079 * down);
-  const sway = hip * (biped ? 0.026 : 0.014) * speed * sin(cycle);
+  const transfer = (path?.chest ?? 0) * (biped ? 0.043 : 0.025);
+  const sway = hip * speed * ((biped ? 0.026 : 0.014) * sin(cycle) - transfer);
   b.hips.position.set(0, hip - drop, sway);
   b.hips.rotation.x = 0;
   b.chest.rotation.set(0, 0, 0);
@@ -146,9 +162,16 @@ export function poseSpecies(
       const k = (front ? 'front' : 'back') + side;
       const phase = (motion.stride + i * 0.5 + (front ? 0.76 - 0.24 * run : 0)) % 1;
       const lift = clearance(phase, duty) * speed;
+      const support = reach(phase, duty);
+      const toeYaw = (path?.sweep ?? 0) * speed * support;
+      // Rotate the footprint about the hips, limiting lateral reach so
+      // forefeet on the inside never cross the body's centre line.
       const dx =
-        stride * speed * (1 + side * arc) * reach(phase, duty) +
+        stride * speed * (path?.strideScale ?? (1 + side * arc)) * support +
+        side * spread * sin(toeYaw) + x * (cos(toeYaw) - 1) +
         sleep * (front ? 0.18 : -0.116) * y;
+      const lateral = Math.min(spread * 0.63, y * 0.19);
+      const dz = Math.max(-lateral, Math.min(lateral, -x * sin(toeYaw) + side * spread * (cos(toeYaw) - 1)));
       const dy = -0.939 * y + drop + lift * y * (0.114 + 0.057 * run);
       const bend = kneeBend(p, front) * y;
       const len = hypot(dx, dy),
@@ -164,22 +187,25 @@ export function poseSpecies(
       const load = speed * stance * (1 + 0.36 * run);
       b[k].scale.z = 1 + 0.11 * side * arc * speed + 0.084 * load - 0.021 * lift;
       b[k + 'Knee'].scale.z = 1 + 0.052 * load - 0.016 * lift;
-      b[k + 'Knee'].position.set(x + kx, y - hip + ky, side * spread - sway);
+      b[k + 'Knee'].position.set(x + kx, y - hip + ky, side * spread - sway + dz * 0.48);
       b[k + 'Knee'].rotation.z = atan2(dy - ky, dx - kx) - atan2(-0.54 * y, -bend);
-      b[k + 'Foot'].position.set(x + dx, y - hip + dy, side * spread - sway);
+      b[k + 'Foot'].position.set(x + dx, y - hip + dy, side * spread - sway + dz);
+      b[k + 'Foot'].rotation.y = toeYaw;
       b[k + 'Foot'].rotation.z = -0.192 * lift;
       const index = i + (front ? 2 : 0);
-      (motion.contacts[index] ??= new Vector3()).set(x + dx, y + dy - drop, side * spread);
+      (motion.contacts[index] ??= new Vector3()).set(x + dx, y + dy - drop, side * spread + dz);
     }
   }
   if (swim > 0) {
-    const stroke = time * 2.94;
-    b.hips.rotation.x = swim * (0.018 + 0.047 * (walk + run)) * sin(stroke - 0.66);
+    const stroke = path?.phase ?? time * 2.94;
+    const power = path ? path.effort * (1 - sleep) : walk + run;
+    b.hips.rotation.x = swim * (0.018 + 0.047 * power) * sin(stroke - 0.66);
     for (let j = 1; j <= 6; j++)
-      b['tail' + j].rotation.y += swim * (0.029 + 0.095 * (walk + run)) * sin(stroke - j * 0.58);
+      b['tail' + j].rotation.y += swim * (0.016 + 0.113 * power) *
+        (0.48 + 0.14 * j) * sin(stroke - j * 0.58);
     for (const side of sides) {
       const k = 'back' + side;
-      const kick = swim * (-1.235 + 0.086 * sin(stroke) * side);
+      const kick = swim * (-1.235 + (0.038 + power * 0.095) * sin(stroke) * side);
       for (const key of [k + 'Knee', k + 'Foot']) {
         const { x, y } = b[key].position;
         b[key].position.x = x * cos(kick) - y * sin(kick);

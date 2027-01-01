@@ -148,6 +148,7 @@
     bottom: 8px;
   }
 }
+.studio #slow[aria-pressed='true'],
 .studio #face[aria-pressed='true'] {
   color: #1b3227;
   background: #deedb9;

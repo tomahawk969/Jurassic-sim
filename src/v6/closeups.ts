@@ -87,10 +87,13 @@ export class Closeups {
     mesh.castShadow = mesh.receiveShadow = shadow;
     mesh.position.set(a.x, a.y, a.z);
     item.pitch = damp(item.pitch, a.pitch, dt, 11);
-    mesh.rotation.set(item.pitch, a.heading, a.bank, 'YXZ');
+    // Grounded animals lean through their ribcage and hips. Rolling the
+    // whole skeleton here would tip a planted foot through the floor.
+    const roll = spec.locomotion === 'flying' ? a.bank : a.bank * swim;
+    mesh.rotation.set(item.pitch, a.heading, roll, 'YXZ');
     mesh.rotateY(-Math.PI / 2);
     mesh.scale.setScalar(scale);
-    motion.step(dt, action);
+    motion.step(dt, action, spec, a, swim);
     motion.stride = a.stridePhase;
     poseSpecies(spec, rig, motion, a, swim);
   }

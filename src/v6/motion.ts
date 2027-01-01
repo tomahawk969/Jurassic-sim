@@ -1,3 +1,5 @@
+import type { FaunaRecord, FaunaSpeciesConfig } from '../data/types';
+import { Maneuver } from '../fauna/maneuver';
 import { Bone, Skeleton, Vector3 } from 'three';
 import { clearance, damp, reach } from '../fauna/gait';
 
@@ -79,6 +81,7 @@ export function solveLeg(x: number, y: number, hipY: number, ankleAngle: number)
 }
 
 export class Motion {
+  maneuver?: Maneuver;
   time = 0;
   stride = 0.12;
   weights = { walk: 0, run: 0, watch: 0, feed: 0, drink: 0, sleep: 0 };
@@ -86,7 +89,11 @@ export class Motion {
   constructor(initial: Activity = 'walk') {
     this.weights[initial] = 1;
   }
-  step(dt: number, action: Activity) {
+  step(dt: number, action: Activity, spec?: FaunaSpeciesConfig, animal?: FaunaRecord, swim = 0) {
+    if (animal && spec && spec.locomotion !== 'aquatic' && spec.locomotion !== 'flying') {
+      this.maneuver ??= new Maneuver(spec, animal, this.time);
+      this.maneuver.advance(spec, animal, swim, dt);
+    }
     this.time += dt;
     for (const key of activities)
       this.weights[key] = damp(this.weights[key], Number(action === key), dt, 4.2);
@@ -108,7 +115,9 @@ export class Motion {
     const lift = (0.037 * walk + 0.09 * run) * -cos(2 * phase + 0.5);
     const hipY = 2.08 + lift - 0.1 * run - 0.35 * down - 1.115 * sleep;
     b.hips.position.y = hipY;
-    b.hips.position.z = 0.043 * v * sin(phase);
+    const path = this.maneuver;
+    const transfer = path ? 0.06 * path.chest * v : 0;
+    b.hips.position.z = 0.043 * v * sin(phase) - transfer;
     b.chest.scale.set(1, 1 + 0.009 * breathe, 1 + 0.022 * breathe + 0.018 * run);
     b.chest.rotation.set(
       0.028 * v * sin(phase),
@@ -179,8 +188,11 @@ export class Motion {
       b['hand' + s].rotation.z = 0.11 * sin(phase + 0.6) * v * s + 0.2 * down + 0.94 * sleep;
       const f = (this.stride + 0.5 * i) % 1;
       const step = clearance(f, duty) * v;
+      const support = reach(f, duty);
+      const toeYaw = (path?.sweep ?? 0) * support * v;
       const x =
-        -0.1 + travel * (1 + s * arc) * reach(f, duty) + 0.14 * sleep + 0.11 * s * (1 - v - sleep);
+        -0.1 + travel * (path?.strideScale ?? (1 + s * arc)) * support +
+        s * 0.35 * sin(toeYaw) + 0.14 * sleep + 0.11 * s * (1 - v - sleep);
       const z = s * 0.35;
       const angle = atan2(ground(x + 0.26, z) - ground(x - 0.08, z), 0.34);
       const y = ground(x, z) + 0.105 + step * (0.265 + 0.14 * run);
@@ -191,6 +203,7 @@ export class Motion {
       b['thigh' + s].rotation.z = r.thigh;
       b['shin' + s].rotation.z = r.shin;
       b['ankle' + s].rotation.z = r.ankle;
+      b['foot' + s].rotation.y = toeYaw;
       b['foot' + s].rotation.z = angle - (hock - meta) - step * 0.3;
       const stance = f < duty ? sin((Math.PI * f) / duty) ** 2 : 0;
       const load = v * stance * (1 + 0.36 * run);

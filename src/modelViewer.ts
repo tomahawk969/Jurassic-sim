@@ -2,7 +2,7 @@ import { wingSpan, flightHead } from './v6/flight';
 import { detailed } from './ui/specimen';
 import { hasDetail, waterAnimal, snoutLength, tailFraction } from './v6/freshwater';
 import { activity, poseSpecies } from './v6/locomotion';
-import { settle, steer, steerShore, swimDepth, immersion, cornerSpeed, wrapAngle } from './fauna/steering';
+import { settle, steer, steerLand, steerShore, strideCycles, travelSpeed, swimDepth, immersion, cornerSpeed, wrapAngle } from './fauna/steering';
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { QUALITY_PRESETS } from './core/quality';
@@ -19,7 +19,7 @@ export function showModels() {
   document.title = 'Jurassic Sim · ดูโมเดล 3D';
   const app = document.querySelector<HTMLElement>('#app')!;
   app.className = 'studio';
-  app.innerHTML = `<header><div><small>JURASSIC SIM &nbsp; / &nbsp; V13.2 · FAUNA</small>
+  app.innerHTML = `<header><div><small>JURASSIC SIM &nbsp; / &nbsp; V13.3 · FAUNA</small>
     <h1></h1><span id="period"></span></div><button id="forest">เปิดระบบจำลอง</button></header>
     <section><p>ลากเพื่อหมุน · เลื่อนหรือจีบเพื่อซูม</p>
     <nav><button id="prev" aria-label="ตัวก่อนหน้า">‹</button>
@@ -29,15 +29,17 @@ export function showModels() {
       <option value="fly">บิน</option><option value="glide">ร่อน</option>
       <option value="swim">ว่ายน้ำ</option>
       <option value="swimTurn">ว่ายน้ำเลี้ยว</option>
+      <option value="cruise">เร่งแล้วผ่อนแรง</option>
       <option value="swimBack">กลับตัวในน้ำ</option>
       <option value="shore">ขึ้นลงฝั่ง</option>
       <option value="bend">เลี้ยวซ้าย–ขวา</option><option value="reverse">กลับตัว</option>
+      <option value="pivot">ชะลอแล้วหมุนตัว</option>
       <option value="watch">มองรอบตัว</option><option value="feed">กินอาหาร</option>
       <option value="drink">ดื่มน้ำ</option><option value="sleep">นอน</option>
     </select>
     <button id="map">แผนที่</button>
     <button id="face" aria-pressed="false">ใบหน้า</button>
-    <button id="play">หยุด</button><button id="reset">คืนมุมกล้อง</button></nav></section>`;
+    <button id="play">หยุด</button><button id="slow" aria-label="เล่นช้าครึ่งความเร็ว" aria-pressed="false">½×</button><button id="reset">คืนมุมกล้อง</button></nav></section>`;
   const el = (id: string) => document.getElementById(id)!;
   const picker = el('species') as HTMLSelectElement;
   const action = el('action') as HTMLSelectElement;
@@ -150,6 +152,7 @@ export function showModels() {
     controls.target.copy(aim);
     controls.update();
   }
+  let bodyCenter = 0;
   function frame() {
     const flying = species.locomotion === 'flying';
     const len = flying ? wingSpan * 1.055 : species.bodyLengthM,
@@ -167,7 +170,9 @@ export function showModels() {
     const d =
       (Math.max(h * (flying ? 3.15 : 1.63), (len * 1.25) / camera.aspect) * 0.5) /
       Math.tan((camera.fov * Math.PI) / 360);
-    controls.target.set(0, flying ? record.y : h * 0.5, offset);
+    bodyCenter = offset;
+    controls.target.set(offset * Math.sin(record.heading), flying ? record.y : h * 0.5,
+      offset * Math.cos(record.heading));
     const elevation = flying ? 0.83 : species.locomotion === 'semiaquatic' ? 0.48 : 0.12;
     camera.position
       .copy(controls.target)
@@ -215,10 +220,15 @@ export function showModels() {
     }
     record.heading = record.turnRate = record.lookTurn = record.tailTurn = record.bank = 0;
     record.speciesId = species.id;
+    record.mind.serial++;
     record.stridePhase = 0.12;
     action.hidden = el('face').hidden = !hasDetail(species);
     const flying = species.locomotion === 'flying';
     for (const opt of Array.from(action.options)) {
+      if (opt.value === 'pivot') {
+        opt.hidden = opt.disabled = flying || species.locomotion === 'aquatic';
+        continue;
+      }
       if (waterTurns.includes(opt.value)) {
         opt.hidden = opt.disabled = species.locomotion !== 'semiaquatic';
         continue;
@@ -245,6 +255,7 @@ export function showModels() {
       focus(false);
     }
     setPose();
+    record.vz = commandedSpeed;
     wet = Number(action.value === 'swim' || waterTurns.includes(action.value));
     record.y = species.locomotion === 'flying' ? 1.6 : 0;
     const size = Math.max(2, species.bodyLengthM * 0.86);
@@ -267,12 +278,14 @@ export function showModels() {
     picker.selectedIndex = (picker.selectedIndex + n + list.length) % list.length;
     choose();
   }
-  const waterTurns = ['swimTurn', 'swimBack', 'shore'];
+  const waterTurns = ['swimTurn', 'swimBack', 'shore', 'cruise'];
   const turning = () => waterTurns.includes(action.value) ||
-    action.value === 'bend' || action.value === 'reverse';
+    action.value === 'bend' || action.value === 'reverse' || action.value === 'pivot';
   let turnTime = 0;
   let wet = 0;
   let startHeading = 0;
+  let commandedSpeed = 0;
+  let slow = false;
   function setPose() {
     turnTime = 0;
     startHeading = record.heading;
@@ -288,13 +301,16 @@ export function showModels() {
               ? 'flee'
               : 'wander';
     record.mind.feeding = Number(key === 'feed' || key === 'drink');
-    record.vz =
+    commandedSpeed =
       key === 'run'
         ? species.runSpeedMps * 0.73
         : turning() || ['walk', 'swim', 'fly'].includes(key)
           ? species.walkSpeedMps * 0.76
           : 0;
-    if (paused) record.mind.serial++;
+    if (paused) {
+      record.mind.serial++;
+      record.vz = commandedSpeed;
+    }
   }
   action.onchange = setPose;
   el('face').onclick = () => {
@@ -308,6 +324,10 @@ export function showModels() {
     focus(false);
     frame();
   };
+  el('slow').onclick = () => {
+    slow = !slow;
+    el('slow').setAttribute('aria-pressed', String(slow));
+  };
   el('play').onclick = () => {
     paused = !paused;
     el('play').textContent = paused ? 'เล่นต่อ' : 'หยุด';
@@ -317,7 +337,12 @@ export function showModels() {
   };
   const selected = params.get('animal');
   if (selected && list.some(s => s.id === selected)) picker.value = selected;
-  if (params.get('turn') === 'water' || location.hash.includes('?water')) {
+  if (params.get('turn') === 'pivot' || location.hash.includes('?pivot')) {
+    action.value = 'pivot';
+  } else if (params.get('turn') === 'cruise' || location.hash.includes('?cruise')) {
+    if (!selected) picker.value = 'deinosuchus';
+    action.value = 'cruise';
+  } else if (params.get('turn') === 'water' || location.hash.includes('?water')) {
     if (!selected) picker.value = 'spinosaurus';
     action.value = 'swimTurn';
   } else if (location.hash.includes('?turn') || params.get('turn') === '1') {
@@ -332,11 +357,13 @@ export function showModels() {
   resize();
   let last = performance.now();
   function draw(now: number) {
-    const dt = paused ? 0 : Math.max(0, Math.min(0.08, (now - last) * 0.001));
+    const dt = paused ? 0 : Math.max(0, Math.min(0.08, (now - last) * 0.001)) * (slow ? 0.5 : 1);
     last = now;
     time += dt;
     const biped = species.locomotion === 'biped' || species.id === 'spinosaurus';
-    let speed = record.vz;
+    let speed = commandedSpeed;
+    const previousHeading = record.heading;
+    const land = species.locomotion === 'biped' || species.locomotion === 'quadruped';
     const shore = species.locomotion === 'semiaquatic';
     const desiredWet = action.value === 'shore'
       ? T.MathUtils.smoothstep(Math.cos(turnTime * 0.55), -0.65, 0.65)
@@ -349,13 +376,25 @@ export function showModels() {
     if (turning()) {
       turnTime += dt;
       const rate = species.turnSpeedRadps;
-      const reverse = action.value === 'reverse' || action.value === 'swimBack';
+      const pivot = action.value === 'pivot';
+      const reverse = action.value === 'reverse' || action.value === 'swimBack' || pivot;
       const duration = Math.PI / (rate * (shore ? 0.66 : 1)) + 1.45;
+      if (pivot) {
+        const cycle = turnTime % duration;
+        const stop = T.MathUtils.smoothstep(cycle / duration, 0.08, 0.25);
+        const resume = T.MathUtils.smoothstep(cycle / duration, 0.74, 0.94);
+        speed *= 1 - stop + resume;
+      } else if (action.value === 'cruise') {
+        const pulse = 0.5 - 0.5 * Math.cos(turnTime * 1.06);
+        speed *= 0.21 + 2.23 * pulse * pulse;
+      }
       const target = startHeading + (reverse
         ? (Math.floor(turnTime / duration + 0.75) % 2) * Math.PI
         : 1.23 * Math.sin(turnTime * Math.min(rate, 1.27) * (shore ? 0.64 : 1)));
       if (shore) {
         speed *= steerShore(record, species, target, swim, dt);
+      } else if (land) {
+        speed *= steerLand(record, species, target, dt);
       } else {
         steer(record, target, rate, dt);
         record.bank = -record.turnRate * 0.028;
@@ -366,12 +405,26 @@ export function showModels() {
       record.bank *= Math.exp(-6 * dt);
     }
     const stride = strideMetres(species.id, species.bodyHeightM, biped);
-    record.stridePhase = (record.stridePhase + (dt * speed) / stride) % 1;
+    if ((land || shore) && commandedSpeed > 0)
+      speed = travelSpeed(species, record.vz, speed, swim, dt);
+    record.vz = speed;
+    const cycles = land || shore
+      ? strideCycles(dt * speed / stride, wrapAngle(record.heading - previousHeading), biped, swim)
+      : dt * speed / stride;
+    record.stridePhase = (record.stridePhase + cycles) % 1;
     record.animPhase += dt * (species.locomotion === 'flying' ? 4.2 : 2);
+    if (renderer && !close && record.heading !== previousHeading) {
+      // Follow the rotating centre of the silhouette, preserving manual
+      // pan and zoom even when a long tail reverses direction.
+      aim.set(bodyCenter * (Math.sin(record.heading) - Math.sin(previousHeading)), 0,
+        bodyCenter * (Math.cos(record.heading) - Math.cos(previousHeading)));
+      controls.target.add(aim);
+      camera.position.add(aim);
+    }
     controls.update();
     if (software) {
       const { mesh, motion, length, height, center } = software;
-      motion.step(dt, activity(record, species));
+      motion.step(dt, activity(record, species), species, record, swim);
       motion.stride = record.stridePhase;
       poseSpecies(species, mesh, motion, record, swim);
       const angle = controls.getAzimuthalAngle() + Math.PI / 2 - record.heading;

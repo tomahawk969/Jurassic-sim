@@ -31,6 +31,7 @@ export function poseLegs(
   biped: boolean,
   front: boolean,
   gait: GaitBlend,
+  turnTravel = 0,
 ) {
   const map = mesh.morphTexture!;
   const data = map.image.data as Float32Array;
@@ -39,7 +40,10 @@ export function poseLegs(
   data[k++] = 1;
   for (let side = 0; side < (biped ? 1 : 2); side++) {
     const t = gait.phase(phase, biped, front, side);
-    data[k++] = stride * gait.weight * reach(t, duty);
+    // The instanced rigs face +Z. Negative X is the outside of a
+    // positive turn, so the two feet can even step in opposite directions.
+    const outside = biped ? (front ? 1 : -1) : (side === 0 ? 1 : -1);
+    data[k++] = (stride + outside * turnTravel) * gait.weight * reach(t, duty);
     data[k++] = gait.lift(t, duty);
   }
 }

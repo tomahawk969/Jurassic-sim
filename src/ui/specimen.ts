@@ -1,6 +1,7 @@
 import { hasDetail, immersion, waterAnimal } from '../v6/freshwater';
 import { dinosaur } from '../v6/species';
 import { anatomy as profiles } from '../v6/profiles';
+import { strideCycles } from '../fauna/steering';
 import { Motion } from '../v6/motion';
 import { activity, poseSpecies } from '../v6/locomotion';
 import { portrait } from '../v6/portrait';
@@ -169,7 +170,7 @@ export class Specimen {
     }
     const { spec } = this.current;
     const flight = spec.locomotion === 'flying',
-      biped = spec.locomotion === 'biped';
+      biped = spec.locomotion === 'biped' || spec.id === 'spinosaurus';
     if (change) {
       this.world = study;
       this.phase = a.stridePhase;
@@ -184,7 +185,10 @@ export class Specimen {
     this.time += elapsed;
     this.speed = change ? speed : damp(this.speed, speed, elapsed, 10);
     this.gait.update(speed, spec.walkSpeedMps, running, elapsed, change);
-    this.phase = (this.phase + elapsed * Math.min(2.6, this.speed / stride)) % 1;
+    const depth = study.terrain.getEffectiveWaterLevel() - a.y;
+    const swim = immersion(spec, depth);
+    const cadence = strideCycles(this.speed / Math.max(0.01, stride * a.scale), a.turnRate, biped, swim);
+    this.phase = (this.phase + elapsed * Math.min(2.6, cadence)) % 1;
     const feeding = Number(a.mind.feeding > 0),
       scanning = Number(a.mind.scanning > 0);
     this.dip = change ? feeding : damp(this.dip, feeding, elapsed, 5);
@@ -199,10 +203,8 @@ export class Specimen {
       const detail = this.current;
       const action = activity(a, spec);
       if (change) detail.motion = new Motion(action);
-      detail.motion.step(elapsed, action);
+      detail.motion.step(elapsed, action, spec, a, swim);
       detail.motion.stride = this.phase;
-      const depth = study.terrain.getEffectiveWaterLevel() - a.y;
-      const swim = immersion(spec, depth);
       poseSpecies(spec, detail.mesh, detail.motion, a, swim);
       const stretch = 1 + 0.28 * (detail.motion.weights.drink + detail.motion.weights.feed);
       const span = flight

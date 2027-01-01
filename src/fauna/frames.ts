@@ -8,7 +8,7 @@ function forward(from: number, to: number, period: number, alpha: number) {
 // each fixed tick, including the birth serial rather than just the pool index.
 type Snapshot = Pick<
   FaunaRecord,
-  'x' | 'y' | 'z' | 'vx' | 'vz' | 'heading' | 'tailTurn' | 'lookTurn' | 'turnRate' | 'pitch' | 'bank' | 'stridePhase' | 'animPhase'
+  'x' | 'y' | 'z' | 'vx' | 'vz' | 'heading' | 'tailTurn' | 'lookTurn' | 'turnRate' | 'pitch' | 'bank' | 'stridePhase' | 'completedStrides' | 'animPhase'
 > & { serial: number };
 
 export class FaunaFrames {
@@ -36,6 +36,7 @@ export class FaunaFrames {
       p.pitch = a.pitch;
       p.bank = a.bank;
       p.stridePhase = a.stridePhase;
+      p.completedStrides = a.completedStrides;
       p.animPhase = a.animPhase;
     }
   }
@@ -60,7 +61,10 @@ export class FaunaFrames {
       v.tailTurn = p.tailTurn + (a.tailTurn - p.tailTurn) * alpha;
       v.pitch = p.pitch + (a.pitch - p.pitch) * alpha;
       v.bank = p.bank + (a.bank - p.bank) * alpha;
-      v.stridePhase = forward(p.stridePhase, a.stridePhase, 1, alpha);
+      const laps = a.completedStrides - p.completedStrides;
+      v.stridePhase = laps > 0
+        ? (p.stridePhase + (a.stridePhase - p.stridePhase + laps) * alpha) % 1
+        : forward(p.stridePhase, a.stridePhase, 1, alpha);
       v.animPhase = forward(p.animPhase, a.animPhase, 200 * Math.PI, alpha);
     }
     return this.visual;

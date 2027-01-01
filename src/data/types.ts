@@ -482,6 +482,7 @@ export interface FaunaRecord {
   stateTimer: number;
   animPhase: number;
   stridePhase: number;
+  completedStrides: number;
   ageStage: FaunaAgeStage;
   ageSeconds: number;
   hunger: number;

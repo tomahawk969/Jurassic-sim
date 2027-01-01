@@ -578,13 +578,22 @@ export function paddle(s: FaunaSpeciesConfig, rig: Rig, m: Motion, swim: number,
     turtle = s.id === 'proganochelys';
   const { walk, run, sleep, feed } = m.weights,
     speed = walk + run;
-  const phase = m.time * (turtle ? 2.4 : 3.18),
+  const phase = m.maneuver?.phase ?? m.time * (turtle ? 2.4 : 3.18),
     step = m.stride * 2 * PI;
-  const stroke = (0.19 + 0.81 * speed) * (1 - sleep);
+  const landPower = (0.19 + 0.81 * speed) * (1 - sleep);
+  const power = m.maneuver ? m.maneuver.effort * (1 - sleep) : landPower;
+  const stroke = landPower + swim * (power - landPower);
   b.hips.rotation.x = swim * stroke * (turtle ? 0.041 : 0.076) * sin(phase - 0.66);
   b.chest.rotation.set(0, 0.041 * stroke * sin(phase), 0.01 * sin(phase * 0.6));
   b.neck.rotation.set(0, 0.074 * sin(phase * 0.56), 0.034 * cos(phase) - 0.17 * feed);
   b.head.rotation.set(0.028 * sin(phase * 0.83), 0.053 * cos(phase * 0.59), -0.028 * cos(phase));
+  if (!plesio) {
+    // Stabilize the snout as the body sculls. A turtle steers primarily
+    // with its paddles, without twisting the shell around its neck.
+    if (turtle) b.chest.rotation.y = 0;
+    b.neck.rotation.y -= swim * b.chest.rotation.y * 0.84;
+    b.head.rotation.x -= b.hips.rotation.x * 0.56;
+  }
   if (plesio) {
     const sweep = 0.163 * stroke * sin(phase * 0.61);
     b.neck.rotation.y += sweep;
@@ -597,8 +606,8 @@ export function paddle(s: FaunaSpeciesConfig, rig: Rig, m: Motion, swim: number,
     b['tail' + j].rotation.set(
       0,
       (plesio || turtle ? 0.036 : 0.153) *
-        stroke *
-        ((1 - swim) * sin(step - j * 0.51) + swim * sin(phase - j * 0.59)),
+        ((1 - swim) * landPower * sin(step - j * 0.51) +
+          swim * power * (turtle || plesio ? 1 : 0.44 + 0.15 * j) * sin(phase - j * 0.59)),
       0,
     );
   for (const side of sides) {
@@ -618,11 +627,15 @@ export function paddle(s: FaunaSpeciesConfig, rig: Rig, m: Motion, swim: number,
       else {
         const land = (1 - swim) * speed,
           cycle = step + (side === 1 ? PI : 0) + (front ? PI : 0);
+        const outside = side * turn;
+        const tuck = turtle
+          ? 0.37 + 0.65 * sin(beat) * power * (1 + 0.42 * outside)
+          : 1.04 + 0.31 * power + 0.105 * outside + 0.084 * power * cos(beat);
+        const arc = 1 + side * 0.3 * (m.maneuver?.sweep ?? 0);
         b[k].rotation.set(
-          -side * (0.21 * land * Math.max(0, sin(cycle)) + 0.39 * swim),
-          side *
-            (0.46 * land * cos(cycle) -
-              swim * (turtle ? 0.37 + 0.65 * sin(beat) * stroke * (1 + 0.32 * side * turn) : 1.31 + 0.087 * cos(beat))),
+          -side * (0.21 * land * Math.max(0, sin(cycle)) + swim *
+            (0.39 + (turtle ? 0.22 * power * cos(beat) : 0))),
+          side * (0.46 * land * cos(cycle) * arc - swim * tuck),
           0,
         );
       }

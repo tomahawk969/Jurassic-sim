@@ -1,3 +1,5 @@
+import { strokeEffort, strokeRate } from './maneuver';
+import { strideCycles } from './steering';
 import { prepareNeck, poseNeck, prepareScull, poseScull, RiverPicker } from '../v6/riverMotion';
 import { Closeups } from '../v6/closeups';
 import { makeHide, dress } from './hide';
@@ -575,9 +577,11 @@ export class FaunaRenderer {
     if (bucket?.isAquatic || bucket?.isSemiaquatic) {
       const flow = Math.min(1, speed / Math.max(0.5, bucket.species.walkSpeedMps));
       const burst = record.state === 'hunt' || record.state === 'flee';
-      const rate = bucket.species.id === 'proganochelys' ? 2.35 : bucket.isAquatic ? 3.36 : 3.02;
+      const rate = bucket.isAquatic
+        ? 3.36 * (0.54 + 0.46 * flow + (burst ? 0.38 : 0))
+        : strokeRate(bucket.species, strokeEffort(bucket.species, speed, record.turnRate));
       this.strokePhase[slotIndex] = reset ? record.animPhase % (2 * Math.PI) :
-        (this.strokePhase[slotIndex] + safeDelta * rate * (0.54 + 0.46 * flow + (burst ? 0.38 : 0))) % (2 * Math.PI);
+        (this.strokePhase[slotIndex] + safeDelta * rate) % (2 * Math.PI);
     }
     const pose = groundPose(record, speed);
     const running = pose === 'flee' ||
@@ -589,7 +593,8 @@ export class FaunaRenderer {
           ? speed * (1 - swimBlend)
           : 0;
     this.gaits[slotIndex].update(
-      landMoveSpeed,
+      Math.max(landMoveSpeed, Math.abs(record.turnRate) * (1 - swimBlend) *
+        (bucket?.species.walkSpeedMps ?? 1) * 0.6),
       bucket?.species.walkSpeedMps ?? 1,
       running,
       safeDelta,
@@ -909,10 +914,9 @@ export class FaunaRenderer {
 
       // Blend smoothly into sinusoidal lateral tail sculling and tucked/swept limbs while swimming.
       if (bucket.isSemiaquatic && swimBlend > 0.005 && record.state !== 'die') {
-        const isBurst = record.state === 'flee' || record.state === 'hunt';
         // Use the same oscillator at all swim depths.
         const swimPhase = stroke;
-        const effort = pose === 'sleep' ? 0.08 : isBurst ? 1 : 0.24 + 0.64 * moveFactor;
+        const effort = pose === 'sleep' ? 0.08 : strokeEffort(bucket.species, speed, turnRate);
         const isTurtle = bucket.species.archetype === 'proganochelys';
         const scullAmp = isTurtle ? 0.105 : bucket.isBiped ? 0.185 : 0.25;
         bodyRoll += swimBlend * effort * Math.sin(swimPhase - 0.65) * (isTurtle ? 0.046 : 0.071);
@@ -994,7 +998,7 @@ export class FaunaRenderer {
     this.tempPartMatrix.multiplyMatrices(this.tempRootMatrix, this.tempLocalMatrix);
     bucket.tailMesh.setMatrixAt(slot, this.tempPartMatrix);
     if (bucket.isSemiaquatic) {
-      const power = record.state === 'die' || record.state === 'sleep' ? 0 : 0.21 + 0.79 * moveFactor;
+      const power = record.state === 'die' || record.state === 'sleep' ? 0 : strokeEffort(bucket.species, speed, turnRate);
       poseScull(bucket.tailMesh, slot, stroke, swimBlend * power);
     }
 
@@ -1005,8 +1009,13 @@ export class FaunaRenderer {
     } else if (!bucket.isFlying) {
       const gait = this.gaits[poolIndex];
       const stride = strideMetres(record.speciesId, bucket.species.bodyHeightM, bucket.isBiped);
-      poseLegs(bucket.limbsAMesh, slot, record.stridePhase, stride, bucket.isBiped, true, gait);
-      poseLegs(bucket.limbsBMesh, slot, record.stridePhase, stride, bucket.isBiped, false, gait);
+      const forward = speed / Math.max(0.01, stride * record.scale);
+      const cadence = strideCycles(forward, turnRate, bucket.isBiped, swimBlend);
+      const travel = cadence > 0.025 ? stride * forward / cadence : stride;
+      const spread = bucket.isBiped ? Math.abs(pivots.limbsA[0]) : stride * 0.24;
+      const turnTravel = cadence > 0.025 ? spread * (1 - swimBlend) * turnRate / cadence : 0;
+      poseLegs(bucket.limbsAMesh, slot, record.stridePhase, travel, bucket.isBiped, true, gait, turnTravel);
+      poseLegs(bucket.limbsBMesh, slot, record.stridePhase, travel, bucket.isBiped, false, gait, turnTravel);
     }
     const liftCompensation = bucket.isFlying || bucket.isAquatic ? 0 : 1 - swimBlend;
     // LimbsA (front pair / left leg / left wing / front flipper pair)

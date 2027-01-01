@@ -80,3 +80,40 @@ export function steerShore(
   a.bank += (lean - a.bank) * (1 - Math.exp(-5 * dt));
   return cornerSpeed(wrapAngle(target - a.heading));
 }
+
+// Larger bodies take longer to load the outside leg. Keep the established
+// species yaw limits and let the head anticipate the slower change in heading.
+export function steerLand(
+  a: Steering & { bank: number },
+  s: FaunaSpeciesConfig,
+  target: number,
+  dt: number,
+  rate = s.turnSpeedRadps,
+) {
+  const size = Math.min(1, s.bodyLengthM / 18);
+  steer(a, target, rate, dt, 9.5 - 3.5 * size);
+  const lean = limit(-a.turnRate * (s.locomotion === 'biped' ? 0.062 : 0.035), 0.135);
+  a.bank += (lean - a.bank) * -Math.expm1(-6 * dt);
+  return cornerSpeed(wrapAngle(target - a.heading));
+}
+
+// Ease into a new travel speed. Braking is quicker than accelerating and
+// swimming animals carry momentum longer. Terrain and arrival still win.
+export function travelSpeed(s: FaunaSpeciesConfig, previous: number, goal: number, swim: number, dt: number) {
+  const size = Math.min(1, s.bodyLengthM / 16);
+  const tau = (0.22 + 0.12 * size + 0.075 * swim) * (previous > goal ? 0.72 : 1);
+  // At large speed changes, limit acceleration before easing into the
+  // target. Split at the crossover so the result is independent of fps.
+  const delta = goal - previous;
+  const acceleration = (delta >= 0 ? 3.4 : 5.4) * (1 - 0.35 * size - swim * 0.1);
+  const ramp = Math.max(0, Math.abs(delta) / acceleration - tau);
+  if (dt <= ramp) return previous + Math.sign(delta) * acceleration * dt;
+  const remaining = delta - Math.sign(delta) * acceleration * ramp;
+  return goal - remaining * Math.exp(-(dt - ramp) / tau);
+}
+
+// Cycles per radian for a pivot. Quadrupeds must reposition the forefeet
+// across a wider arc. Buoyancy gradually removes the extra ground contacts.
+export function strideCycles(forwardCycles: number, radians: number, biped: boolean, swim: number) {
+  return Math.hypot(forwardCycles, radians * (biped ? 0.57 : 0.82) * (1 - swim));
+}
